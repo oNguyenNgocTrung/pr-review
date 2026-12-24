@@ -148,8 +148,8 @@ func findClaude() (string, error) {
 var gitVersionRe = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
 
 // checkGit returns the version of git, and fails unless it is 2.45 or later,
-// which review.Mirror needs. The
-// review package checks it too, but only after its first request to GitHub.
+// which review.Mirror needs. The review package checks it too, but only after
+// its first request to GitHub.
 func checkGit(ctx context.Context) (version string, err error) {
 	lacks := func(format string, args ...any) (string, error) {
 		return "", &gap{what: fmt.Sprintf(format, args...), need: needGit,
