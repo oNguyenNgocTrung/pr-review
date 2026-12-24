@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -141,18 +142,86 @@ func TestUninstallBehindALink(t *testing.T) {
 	}
 }
 
-// A storage folder that is a link: what it leads to holds the data.
+// A storage folder that is a link may lead to a folder that holds more: only
+// what the tool keeps goes, and the folder itself when nothing else is in it.
 func TestUninstallDataBehindALink(t *testing.T) {
-	bin, root := installedTool(t)
-	real := filepath.Join(filepath.Dir(root), "disk", "data")
+	for _, foreign := range []bool{true, false} {
+		bin, root := installedTool(t)
+		real := filepath.Join(filepath.Dir(root), "disk", "shared")
+		for _, part := range []string{"out", "work", "mirrors"} {
+			put(t, filepath.Join(real, part, "x"))
+		}
+		theirs := filepath.Join(real, "photos", "cat.jpg")
+		if foreign {
+			put(t, theirs)
+		}
+		if err := os.Symlink(real, root); err != nil {
+			t.Fatal(err)
+		}
+		// The command uninstall prints must keep to the same.
+		put(t, bin)
+		_, out := command("uninstall")
+		if strings.Contains(out, "rm -rf "+root) || strings.Contains(out, real+"\n") || !strings.Contains(out, filepath.Join(real, "mirrors")) {
+			t.Errorf("the command it prints removes more than the tool's folders:\n%s", out)
+		}
+
+		put(t, bin)
+		code, out := command("uninstall", "-data", "-yes")
+		if code != 0 || there(bin) || there(root) || !there(filepath.Dir(real)) {
+			t.Errorf("code %d, binary there %v, link there %v:\n%s", code, there(bin), there(root), out)
+		}
+		for _, part := range []string{"out", "work", "mirrors"} {
+			if there(filepath.Join(real, part)) {
+				t.Errorf("%s is still there", part)
+			}
+		}
+		if there(theirs) != foreign || there(real) != foreign {
+			t.Errorf("foreign file %v: it is there %v, its folder %v", foreign, there(theirs), there(real))
+		}
+		if strings.Contains(out, "kept      "+real) != foreign {
+			t.Errorf("foreign file %v:\n%s", foreign, out)
+		}
+	}
+}
+
+// What -data removes is named before anything is, also with -yes.
+func TestUninstallNamesTheDataFirst(t *testing.T) {
+	_, root := installedTool(t)
+	put(t, filepath.Join(root, "out", "r.md"))
+	var saw []bool
+	w := writerFunc(func(p []byte) (int, error) {
+		if strings.Contains(string(p), root) {
+			saw = append(saw, there(filepath.Join(root, "out", "r.md")))
+		}
+		return len(p), nil
+	})
+	if code := run(context.Background(), []string{"uninstall", "-data", "-yes"}, w, w); code != 0 {
+		t.Errorf("code %d", code)
+	}
+	if len(saw) == 0 || !saw[0] {
+		t.Errorf("the folder was gone before it was named: %v", saw)
+	}
+
+	// The question names the three folders of a link.
+	_, root = installedTool(t)
+	real := filepath.Join(filepath.Dir(root), "shared")
 	put(t, filepath.Join(real, "out", "r.md"))
 	if err := os.Symlink(real, root); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := command("uninstall", "-data", "-yes"); code != 0 || there(bin) || there(root) || there(real) || !there(filepath.Dir(real)) || !strings.Contains(out, real) {
-		t.Errorf("code %d:\n%s", code, out)
+	answer(t, true, "n\n")
+	_, out := command("uninstall", "-data")
+	question, _, _ := strings.Cut(out, "[y/N]")
+	for _, want := range []string{root, real, "out, work and mirrors"} {
+		if !strings.Contains(question, want) {
+			t.Errorf("the question lacks %q:\n%s", want, out)
+		}
 	}
 }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // Whatever cannot be removed, the tool can be run again.
 func TestUninstallFails(t *testing.T) {

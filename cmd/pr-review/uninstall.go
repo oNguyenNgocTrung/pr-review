@@ -53,13 +53,14 @@ func uninstallCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return fail(stderr, errors.New("-data asks first, and there is no terminal to ask on: add -yes to remove the data without a question. Nothing was removed"))
 	}
 	root, real, err := storageFolder()
+	stored := storedData{root, real}
 	if err != nil && *data {
 		return fail(stderr, fmt.Errorf("%w. Nothing was removed", err))
 	}
 
 	if *data && root != "" && real != "" {
 		if !*yes {
-			agreed, err := agree(ctx, stdout, root, real)
+			agreed, err := agree(ctx, stdout, stored)
 			if err != nil {
 				return fail(stderr, fmt.Errorf("%w. Nothing was removed", err))
 			}
@@ -68,10 +69,15 @@ func uninstallCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 				return 1
 			}
 		}
-		if err := removeStorage(root, real); err != nil {
+		fmt.Fprintf(stdout, "removing  %s\n", stored.toRemove())
+		kept, err := stored.remove()
+		if err != nil {
 			return fail(stderr, fmt.Errorf("%w. This pr-review is still installed", err))
 		}
-		fmt.Fprintf(stdout, "removed   %s\n", folderText(root, real))
+		fmt.Fprintf(stdout, "removed   %s\n", root)
+		if kept != "" {
+			fmt.Fprintf(stdout, "kept      %s: %s\n", real, kept)
+		}
 	}
 	if err := os.Remove(exe); err != nil && !errors.Is(err, fs.ErrNotExist) { // it may have been in the folder
 		return fail(stderr, fmt.Errorf("cannot remove this pr-review: %w", err))
@@ -84,7 +90,7 @@ func uninstallCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	case real == "":
 		fmt.Fprintf(stdout, "\nThere was no folder %s, where Rounds save their files.\n", root)
 	case !*data:
-		fmt.Fprintf(stdout, "kept      %s, where Rounds saved their files. To remove it too:\n          rm -rf %s\n", folderText(root, real), shellWords(root, real))
+		fmt.Fprintf(stdout, "kept      %s, where Rounds saved their files. To remove them too:\n          %s\n", stored, stored.command())
 	}
 	fmt.Fprintln(stdout, otherFolders)
 	if link != "" {
@@ -128,15 +134,69 @@ func storageFolder() (root, real string, err error) {
 	return root, real, nil
 }
 
-func folderText(root, real string) string {
-	if real != root {
-		return root + " (a link to " + real + ")"
+// storedData is the storage folder root. real is where it leads when it is a
+// link, else root itself. A folder behind a link may hold more than the tool
+// put there, so only the tool's own folders in it are removed.
+type storedData struct{ root, real string }
+
+func (d storedData) isLink() bool { return d.real != d.root }
+
+func (d storedData) String() string {
+	if d.isLink() {
+		return d.root + " (a link to " + d.real + ")"
 	}
-	return root
+	return d.root
+}
+
+// toRemove names what remove removes.
+func (d storedData) toRemove() string {
+	if d.isLink() {
+		return "the folders out, work and mirrors of " + d.real + ", and " + d.root + ", the link to it"
+	}
+	return d.root
+}
+
+// parts are the tool's own folders in real.
+func (d storedData) parts() []string {
+	return []string{filepath.Join(d.real, "out"), filepath.Join(d.real, "work"), filepath.Join(d.real, "mirrors")}
+}
+
+// remove removes a folder whole. Of a link it removes the parts, the folder
+// behind it when that left it empty, and then the link; kept says why the
+// folder behind it is still there, if it is.
+func (d storedData) remove() (kept string, err error) {
+	if !d.isLink() {
+		if err := os.RemoveAll(d.root); err != nil {
+			return "", fmt.Errorf("cannot remove all of %s: %w", d.root, err)
+		}
+		return "", nil
+	}
+	for _, p := range d.parts() {
+		if err := os.RemoveAll(p); err != nil {
+			return "", fmt.Errorf("cannot remove all of %s: %w", p, err)
+		}
+	}
+	if left, err := os.ReadDir(d.real); err != nil || len(left) > 0 {
+		kept = "it holds other files"
+	} else if err := os.Remove(d.real); err != nil { // never more than an empty folder
+		kept = err.Error()
+	}
+	if err := os.Remove(d.root); err != nil {
+		return "", fmt.Errorf("cannot remove the link %s: %w", d.root, err)
+	}
+	return kept, nil
+}
+
+// command is what to type to remove the same by hand.
+func (d storedData) command() string {
+	if d.isLink() {
+		return "rm -rf " + shellWords(d.parts()...) + " && rm " + shellWords(d.root)
+	}
+	return "rm -rf " + shellWords(d.root)
 }
 
 // agree says what is lost with the storage folder and asks. Only yes is yes.
-func agree(ctx context.Context, stdout io.Writer, root, real string) (bool, error) {
+func agree(ctx context.Context, stdout io.Writer, d storedData) (bool, error) {
 	fmt.Fprintf(stdout, `This removes %s, and in it:
   - the saved Reviews and the Transcripts,
   - the *.posted.json files, which later Rounds of open pull requests need,
@@ -144,7 +204,7 @@ func agree(ctx context.Context, stdout io.Writer, root, real string) (bool, erro
 A Round running now would fail, and this tool cannot tell whether one is.
 %s
 
-Remove it, and pr-review? [y/N] `, folderText(root, real), otherFolders)
+Remove this, and pr-review? [y/N] `, d.toRemove(), otherFolders)
 	answer := make(chan string, 1)
 	go func() {
 		line, _ := bufio.NewReader(stdin).ReadString('\n')
@@ -160,24 +220,10 @@ Remove it, and pr-review? [y/N] `, folderText(root, real), otherFolders)
 	}
 }
 
-func removeStorage(root, real string) error {
-	if err := os.RemoveAll(real); err != nil {
-		return fmt.Errorf("cannot remove all of %s: %w", real, err)
-	}
-	if real != root {
-		return os.Remove(root)
-	}
-	return nil
-}
-
-// shellWords is root, and real when it is another folder, as a shell reads them.
-func shellWords(root, real string) string {
+// shellWords writes words as a shell reads them.
+func shellWords(words ...string) string {
 	isPlain := func(r rune) bool {
 		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-", r)
-	}
-	words := []string{root}
-	if real != root {
-		words = append(words, real)
 	}
 	for i, w := range words {
 		if strings.ContainsFunc(w, func(r rune) bool { return !isPlain(r) }) {
