@@ -73,3 +73,11 @@ The words this tool uses in its output, documentation and code. Each has one mea
 **Workspace**: the temporary folder Claude reads during a Round. It holds source files at the reviewed commit and the files that describe the change. It has no git data and no agent configuration.
 
 **Companion**: another repository the reviewed one works with, such as the server a client calls. Its code is put in the Workspace as context and is not reviewed.
+
+## Setting up
+
+**Doctor**: the command that checks, without starting a Round, all a Round needs on this machine. It only reads.
+
+**Gap**: something a Round cannot start without and this machine lacks. Doctor prints it as `MISSING`, followed by its **Fix**: the commands, or the link, for this operating system. What does not stop a Round is a `note`, not a gap.
+
+**Release**: a published version of this tool, named by its tag, such as `v0.1.0`: one archive for each operating system and architecture, and their checksums.
