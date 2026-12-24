@@ -1,0 +1,318 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	lpSHA1 = "1111111111111111111111111111111111111111"
+	lpSHA2 = "2222222222222222222222222222222222222222"
+)
+
+// lpGitHub is a fake GitHub holding pull request o/r#7.
+type lpGitHub struct {
+	head, base, state string
+	reviews           []map[string]any
+	comments          []map[string]any
+	posts             []map[string]any
+	refuseInline      bool // 422 for a Review with inline comments
+	failPost          bool // 500 for every Review
+}
+
+func newLocalPoster(t *testing.T) (*lpGitHub, LocalPoster) {
+	t.Helper()
+	g := &lpGitHub{head: lpSHA1, base: "main", state: "open"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		send := func(v any) { json.NewEncoder(w).Encode(v) }
+		switch r.Method + " " + r.URL.Path {
+		case "GET /user":
+			send(map[string]any{"login": "me"})
+		case "GET /repos/o/r/pulls/7":
+			send(map[string]any{"number": 7, "state": g.state, "base": map[string]any{"ref": g.base, "sha": lpSHA2},
+				"head": map[string]any{"sha": g.head}})
+		case "GET /repos/o/r/pulls/7/reviews":
+			send(g.reviews)
+		case "GET /repos/o/r/pulls/7/comments":
+			send(g.comments)
+		case "POST /repos/o/r/pulls/7/reviews":
+			var b map[string]any
+			json.NewDecoder(r.Body).Decode(&b)
+			g.posts = append(g.posts, b)
+			if g.failPost {
+				w.WriteHeader(500)
+				return
+			}
+			if g.refuseInline && len(b["comments"].([]any)) > 0 {
+				w.WriteHeader(422)
+				return
+			}
+			g.review("me", "User", b["body"].(string), b["commit_id"].(string))
+			send(g.reviews[len(g.reviews)-1])
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return g, LocalPoster{OutDir: t.TempDir(), Pub: Publisher{BaseURL: srv.URL, TokenFunc: pubTokenFunc}}
+}
+
+func (g *lpGitHub) review(login, typ, body, sha string) {
+	id := len(g.reviews) + 1
+	g.reviews = append(g.reviews, map[string]any{"id": id, "html_url": fmt.Sprintf("https://x/r/%d", id), "body": body,
+		"commit_id": sha, "user": map[string]any{"login": login, "type": typ}})
+}
+
+func lpTarget(sha string) Target { return Target{Owner: "o", Repo: "r", Number: 7, SHA: sha} }
+
+// lpResult writes, as Replay does, a result of Round n with one open P2.
+func lpResult(t *testing.T, p LocalPoster, sha string, n int, id string) ReplayResult {
+	t.Helper()
+	f := Finding{ID: id, Severity: "P2", Title: "Title " + id, Path: "a.go", Line: 3, Problem: "problem text"}
+	res := ReplayResult{Target: lpTarget(sha), BaseRef: "main", Open: []Finding{f}, Score: 4, GateOpen: true}
+	res.Review = Render(RenderInput{Target: res.Target, Round: n, Open: res.Open, Anchors: Anchors{"a.go": {3: true}}})
+	if err := writeReview(p.OutDir, res.Target.Key(n), &res); err != nil {
+		t.Fatal(err)
+	}
+	ctxDir := filepath.Join(p.OutDir, res.Target.Key(n)+".context")
+	if err := os.MkdirAll(ctxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := `{"files":[{"path":"logo.png","kind":"binary"},{"path":"a.go"}]}`
+	if err := os.WriteFile(filepath.Join(ctxDir, "pr.json"), []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func lpPlan(t *testing.T, p LocalPoster, sha string) PostPlan {
+	t.Helper()
+	plan, err := p.Plan(context.Background(), lpTarget(sha))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func TestLocalPostSavedResultThenNothing(t *testing.T) {
+	g, p := newLocalPoster(t)
+	lpResult(t, p, lpSHA1, 1, "one")
+	plan := lpPlan(t, p, lpSHA1)
+	wantEq(t, "round", plan.Round, 1)
+	wantEq(t, "login", plan.Login, "me")
+	saved, err := p.Saved(plan, false)
+	if err != nil || saved == nil {
+		t.Fatalf("Saved = %v, %v", saved, err)
+	}
+	rv, err := p.Post(context.Background(), plan, *saved, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEq(t, "url", rv.URL, "https://x/r/1")
+	wantEq(t, "posts", len(g.posts), 1)
+	wantEq(t, "commit", g.posts[0]["commit_id"], lpSHA1)
+	wantEq(t, "event", g.posts[0]["event"], "COMMENT")
+	wantEq(t, "inline", len(g.posts[0]["comments"].([]any)), 1)
+
+	// The same plan again (a second command at the same time) posts nothing.
+	if _, err := p.Post(context.Background(), plan, *saved, false); err != nil {
+		t.Fatal(err)
+	}
+	wantEq(t, "posts", len(g.posts), 1)
+	if again := lpPlan(t, p, lpSHA1); again.Posted == nil || again.Posted.URL != rv.URL {
+		t.Errorf("Posted = %+v, want %s", again.Posted, rv.URL)
+	}
+}
+
+func TestLocalPostNextRoundCarriesFindingsAndReplies(t *testing.T) {
+	g, p := newLocalPoster(t)
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
+		t.Fatal(err)
+	}
+	g.comments = []map[string]any{
+		{"id": 10, "pull_request_review_id": 1, "user": map[string]any{"login": "me"}, "body": "x <!-- pr-review:finding id=one -->"},
+		{"id": 11, "in_reply_to_id": 10, "user": map[string]any{"login": "dev"}, "body": "on purpose"},
+	}
+	g.head = lpSHA2
+	plan := lpPlan(t, p, lpSHA2)
+	wantEq(t, "round", plan.Round, 2)
+	wantEq(t, "warnings", len(plan.Warnings), 0)
+	if len(plan.Prior) != 1 || plan.Prior[0].ID != "one" || plan.Prior[0].FirstRound != 1 ||
+		len(plan.Prior[0].Replies) != 1 || plan.Prior[0].Replies[0].Body != "on purpose" {
+		t.Fatalf("Prior = %+v", plan.Prior)
+	}
+	// A Round 2 result run without the previous Finding is not reused, even
+	// when it found the same problem again.
+	res = lpResult(t, p, lpSHA2, 2, "one")
+	if saved, err := p.Saved(plan, false); err != nil || saved != nil {
+		t.Errorf("Saved = %v, %v; want nil", saved, err)
+	}
+	res.PriorIDs = []string{"one"}
+	if err := writeReview(p.OutDir, res.Target.Key(2), &res); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := p.Saved(plan, false); err != nil || saved == nil {
+		t.Errorf("Saved = %v, %v; want the result", saved, err)
+	}
+	plan.Withdrawn = []Settled{{ID: "gone"}}
+	if saved, err := p.Saved(plan, false); err != nil || saved != nil {
+		t.Errorf("run without a withdrawn Finding: Saved = %v, %v; want nil", saved, err)
+	}
+}
+
+func TestLocalPostSavedForbiddenIsNotReused(t *testing.T) {
+	_, p := newLocalPoster(t)
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	res.Forbidden = []string{"Bash"}
+	if err := writeReview(p.OutDir, res.Target.Key(1), &res); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved != nil {
+		t.Errorf("Saved = %v, %v; want nil", saved, err)
+	}
+}
+
+func TestLocalPostFoldsWithoutContext(t *testing.T) {
+	g, p := newLocalPoster(t)
+	g.refuseInline = true
+	var warned []string
+	p.Warn = func(s string) { warned = append(warned, s) }
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	os.RemoveAll(filepath.Join(p.OutDir, res.Target.Key(1)+".context"))
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
+		t.Fatal(err)
+	}
+	wantEq(t, "posts", len(g.posts), 2)
+	wantEq(t, "warnings", len(warned), 1)
+}
+
+func TestLocalPostLeftoverRecordIsNotSomeoneElses(t *testing.T) {
+	g, p := newLocalPoster(t)
+	g.failPost = true
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err == nil {
+		t.Fatal("want an error")
+	}
+	g.review("app[bot]", "Bot", res.Review.Body, lpSHA1)
+	g.head = lpSHA2
+	plan := lpPlan(t, p, lpSHA2)
+	wantEq(t, "prior", len(plan.Prior), 0)
+	wantEq(t, "warnings", len(plan.Warnings), 1)
+}
+
+func TestLocalPostHasRecords(t *testing.T) {
+	_, p := newLocalPoster(t)
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	if p.HasRecords(lpTarget(lpSHA2)) {
+		t.Error("HasRecords before any post")
+	}
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
+		t.Fatal(err)
+	}
+	other := lpTarget(lpSHA2)
+	other.Number = 8
+	if !p.HasRecords(lpTarget(lpSHA2)) || p.HasRecords(other) {
+		t.Error("HasRecords must hold for this pull request only")
+	}
+}
+
+func TestLocalPostRoundFromElsewhereWarns(t *testing.T) {
+	g, p := newLocalPoster(t)
+	g.review("app[bot]", "Bot", "<!-- pr-review:v1 round=3 head="+lpSHA2+" -->", lpSHA2)
+	plan := lpPlan(t, p, lpSHA1)
+	wantEq(t, "round", plan.Round, 4)
+	wantEq(t, "warnings", len(plan.Warnings), 1)
+}
+
+func TestLocalPostIgnoresForgedMarker(t *testing.T) {
+	g, p := newLocalPoster(t)
+	g.review("stranger", "User", "<!-- pr-review:v1 round=9 head="+lpSHA1+" -->", lpSHA1)
+	plan := lpPlan(t, p, lpSHA1)
+	if plan.Posted != nil || plan.Round != 1 {
+		t.Errorf("plan = %+v, want round 1, not posted", plan)
+	}
+}
+
+func TestLocalPostNewBaseIsNewRound(t *testing.T) {
+	g, p := newLocalPoster(t)
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
+		t.Fatal(err)
+	}
+	g.base = "release"
+	plan := lpPlan(t, p, lpSHA1)
+	if plan.Posted != nil || plan.Round != 2 {
+		t.Errorf("plan = %+v, want round 2, not posted", plan)
+	}
+}
+
+func TestLocalPostFoldsRefusedInlineComments(t *testing.T) {
+	g, p := newLocalPoster(t)
+	g.refuseInline = true
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
+		t.Fatal(err)
+	}
+	wantEq(t, "posts", len(g.posts), 2)
+	body := g.posts[1]["body"].(string)
+	wantEq(t, "inline", len(g.posts[1]["comments"].([]any)), 0)
+	for _, want := range []string{"problem text", "logo.png"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("folded body misses %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestLocalPostRefusals(t *testing.T) {
+	for name, change := range map[string]func(*lpGitHub, *ReplayResult){
+		"closed":         func(g *lpGitHub, _ *ReplayResult) { g.state = "closed" },
+		"head moved":     func(g *lpGitHub, _ *ReplayResult) { g.head = lpSHA2 },
+		"forbidden tool": func(_ *lpGitHub, r *ReplayResult) { r.Forbidden = []string{"Bash"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, p := newLocalPoster(t)
+			res := lpResult(t, p, lpSHA1, 1, "one")
+			plan := lpPlan(t, p, lpSHA1)
+			change(g, &res)
+			if _, err := p.Post(context.Background(), plan, res, false); err == nil {
+				t.Error("posted, want an error")
+			}
+			wantEq(t, "posts", len(g.posts), 0)
+		})
+	}
+}
+
+func TestLocalPostFailureIsNotARound(t *testing.T) {
+	g, p := newLocalPoster(t)
+	g.failPost = true
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err == nil {
+		t.Fatal("want an error")
+	}
+	plan := lpPlan(t, p, lpSHA1)
+	if plan.Posted != nil || plan.Round != 1 {
+		t.Errorf("plan = %+v, want round 1, not posted", plan)
+	}
+}
+
+func TestLocalPostSavedMustMatch(t *testing.T) {
+	g, p := newLocalPoster(t)
+	lpResult(t, p, lpSHA1, 1, "one")
+	plan := lpPlan(t, p, lpSHA1)
+	if saved, err := p.Saved(plan, true); err != nil || saved != nil {
+		t.Errorf("observe: Saved = %v, %v; want nil", saved, err)
+	}
+	g.base = "release"
+	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved != nil {
+		t.Errorf("other base: Saved = %v, %v; want nil", saved, err)
+	}
+}
