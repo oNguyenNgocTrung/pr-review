@@ -53,6 +53,7 @@ func TestRunLanguage(t *testing.T) {
 		"flag after the URL":  {"", []string{pr7URL, "-lang", "vi"}, "vi", "vi (from -lang)"},
 		"flag before the URL": {"", []string{"-lang", "vi", pr7URL}, "vi", "vi (from -lang)"},
 		"flag over variable":  {"fr", []string{pr7URL, "-lang", "vi"}, "vi", "vi (from -lang)"},
+		"blank variable":      {" ", []string{pr7URL}, "auto", "Vietnamese (auto: from the pull request)"},
 		"variable":            {"Japanese", []string{pr7URL}, "Japanese", "Japanese (from PR_REVIEW_LANG)"},
 		"no setting":          {"", []string{pr7URL}, "auto", "Vietnamese (auto: from the pull request)"},
 	} {
@@ -131,6 +132,43 @@ func TestLanguageText(t *testing.T) {
 	} {
 		if got := languageText(l); got != want {
 			t.Errorf("languageText = %q, want %q", got, want)
+		}
+	}
+}
+
+// TestLanguageChoice is the table of what -lang and PR_REVIEW_LANG ask for:
+// every flag × variable has its outcome, "<Override>/<Default>" ("" for an
+// empty slot) or the start of the error. review.TestLanguageCombinations goes
+// on from there.
+func TestLanguageChoice(t *testing.T) {
+	const badFlag, badVariable = "-lang: language", "PR_REVIEW_LANG: language"
+	flags := []struct {
+		name, value string
+		set         bool
+	}{{"not given", "", false}, {"given but empty", "", true}, {"blank", " ", true}, {"auto", "Auto", true},
+		{"valid", " vi", true}, {"invalid", "v1", true}}
+	variables := []struct{ name, value string }{{"not set", ""}, {"blank", " \t"}, {"auto", "AUTO"}, {"valid", "pt-BR "}, {"invalid", "pt_BR"}}
+	outcomes := map[string][]string{ // by flag, one per variable
+		"not given":       {"/", "/", "/auto", "/pt-BR", badVariable},
+		"given but empty": {badFlag, badFlag, badFlag, badFlag, badFlag},
+		"blank":           {badFlag, badFlag, badFlag, badFlag, badFlag},
+		"auto":            {"auto/", "auto/", "auto/auto", "auto/pt-BR", badVariable},
+		"valid":           {"vi/", "vi/", "vi/auto", "vi/pt-BR", badVariable},
+		"invalid":         {badFlag, badFlag, badFlag, badFlag, badFlag},
+	}
+	for _, f := range flags {
+		if len(outcomes[f.name]) != len(variables) {
+			t.Fatalf("flag %s: %d outcomes, want %d", f.name, len(outcomes[f.name]), len(variables))
+		}
+		for i, v := range variables {
+			c, err := languageChoice(f.value, f.set, v.value)
+			got := c.Override.String() + "/" + c.Default.String()
+			if err != nil {
+				got = err.Error()
+			}
+			if want := outcomes[f.name][i]; got != want && (err == nil || !strings.HasPrefix(got, want)) {
+				t.Errorf("flag %s, variable %s: %s, want %s", f.name, v.name, got, want)
+			}
 		}
 	}
 }

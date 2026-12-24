@@ -103,14 +103,14 @@ func usagePausePercent() (float64, error) {
 
 // languageChoice is what -lang (given when flagSet) and PR_REVIEW_LANG ask
 // for: the flag comes before the reviewed repository's file, the variable
-// after it. -lang given but empty is an error; an empty variable is not set.
+// after it. -lang given but blank is an error; a blank variable is not set.
 func languageChoice(flag string, flagSet bool, variable string) (c review.LanguageChoice, err error) {
 	if flagSet {
 		if c.Override, err = review.ParseLanguage(flag); err != nil {
 			return c, fmt.Errorf("-lang: %w", err)
 		}
 	}
-	if variable != "" {
+	if strings.TrimSpace(variable) != "" {
 		if c.Default, err = review.ParseLanguage(variable); err != nil {
 			return c, fmt.Errorf("PR_REVIEW_LANG: %w", err)
 		}
