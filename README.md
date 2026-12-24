@@ -22,7 +22,7 @@ Words with a capital letter, such as Round and Finding, are defined in [CONTEXT.
 - macOS or Linux. On Windows, use WSL.
 - Go 1.25 or later, to build it.
 - git 2.45 or later.
-- [Claude Code](https://code.claude.com/docs), logged in, in a version that has the `--restricted`, `--tools` and `--json-schema` flags (see `claude --help`). Tested with 2.1.354.
+- [Claude Code](https://code.claude.com/docs) 2.1.354 or later, logged in. The default model needs that version. The tool also uses the `--restricted`, `--tools` and `--json-schema` flags (see `claude --help`).
 - A GitHub login: either `GH_TOKEN`, or the [GitHub CLI](https://cli.github.com) logged in with `gh auth login`.
 - 2.5 GB of free disk space (see `PR_REVIEW_MIN_FREE_MB`).
 
@@ -78,7 +78,9 @@ A Round makes several Claude calls, each with its own limits:
 
 So the limits add up to 34 USD for a first Round, and 58 USD for a later one with 12 Findings to recheck. These are ceilings, not typical costs.
 
-Both models are `claude-opus-5-6` by default. You can choose others in the [settings](#settings). Opus 5.6 is not available to every organisation with zero data retention: if yours cannot use it, set both `PR_REVIEW_MODEL_HUNT` and `PR_REVIEW_MODEL_VERIFY` to `claude-opus-5-5`.
+Both models are `claude-opus-5-6` by default. You can choose others in the [settings](#settings).
+
+Opus 5.6 is not available to every organisation with zero data retention. Claude Code's message for this is `In order to access this model, your organization or workspace must have data retention enabled.` If your organisation cannot use it, set both `PR_REVIEW_MODEL_HUNT` and `PR_REVIEW_MODEL_VERIFY` to `claude-opus-5-5`.
 
 The tool is built not to spend paid extra usage. It ends a Round at its first Claude calls when a usage limit is already 95% used, and it stops any call as soon as Claude Code reports that extra usage is paying for it. A Round stopped this way writes no Review. Change the threshold with `USAGE_PAUSE_PERCENT`; `0` turns both checks off.
 
