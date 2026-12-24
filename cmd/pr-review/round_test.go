@@ -60,7 +60,7 @@ func bareRepo(t *testing.T, base, name string) (first, second string) {
 // holds no prompts. PR_REVIEW_REPOS unset, a companion is refused; listed, it
 // is loaded. PR_REVIEW_PROMPTS_DIR replaces the built-in prompts.
 func TestRunWithBuiltinPrompts(t *testing.T) {
-	record := reviewable(t)
+	record := reviewable(t).record
 	t.Setenv("GH_TOKEN", "tok-under-test")
 
 	// runs the command and returns its output and the call it made to claude.
@@ -112,36 +112,59 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 	}
 }
 
+// pullRequest7 is what reviewable sets up.
+type pullRequest7 struct {
+	record  string // of the calls to claude, see testutil.ReadCalls
+	mayPost bool   // else a request that only -post makes fails the test
+	posted  []string
+}
+
 // reviewable makes pull request 7 of acme/app ready to review: a fake GitHub,
 // local remotes of acme/app and acme/api, a fake claude whose hunt finds
-// nothing, a HOME of its own and an empty working directory. It returns the
-// record of the calls to claude (see testutil.ReadCalls).
-func reviewable(t *testing.T) (record string) {
+// nothing and writes in Vietnamese, a HOME of its own and an empty working
+// directory.
+func reviewable(t *testing.T) *pullRequest7 {
 	t.Helper()
 	clearEnv(t)
+	f := &pullRequest7{}
 	remotes := t.TempDir()
 	base, head := bareRepo(t, remotes, "acme/app")
 	bareRepo(t, remotes, "acme/api")
 	fakeGitHub(t, remotes, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/app/pulls/7" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		const pull = "/repos/acme/app/pulls/7"
+		var v any
+		switch what := r.Method + " " + r.URL.Path; {
+		case what == "GET "+pull:
+			v = map[string]any{"number": 7, "state": "open", "title": "T",
+				"base": map[string]any{"ref": "main", "sha": base}, "head": map[string]any{"sha": head}}
+		case f.mayPost && what == "GET /user":
+			v = map[string]any{"login": "me"}
+		case f.mayPost && what == "GET "+pull+"/reviews":
+			v = []any{}
+		case f.mayPost && what == "POST "+pull+"/reviews":
+			var b struct{ Body string }
+			json.NewDecoder(r.Body).Decode(&b)
+			f.posted = append(f.posted, b.Body)
+			v = map[string]any{"id": 5, "html_url": "https://github.com/acme/app/pull/7#r5"}
+		default:
+			t.Errorf("unexpected request %s", what)
 		}
-		json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "title": "T",
-			"base": map[string]any{"ref": "main", "sha": base}, "head": map[string]any{"sha": head}})
+		json.NewEncoder(w).Encode(v)
 	})
 
 	outcome := filepath.Join(t.TempDir(), "outcome.json")
 	if err := os.WriteFile(outcome, []byte(`{"status":"success","summary":"done","data":
-		{"summary":"Prints 2.","diagram":"","candidates":[],"pre_existing":[]}}`), 0o644); err != nil {
+		{"language":"Vietnamese","summary":"Prints 2.","diagram":"","candidates":[],"pre_existing":[]}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	bin, record := testutil.FakeClaudeRecording(t)
+	var bin string
+	bin, f.record = testutil.FakeClaudeRecording(t)
 	t.Setenv("FAKECLAUDE_OUTCOME_FILE", outcome)
 	t.Setenv("CLAUDE_BIN", bin)
 	t.Setenv("PR_REVIEW_MIN_FREE_MB", "1")
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())
-	return record
+	return f
 }
 
 func TestRunRefusesImpossibleRepo(t *testing.T) {

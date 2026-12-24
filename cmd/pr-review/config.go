@@ -101,6 +101,17 @@ func usagePausePercent() (float64, error) {
 	return p, nil
 }
 
+// languageInput is what -lang and PR_REVIEW_LANG ask for, both checked. -lang
+// given but empty is an error; PR_REVIEW_LANG empty is not set.
+func languageInput(flag string, flagSet bool) (review.LanguageInput, error) {
+	in := review.LanguageInput{Flag: flag, Variable: os.Getenv("PR_REVIEW_LANG")}
+	if flagSet && flag == "" {
+		return in, fmt.Errorf("-lang: %w", review.CheckLanguage(flag))
+	}
+	_, _, err := review.ResolveLanguage(in, review.FileLanguage{})
+	return in, err
+}
+
 // names splits a comma-separated list, keeping each entry's letter case.
 func names(v string) []string {
 	var out []string

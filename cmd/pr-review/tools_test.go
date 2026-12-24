@@ -68,7 +68,7 @@ func TestRunAcceptsNewEnoughGit(t *testing.T) {
 // Claude runs in the Workspace, so a relative CLAUDE_BIN is taken from where
 // the command was started.
 func TestRunRelativeClaude(t *testing.T) {
-	record := reviewable(t)
+	record := reviewable(t).record
 	t.Setenv("GH_TOKEN", "tok")
 	t.Chdir(filepath.Dir(os.Getenv("CLAUDE_BIN")))
 	t.Setenv("CLAUDE_BIN", "./claude")

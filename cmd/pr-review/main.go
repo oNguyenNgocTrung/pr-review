@@ -1,7 +1,7 @@
 // pr-review reviews a pull request at one commit with Claude and writes the
 // Review to local files. It posts to GitHub only with run -post.
 //
-//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
+//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //
@@ -20,10 +20,17 @@
 // run -post posts the Review on the pull request as the token's user (see
 // review.LocalPoster). It picks the Round itself, so it excludes -round, and a
 // commit it already reviewed gets nothing. A result saved by an earlier run of
-// the same commit is posted without calling Claude again, unless companions
-// are given with -companion or PR_REVIEW_COMPANIONS. Once a Round was posted
-// from -out, a run without -post and -round runs the same next Round -post
-// would, to be read first.
+// the same commit is posted without calling Claude again, unless it was made
+// with another setting of the Review language or companions are given with
+// -companion or PR_REVIEW_COMPANIONS. Once a Round was posted from -out, a run
+// without -post and -round runs the same next Round -post would, to be read
+// first.
+//
+// -lang sets the Review language: auto (the language of the pull request's
+// title and description), or a language by name or code, such as Japanese or
+// vi. Without it, language: in the reviewed repository's .github/pr-review.yml
+// at the base commit decides, then PR_REVIEW_LANG, then auto. run prints the
+// language and what decided it.
 //
 // maintain removes what Rounds and fetches left behind, older than
 // -older-than (at least 1h): Workspaces (see review.SweepWorkspaces),
@@ -46,8 +53,9 @@
 // work and mirror file systems, default 2048), PR_REVIEW_VERIFY_CONCURRENCY
 // (verify calls at once, 1 to 12, default review.VerifyConcurrency),
 // PR_REVIEW_COMPANIONS (comma-separated <owner>/<repo>:<path>, added to the
-// -companion flags), USAGE_PAUSE_PERCENT (stop once this much of a Claude
-// usage limit is used, or extra usage pays; default 95, 0 turns it off).
+// -companion flags), PR_REVIEW_LANG (see -lang), USAGE_PAUSE_PERCENT (stop once
+// this much of a Claude usage limit is used, or extra usage pays; default 95, 0
+// turns it off).
 //
 // Exit code of run: 0 done, 2 when a tool outside the allowed list was used,
 // 1 on error.
@@ -69,7 +77,7 @@ import (
 )
 
 const usage = `usage:
-  pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
+  pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
   pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
   pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 
@@ -77,6 +85,8 @@ run also takes -repo <owner>/<repo> -pr <n> instead of the URL. It needs Claude
 Code and git 2.45 or later.
 Everything is kept under ~/.pr-review: Reviews in out (-out), Workspaces in work
 (-work), repositories in mirrors (-mirror).
+-lang is auto or a language, such as vi or Japanese; it comes before language: in
+the repository's .github/pr-review.yml, then PR_REVIEW_LANG, then auto.
 
 environment: GH_TOKEN (for run and cases; not set, they use the token of the gh
 login), CLAUDE_BIN (default claude),
@@ -85,6 +95,7 @@ PR_REVIEW_MODEL_HUNT, PR_REVIEW_MODEL_VERIFY,
 PR_REVIEW_REPOS (comma-separated <owner>/<repo> or <owner>/*, repositories that
 may be loaded besides the one under review),
 PR_REVIEW_COMPANIONS (comma-separated <owner>/<repo>:<path>),
+PR_REVIEW_LANG (Review language when neither -lang nor the repository sets it),
 PR_REVIEW_MIN_FREE_MB (default 2048), PR_REVIEW_VERIFY_CONCURRENCY (1 to 12, default 6),
 USAGE_PAUSE_PERCENT (default 95, 0 turns it off)
 `
@@ -151,6 +162,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	dirs := storageFlags(fs)
 	keep := fs.Bool("keep", false, "keep the Workspace after the Round")
 	post := fs.Bool("post", false, "post the Review on the pull request as the token's user")
+	lang := fs.String("lang", "", "Review language: auto, or a name or code such as vi")
 	var companions []review.CompanionSpec
 	fs.Func("companion", "companion repository <owner>/<repo>:<path> (repeatable)", func(v string) error {
 		c, err := review.ParseCompanionFlag(v)
@@ -181,6 +193,10 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *post && roundSet {
 		return bad(stderr, "-post picks the Round itself; leave out -round")
 	}
+	language, err := languageInput(*lang, set["lang"])
+	if err != nil {
+		return bad(stderr, err.Error())
+	}
 	if err := dirs.fillDefaults(); err != nil {
 		return fail(stderr, err)
 	}
@@ -208,7 +224,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return bad(stderr, "-sha must be a full 40-character lowercase commit sha")
 	}
 
-	poster := review.LocalPoster{OutDir: dirs.out, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
+	poster := review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
 		BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}}
 	var plan review.PostPlan
 	if *post {
@@ -230,6 +246,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 			if saved != nil {
 				fmt.Fprintf(stdout, "saved     %s: posting it, no new review\n", saved.JSONOut)
+				fmt.Fprintf(stdout, "language  %s\n", saved.Language)
 				return postReview(ctx, poster, plan, *saved, *observe, stdout, stderr)
 			}
 		}
@@ -273,6 +290,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		MinFreeBytes:      tn.minFreeBytes,
 		VerifyConcurrency: tn.verifyConcurrency,
 		Companions:        companions,
+		Lang:              language,
 		Prior:             plan.Prior,
 		Withdrawn:         plan.Withdrawn,
 	}, t)
@@ -301,6 +319,7 @@ func postReview(ctx context.Context, p review.LocalPoster, plan review.PostPlan,
 func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 	if res.Skipped != "" {
 		fmt.Fprintf(stdout, "target    %s\n", res.Target)
+		fmt.Fprintf(stdout, "language  %s\n", res.Language)
 		fmt.Fprintf(stdout, "skipped   %s: no review\n", res.Skipped)
 		fmt.Fprintf(stdout, "timing    %s\n", res.Timing)
 		fmt.Fprintf(stdout, "context   %s\n", res.Context)
@@ -318,6 +337,7 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 	}
 	p0, p1, p2 := review.Count(res.Open)
 	fmt.Fprintf(stdout, "target    %s\n", res.Target)
+	fmt.Fprintf(stdout, "language  %s\n", res.Language)
 	fmt.Fprintf(stdout, "score     %d/5\n", res.Score)
 	fmt.Fprintf(stdout, "diff      %d parts, %d not read\n", res.DiffParts, len(res.DiffPartsUnread))
 	fmt.Fprintf(stdout, "gate      %s\n", gate)

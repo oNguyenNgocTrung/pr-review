@@ -53,7 +53,7 @@ func isEmpty(t *testing.T, dir string) {
 // leaves the token, here of the gh login, in none of it.
 func TestRunKeepsEverythingInTheHomeFolder(t *testing.T) {
 	const token = "gho_from_login"
-	record := reviewable(t)
+	record := reviewable(t).record
 	t.Setenv("GH_TOKEN", "")
 	ghFirst(t, "echo "+token)
 	code, out := command("run", "https://github.com/acme/app/pull/7", "-keep")
