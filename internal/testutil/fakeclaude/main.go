@@ -55,6 +55,13 @@
 //	                                fake starts and "end <pid>" just before it exits
 //	FAKECLAUDE_SLEEP_MS=<n>         sleeps n milliseconds before answering
 //
+// Two calls start no session and answer at once:
+//
+//	--help              -> the flags the reviewer passes, without the one named
+//	                       by FAKECLAUDE_HELP_WITHOUT
+//	auth status --json  -> FAKECLAUDE_AUTH verbatim, exit 1 when it is not
+//	                       logged in; default a login
+//
 // It also writes its argv to $FAKECLAUDE_ARGS_FILE when set. With a file named
 // "record-to" next to the executable, argv goes to the path that file holds
 // too, and each run writes {"args", "cwd", "env"} as JSON to its own file in
@@ -192,6 +199,13 @@ func run() int {
 		_ = os.WriteFile(f, []byte(strings.Join(os.Args[1:], "\n")), 0o644)
 	}
 	record()
+	switch strings.Join(os.Args[1:], " ") {
+	case "--help":
+		help()
+		return 0
+	case "auth status --json":
+		return authStatus()
+	}
 	prompt := ""
 	for i, a := range os.Args {
 		if a == "-p" && i+1 < len(os.Args) {
@@ -261,6 +275,33 @@ func run() int {
 		result(false, ok, "")
 	}
 	return 0
+}
+
+// help prints an excerpt of the real CLI's --help.
+func help() {
+	fmt.Println("Usage: claude [options] [command] [prompt]\n\nOptions:")
+	for _, l := range [][2]string{
+		{"--allowedTools, --allowed-tools <tools...>", "Tool names to allow"},
+		{"--json-schema <schema>", "JSON Schema for structured output"},
+		{"--restricted", "Restricted mode"},
+		{"--tools <tools...>", "Built-in tools to make available"},
+	} {
+		if name, _, _ := strings.Cut(l[0], " "); name != os.Getenv("FAKECLAUDE_HELP_WITHOUT") {
+			fmt.Printf("  %-45s %s\n", l[0], l[1])
+		}
+	}
+}
+
+func authStatus() int {
+	answer := os.Getenv("FAKECLAUDE_AUTH")
+	if answer == "" {
+		answer = `{"loggedIn": true, "authMethod": "claude.ai"}`
+	}
+	fmt.Println(answer)
+	if strings.Contains(answer, `"loggedIn": true`) {
+		return 0
+	}
+	return 1
 }
 
 func record() {

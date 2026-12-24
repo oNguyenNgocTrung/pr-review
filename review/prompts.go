@@ -19,6 +19,13 @@ var builtin embed.FS
 // promptSet holds the system prompts of a Round's three kinds of call.
 type promptSet struct{ hunt, verify, recheck string }
 
+// CheckPrompts fails when Replay with dir as its PromptsDir would refuse to
+// start a Round.
+func CheckPrompts(dir string) error {
+	_, err := loadPrompts(dir)
+	return err
+}
+
 // loadPrompts reads the prompts from dir, or the built-in ones when dir is
 // "". The hunt call's is SKILL.md, then "\n\n" and lessons.md when that file
 // exists and is not blank. The verify call's is verify.md and the recheck

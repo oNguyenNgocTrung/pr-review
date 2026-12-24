@@ -15,19 +15,44 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
+// gap is something a Round cannot start without. run ends with it as an error;
+// doctor prints it with the fix for the operating system.
+type gap struct {
+	what string
+	hint string // the fix in words that hold on every system
+	need need   // which commands doctor gives instead of hint, if any
+}
+
+func (g *gap) Error() string { return g.what + ": " + g.hint }
+
+// need is what a gap asks the user to install, update or log in to.
+type need int
+
+const (
+	needHint need = iota // no command: the gap's hint says it all
+	needGit
+	needClaude
+	needClaudeUpdate
+	needClaudeLogin
+	needGH
+	needGHUpdate
+	needGHLogin
+)
+
 // client is the GitHub API client of the token's user (see githubToken).
 func client(ctx context.Context) (review.Client, error) {
-	token, err := githubToken(ctx)
+	token, _, err := githubToken(ctx)
 	if err != nil {
 		return review.Client{}, err
 	}
 	return review.Client{Token: token, BaseURL: githubAPI}, nil
 }
 
-// githubToken is GH_TOKEN, or without one the token of the gh login.
-func githubToken(ctx context.Context) (string, error) {
+// githubToken is GH_TOKEN, or without one the token of the gh login. source
+// says which of the two.
+func githubToken(ctx context.Context) (token, source string, err error) {
 	if v := env("GH_TOKEN", ""); v != "" {
-		return v, nil
+		return v, "GH_TOKEN", nil
 	}
 	// Another host's token must not be sent to github.com.
 	cmd := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
@@ -39,17 +64,21 @@ func githubToken(ctx context.Context) (string, error) {
 	}
 	out, err := cmd.Output()
 	if token := strings.TrimSpace(string(out)); err == nil && token != "" {
-		return token, nil
+		return token, "the gh login", nil
 	}
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return "", "", ctx.Err()
 	}
-	why := "gh auth token gave none"
+	why, need := "gh auth token gave none", needGHLogin
+	var exit *exec.ExitError
 	if errors.Is(err, exec.ErrNotFound) {
-		why = "gh is not installed"
+		why, need = "gh is not installed", needGH
+	} else if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "unknown ") {
+		// gh before 2.17 has no gh auth token: an unknown command or flag.
+		why, need = "gh is too old (it has no gh auth token)", needGHUpdate
 	}
-	return "", errors.New("no GitHub token: GH_TOKEN is not set and " + why +
-		"; set GH_TOKEN, or install the GitHub CLI (https://cli.github.com) and run gh auth login")
+	return "", "", &gap{what: "no GitHub token: GH_TOKEN is not set and " + why, need: need,
+		hint: "set GH_TOKEN, or install the GitHub CLI (https://cli.github.com) and run gh auth login"}
 }
 
 // storage is where run and maintain keep their files.
@@ -67,23 +96,34 @@ func storageFlags(fs *flag.FlagSet) *storage {
 // fillDefaults puts each part no flag placed under ~/.pr-review, making that
 // folder for the user alone: what it holds includes private source.
 func (s *storage) fillDefaults() error {
-	if s.out != "" && s.work != "" && s.mirror != "" {
-		return nil
+	root, err := s.placeDefaults()
+	if err != nil || root == "" {
+		return err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("no home directory to keep files in (%w); set HOME, or all of -out, -work and -mirror", err)
-	}
-	root := filepath.Join(home, ".pr-review")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return fmt.Errorf("cannot make the folder to keep files in: %w", err)
 	}
+	return nil
+}
+
+// placeDefaults is fillDefaults without making the folder. root is that
+// folder, "" when flags placed every part.
+func (s *storage) placeDefaults() (root string, err error) {
+	if s.out != "" && s.work != "" && s.mirror != "" {
+		return "", nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", &gap{what: fmt.Sprintf("no home directory to keep files in (%v)", err),
+			hint: "set HOME, or all of -out, -work and -mirror"}
+	}
+	root = filepath.Join(home, ".pr-review")
 	for part, name := range map[*string]string{&s.out: "out", &s.work: "work", &s.mirror: "mirrors"} {
 		if *part == "" {
 			*part = filepath.Join(root, name)
 		}
 	}
-	return nil
+	return root, nil
 }
 
 // findClaude is the absolute path of the claude binary: CLAUDE_BIN, or claude
@@ -95,33 +135,42 @@ func findClaude() (string, error) {
 		bin, err = filepath.Abs(bin)
 	}
 	if err != nil {
-		return "", fmt.Errorf("cannot run %q (%w): install Claude Code (https://claude.com/claude-code), or set CLAUDE_BIN to its path", name, err)
+		g := &gap{what: fmt.Sprintf("cannot run %q (%v)", name, err), need: needClaude,
+			hint: "install Claude Code (https://claude.com/claude-code), or set CLAUDE_BIN to its path"}
+		if env("CLAUDE_BIN", "") != "" { // installing would not help
+			g.need = needHint
+		}
+		return "", g
 	}
 	return bin, nil
 }
 
 var gitVersionRe = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
 
-// checkGit fails unless git is 2.45 or later, which review.Mirror needs. The
+// checkGit returns the version of git, and fails unless it is 2.45 or later,
+// which review.Mirror needs. The
 // review package checks it too, but only after its first request to GitHub.
-func checkGit(ctx context.Context) error {
-	const install = "install git 2.45 or later (https://git-scm.com/downloads)"
+func checkGit(ctx context.Context) (version string, err error) {
+	lacks := func(format string, args ...any) (string, error) {
+		return "", &gap{what: fmt.Sprintf(format, args...), need: needGit,
+			hint: "install git 2.45 or later (https://git-scm.com/downloads)"}
+	}
 	b, err := exec.CommandContext(ctx, "git", "version").Output()
 	if errors.Is(err, exec.ErrNotFound) {
-		return errors.New("git is not installed: " + install)
+		return lacks("git is not installed")
 	}
 	if err != nil {
-		return fmt.Errorf("git version failed (%w): %s", err, install)
+		return lacks("git version failed (%v)", err)
 	}
 	out := strings.TrimSpace(string(b))
 	m := gitVersionRe.FindStringSubmatch(out)
 	if m == nil {
-		return fmt.Errorf("git version printed %q: %s", out, install)
+		return lacks("git version printed %q", out)
 	}
 	major, _ := strconv.Atoi(m[1])
 	minor, _ := strconv.Atoi(m[2])
 	if major < 2 || (major == 2 && minor < 45) {
-		return fmt.Errorf("git %d.%d is too old: %s", major, minor, install)
+		return lacks("git %d.%d is too old", major, minor)
 	}
-	return nil
+	return fmt.Sprintf("%d.%d", major, minor), nil
 }

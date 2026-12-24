@@ -508,7 +508,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		return ReplayResult{}, "", fmt.Errorf("review: replay: %w", err)
 	}
 
-	run := hideTokens(cfg.Runner)
+	run := HideTokens(cfg.Runner)
 	// One verify or recheck call: the verify call's confinement and limits.
 	itemSpec := func(outputSchema map[string]any, systemPrompt string) claude.Spec {
 		return claude.Spec{
@@ -878,9 +878,9 @@ func stripCursorSummary(s string) string {
 // hiddenTokens are the variables that hold a GitHub token.
 var hiddenTokens = []string{"GH_TOKEN", "GITHUB_TOKEN"}
 
-// hideTokens returns a copy of r whose HideEnv also lists hiddenTokens. The
+// HideTokens returns a copy of r whose HideEnv also lists hiddenTokens. The
 // caller's slice is never written to.
-func hideTokens(r claude.Runner) claude.Runner {
+func HideTokens(r claude.Runner) claude.Runner {
 	hide := slices.Clone(r.HideEnv)
 	for _, k := range hiddenTokens {
 		if !slices.Contains(hide, k) {

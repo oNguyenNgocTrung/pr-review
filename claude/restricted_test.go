@@ -24,8 +24,10 @@ func TestArgsRestrictedFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(args, "--restricted") {
-		t.Errorf("--restricted missing: %v", args)
+	for _, f := range claude.RequiredFlags {
+		if !slices.Contains(args, f) {
+			t.Errorf("%s missing: %v", f, args)
+		}
 	}
 }
 

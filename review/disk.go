@@ -82,7 +82,7 @@ func reservedBytes() uint64 {
 func reserveSpace(minFree uint64, dirs ...string) (release func(), err error) {
 	reserved.Lock()
 	defer reserved.Unlock()
-	if err := checkFreeSpace(minFree+reserved.n+RoundReserveBytes, dirs...); err != nil {
+	if err := checkRoundSpace(minFree, dirs...); err != nil {
 		return nil, err
 	}
 	reserved.n += RoundReserveBytes
@@ -94,6 +94,21 @@ func reserveSpace(minFree uint64, dirs ...string) (release func(), err error) {
 			reserved.Unlock()
 		})
 	}, nil
+}
+
+// CheckRoundSpace returns ErrLowDisk when Replay with minFree as its
+// MinFreeBytes would refuse to start a Round now, given its WorkDir and
+// MirrorDir as dirs. It holds no space and makes no directory.
+func CheckRoundSpace(minFree uint64, dirs ...string) error {
+	reserved.Lock()
+	defer reserved.Unlock()
+	return checkRoundSpace(minFree, dirs...)
+}
+
+// checkRoundSpace is the check of reserveSpace, for a caller that holds the
+// lock of reserved.
+func checkRoundSpace(minFree uint64, dirs ...string) error {
+	return checkFreeSpace(minFree+reserved.n+RoundReserveBytes, dirs...)
 }
 
 // checkFreeSpace returns ErrLowDisk, naming the directory and its free bytes,

@@ -24,6 +24,9 @@ const (
 // ErrNotFound means GitHub answered 404 (missing PR, or no access to it).
 var ErrNotFound = errors.New("review: github: not found")
 
+// ErrUnauthorized means GitHub answered 401: it refuses the token itself.
+var ErrUnauthorized = errors.New("review: github: status 401")
+
 // Client is a read-only GitHub REST client: it only ever issues GET requests.
 type Client struct {
 	BaseURL string // defaults to https://api.github.com
@@ -171,6 +174,8 @@ func sendGitHub(ctx context.Context, hc *http.Client, static string, tokenFn fun
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		msg := errSnippet(resp.Body, token)
 		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			return nil, nil, fmt.Errorf("%w: %s", ErrUnauthorized, msg)
 		case http.StatusNotFound:
 			return nil, nil, fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusUnprocessableEntity:

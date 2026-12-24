@@ -21,23 +21,18 @@ type tuning struct {
 }
 
 // loadTuning reads PR_REVIEW_REPOS, PR_REVIEW_MIN_FREE_MB,
-// PR_REVIEW_VERIFY_CONCURRENCY, PR_REVIEW_COMPANIONS and the models.
+// PR_REVIEW_VERIFY_CONCURRENCY, PR_REVIEW_COMPANIONS and the models. The error
+// names every one that is wrong.
 func loadTuning() (tuning, error) {
 	t := tuning{repos: names(os.Getenv("PR_REVIEW_REPOS")), models: review.Models{
 		Hunt:   env("PR_REVIEW_MODEL_HUNT", review.DefaultModels.Hunt),
 		Verify: env("PR_REVIEW_MODEL_VERIFY", review.DefaultModels.Verify),
 	}}
-	var err error
-	if t.companions, err = envCompanions(); err != nil {
-		return t, err
-	}
-	if t.minFreeBytes, err = minFreeBytes(); err != nil {
-		return t, err
-	}
-	if t.verifyConcurrency, err = verifyConcurrency(); err != nil {
-		return t, err
-	}
-	return t, nil
+	var errs [3]error
+	t.companions, errs[0] = envCompanions()
+	t.minFreeBytes, errs[1] = minFreeBytes()
+	t.verifyConcurrency, errs[2] = verifyConcurrency()
+	return t, errors.Join(errs[:]...)
 }
 
 // allowed are the repositories a review of owner/repo may fetch: that one,

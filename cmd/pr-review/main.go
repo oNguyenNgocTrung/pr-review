@@ -4,6 +4,7 @@
 //	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
+//	pr-review doctor
 //	pr-review version
 //
 // run takes the URL of the pull request, such as
@@ -46,6 +47,12 @@
 // cases lists a review bot's inline comments in the repository it is given,
 // and reads no other.
 //
+// doctor checks all run needs, with the code run refuses a start with, and
+// prints a line per check: ok, MISSING (run would fail; the lines after it say
+// how to fix it on this operating system) or note. It changes nothing, starts no
+// Claude session and makes one request to GitHub, which reads the token's own
+// account. It exits 1 when anything is MISSING.
+//
 // version prints the version of the binary: its release, or dev when it was
 // built from a clone.
 //
@@ -84,8 +91,11 @@ const usage = `usage:
   pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
   pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
   pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
+  pr-review doctor
   pr-review version
 
+doctor says whether this machine has all a Round needs, and how to get what is
+missing. It changes nothing.
 run also takes -repo <owner>/<repo> -pr <n> instead of the URL. It needs Claude
 Code and git 2.45 or later.
 Everything is kept under ~/.pr-review: Reviews in out (-out), Workspaces in work
@@ -124,6 +134,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return casesCmd(ctx, args[1:], stdout, stderr)
 	case "maintain":
 		return maintainCmd(ctx, args[1:], stdout, stderr)
+	case "doctor":
+		return doctorCmd(ctx, args[1:], stdout, stderr)
 	case "version":
 		return versionCmd(args[1:], stdout, stderr)
 	default:
@@ -211,7 +223,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if err := checkGit(ctx); err != nil {
+	if _, err := checkGit(ctx); err != nil {
 		return fail(stderr, err)
 	}
 	c, err := client(ctx)
