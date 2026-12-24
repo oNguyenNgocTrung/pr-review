@@ -4,4 +4,4 @@ package review
 // Candidates, Verify checks them.
 type Models struct{ Hunt, Verify string }
 
-var DefaultModels = Models{Hunt: "claude-opus-5-5", Verify: "claude-opus-5-5"}
+var DefaultModels = Models{Hunt: "claude-opus-5-6", Verify: "claude-opus-5-6"}

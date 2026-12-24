@@ -259,6 +259,29 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 	return f
 }
 
+// With no settings, both the hunt and the verify call run on this model. It is
+// written out so that a change of the default is deliberate.
+func TestRunDefaultModels(t *testing.T) {
+	const model = "claude-opus-5-6"
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	refuted := review.Verdict{Verdict: "refuted", Reason: "no", Severity: "none"}
+	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), refuted, refuted)
+	if code, out := command("run", pr7URL); code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	calls := testutil.ReadCalls(t, f.record)
+	if len(calls) != 3 {
+		t.Fatalf("%d calls to claude, want the hunt and two verify calls", len(calls))
+	}
+	for i, stage := range []string{"hunt", "verify", "verify"} {
+		args := calls[i].Args
+		if got := args[slices.Index(args, "--model")+1]; got != model {
+			t.Errorf("call %d (%s): --model %q, want %q", i+1, stage, got, model)
+		}
+	}
+}
+
 // A later Round prints its recheck calls as their own count, and names the
 // Transcripts of all three kinds of call.
 func TestRunPrintsTheStagesOfALaterRound(t *testing.T) {

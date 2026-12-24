@@ -24,7 +24,7 @@ func huntCallArgs(prompt, sys string) []string {
 		"--json-schema", huntSchemaArg,
 		"--max-turns", "200",
 		"--max-budget-usd", "10.00",
-		"--model", "claude-opus-5-5",
+		"--model", "claude-opus-5-6",
 		"--restricted",
 		"--append-system-prompt", sys,
 	}
