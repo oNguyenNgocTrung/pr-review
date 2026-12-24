@@ -231,11 +231,10 @@ func Prepare(ctx context.Context, ws string, in PrepareInput) (Prepared, error) 
 	}
 	checklist = slices.DeleteFunc(checklist, func(e treeEntry) bool { return !e.isRegular() || e.path != checklistPath })
 	// Companions are declared at the base commit, like the Checklist.
-	companionCfg, err := lsTree(ctx, m, baseSHA, companionConfigPath)
+	companionCfg, err := configEntries(ctx, m, baseSHA)
 	if err != nil {
 		return Prepared{}, err
 	}
-	companionCfg = slices.DeleteFunc(companionCfg, func(e treeEntry) bool { return !e.isRegular() || e.path != companionConfigPath })
 
 	source := sourceFiles(head)
 	var base []treeEntry // merge-base side of the changed source files

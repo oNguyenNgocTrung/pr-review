@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -35,86 +36,180 @@ func TestParseLanguage(t *testing.T) {
 	}
 }
 
-// choose parses the two slots of a LanguageChoice; "" leaves one empty.
-func choose(override, def string) (c LanguageChoice, err error) {
-	if override != "" {
-		if c.Override, err = ParseLanguage(override); err != nil {
-			return c, err
+// configStates is .github/pr-review.yml in every state its read tells apart,
+// with what is reported about it.
+var configStates = []struct {
+	name    string
+	content string // of a regular file, when neither below says otherwise
+	kind    string // "absent", "symlink", "directory" or "lost" (its blob cannot be read)
+	problem string
+}{
+	{name: "absent", kind: "absent"},
+	{name: "symlink", kind: "symlink"},     // as if absent, its target unread
+	{name: "directory", kind: "directory"}, // as if absent
+	{name: "no key", content: "companions: []\n"},
+	{name: "auto", content: "language: auto\n"},
+	{name: "valid", content: "language: Japanese\n"},
+	{name: "invalid", content: "language: ja/JP\n", problem: companionConfigPath + ": language " + languageRule},
+	{name: "not YAML", content: "language: [\n", problem: companionConfigPath + " is not valid YAML"},
+	{name: "over the size cap", content: "language: vi\n" + strings.Repeat("#", maxCompanionConfigBytes), problem: companionConfigPath + " is over 16 KB"},
+	{name: "failed cat-file", content: "language: vi\n", kind: "lost", problem: "cannot read " + companionConfigPath},
+}
+
+// readConfigStates commits each of configStates to a repository and returns
+// what Prepare's read makes of its language, by name.
+func readConfigStates(t *testing.T) map[string]FileLanguage {
+	t.Helper()
+	ctx, dir := context.Background(), t.TempDir()
+	fixGit(t, dir, "init", "-q")
+	writeFixtureFile(t, dir, "other.yml", "language: vi\n") // the symlink's target
+	out := map[string]FileLanguage{}
+	for _, c := range configStates {
+		at := filepath.Join(dir, companionConfigPath)
+		if err := os.RemoveAll(at); err != nil {
+			t.Fatal(err)
 		}
+		switch c.kind {
+		case "absent":
+		case "symlink":
+			if err := os.Symlink("../other.yml", at); err != nil {
+				t.Fatal(err)
+			}
+		case "directory":
+			writeFixtureFile(t, dir, companionConfigPath+"/x.yml", "language: vi\n")
+		default:
+			writeFixtureFile(t, dir, companionConfigPath, c.content)
+		}
+		writeFixtureFile(t, dir, ".github/keep", c.name)
+		fixGit(t, dir, "add", "-A")
+		fixGit(t, dir, "commit", "-qm", c.name)
+
+		entries, err := configEntries(ctx, filepath.Join(dir, ".git"), fixGit(t, dir, "rev-parse", "HEAD"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs := &contextSet{m: filepath.Join(dir, ".git")}
+		if len(entries) > 0 {
+			oid := entries[0].oid
+			if cs.sizes, err = objectSizes(ctx, cs.m, []string{oid}); err != nil || cs.sizes[oid] == 0 {
+				t.Fatalf("%s: sizes %v, %v", c.name, cs.sizes, err)
+			}
+			if c.kind == "lost" { // after its size was read
+				if err := os.Remove(filepath.Join(cs.m, "objects", oid[:2], oid[2:])); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		_, _, out[c.name] = cs.readConfig(ctx, entries)
 	}
-	if def != "" {
-		c.Default, err = ParseLanguage(def)
-	}
-	return c, err
+	return out
 }
 
 // TestLanguageCombinations is the Combination table of what sets the Review
 // language: every override × file × default has its outcome.
 func TestLanguageCombinations(t *testing.T) {
-	type input struct{ name, value string }
-	overrides := []input{{"absent", ""}, {"auto", "Auto"}, {"valid", "vi"}, {"invalid", "v1"}}
-	files := []input{ // contents of .github/pr-review.yml
-		{"absent", ""}, {"no key", "companions: []\n"}, {"auto", "language: auto\n"}, {"valid", "language: Japanese\n"},
-		{"invalid", "language: ja/JP\n"}, {"unreadable", "language: [\n"},
+	type input struct {
+		name, value string
+		given       bool
 	}
-	defaults := []input{{"absent", ""}, {"auto", "auto"}, {"valid", "pt-BR"}, {"invalid", "pt_BR"}}
+	overrides := []input{{"empty slot", "", false}, {"auto", "Auto", true}, {"valid", "vi", true}, {"invalid", "v1", true}, {"given but empty", "", true}}
+	defaults := []input{{"empty slot", "", false}, {"auto", "auto", true}, {"valid", "pt-BR", true}, {"invalid", "pt_BR", true}}
+	files := readConfigStates(t)
 
 	// "<override> / <file>": the outcome for each default, in the order above.
-	// "error", or "<setting> from <source>", with "+ problem" when the file's
-	// value is reported.
+	// "error", or "<setting> from <source>", with "+ problem" when what is
+	// wrong with the file is reported.
 	outcomes := map[string][4]string{
-		"absent / absent":     {"auto from unset", "auto from default", "pt-BR from default", "error"},
-		"absent / no key":     {"auto from unset", "auto from default", "pt-BR from default", "error"},
-		"absent / auto":       {"auto from repository file", "auto from repository file", "auto from repository file", "error"},
-		"absent / valid":      {"Japanese from repository file", "Japanese from repository file", "Japanese from repository file", "error"},
-		"absent / invalid":    {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
-		"absent / unreadable": {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
+		"empty slot / absent":            {"auto from unset", "auto from default", "pt-BR from default", "error"},
+		"empty slot / symlink":           {"auto from unset", "auto from default", "pt-BR from default", "error"},
+		"empty slot / directory":         {"auto from unset", "auto from default", "pt-BR from default", "error"},
+		"empty slot / no key":            {"auto from unset", "auto from default", "pt-BR from default", "error"},
+		"empty slot / auto":              {"auto from repository file", "auto from repository file", "auto from repository file", "error"},
+		"empty slot / valid":             {"Japanese from repository file", "Japanese from repository file", "Japanese from repository file", "error"},
+		"empty slot / invalid":           {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
+		"empty slot / not YAML":          {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
+		"empty slot / over the size cap": {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
+		"empty slot / failed cat-file":   {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
 
-		"auto / absent":     {"auto from override", "auto from override", "auto from override", "error"},
-		"auto / no key":     {"auto from override", "auto from override", "auto from override", "error"},
-		"auto / auto":       {"auto from override", "auto from override", "auto from override", "error"},
-		"auto / valid":      {"auto from override", "auto from override", "auto from override", "error"},
-		"auto / invalid":    {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
-		"auto / unreadable": {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
+		"auto / absent":            {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / symlink":           {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / directory":         {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / no key":            {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / auto":              {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / valid":             {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / invalid":           {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
+		"auto / not YAML":          {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
+		"auto / over the size cap": {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
+		"auto / failed cat-file":   {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
 
-		"valid / absent":     {"vi from override", "vi from override", "vi from override", "error"},
-		"valid / no key":     {"vi from override", "vi from override", "vi from override", "error"},
-		"valid / auto":       {"vi from override", "vi from override", "vi from override", "error"},
-		"valid / valid":      {"vi from override", "vi from override", "vi from override", "error"},
-		"valid / invalid":    {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
-		"valid / unreadable": {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
+		"valid / absent":            {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / symlink":           {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / directory":         {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / no key":            {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / auto":              {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / valid":             {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / invalid":           {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
+		"valid / not YAML":          {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
+		"valid / over the size cap": {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
+		"valid / failed cat-file":   {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
 
-		"invalid / absent":     {"error", "error", "error", "error"},
-		"invalid / no key":     {"error", "error", "error", "error"},
-		"invalid / auto":       {"error", "error", "error", "error"},
-		"invalid / valid":      {"error", "error", "error", "error"},
-		"invalid / invalid":    {"error", "error", "error", "error"},
-		"invalid / unreadable": {"error", "error", "error", "error"},
+		"invalid / absent":            {"error", "error", "error", "error"},
+		"invalid / symlink":           {"error", "error", "error", "error"},
+		"invalid / directory":         {"error", "error", "error", "error"},
+		"invalid / no key":            {"error", "error", "error", "error"},
+		"invalid / auto":              {"error", "error", "error", "error"},
+		"invalid / valid":             {"error", "error", "error", "error"},
+		"invalid / invalid":           {"error", "error", "error", "error"},
+		"invalid / not YAML":          {"error", "error", "error", "error"},
+		"invalid / over the size cap": {"error", "error", "error", "error"},
+		"invalid / failed cat-file":   {"error", "error", "error", "error"},
+
+		"given but empty / absent":            {"error", "error", "error", "error"},
+		"given but empty / symlink":           {"error", "error", "error", "error"},
+		"given but empty / directory":         {"error", "error", "error", "error"},
+		"given but empty / no key":            {"error", "error", "error", "error"},
+		"given but empty / auto":              {"error", "error", "error", "error"},
+		"given but empty / valid":             {"error", "error", "error", "error"},
+		"given but empty / invalid":           {"error", "error", "error", "error"},
+		"given but empty / not YAML":          {"error", "error", "error", "error"},
+		"given but empty / over the size cap": {"error", "error", "error", "error"},
+		"given but empty / failed cat-file":   {"error", "error", "error", "error"},
 	}
-	for _, fl := range overrides {
-		for _, fi := range files {
-			for i, v := range defaults {
-				key := fl.name + " / " + fi.name
+	for _, o := range overrides {
+		for _, f := range configStates {
+			for i, d := range defaults {
+				key := o.name + " / " + f.name
 				want := outcomes[key][i]
 				if want == "" {
-					t.Errorf("override / file %s, default %s: no outcome in the table", key, v.name)
+					t.Errorf("override / file %s, default %s: no outcome in the table", key, d.name)
 					continue
 				}
+				var choice LanguageChoice
+				var errO, errD error
+				if o.given {
+					choice.Override, errO = ParseLanguage(o.value)
+				}
+				if d.given {
+					choice.Default, errD = ParseLanguage(d.value)
+				}
 				got := "error"
-				if choice, err := choose(fl.value, v.value); err == nil {
-					set, problem := ResolveLanguage(choice, parseConfigLanguage([]byte(fi.value)))
+				if errO == nil && errD == nil {
+					set, problem := ResolveLanguage(choice, files[f.name])
 					got = set.Value.String() + " from " + string(set.Source)
 					if problem != "" {
 						got += " + problem"
 					}
+					if problem != f.problem {
+						t.Errorf("override / file %s: problem %q, want %q", key, problem, f.problem)
+					}
 				}
 				if got != want {
-					t.Errorf("override / file %s, default %s: %s, want %s", key, v.name, got, want)
+					t.Errorf("override / file %s, default %s: %s, want %s", key, d.name, got, want)
 				}
 			}
 		}
 	}
-	if n := len(overrides) * len(files); len(outcomes) != n {
+	if n := len(overrides) * len(configStates); len(outcomes) != n {
 		t.Errorf("the table has %d rows, want %d", len(outcomes), n)
 	}
 }

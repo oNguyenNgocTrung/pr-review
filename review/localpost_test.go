@@ -1,6 +1,7 @@
 package review
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -28,6 +29,7 @@ type lpGitHub struct {
 	failPost          bool              // 500 for every Review
 	baseSHA           string            // default lpSHA2
 	config            map[string]string // .github/pr-review.yml by base commit
+	configType        string            // its type in a listing; default "file"
 	configStatus      int               // answer reading it with this status, when set
 }
 
@@ -48,7 +50,7 @@ func newLocalPoster(t *testing.T) (*lpGitHub, LocalPoster) {
 				return
 			}
 			send([]map[string]any{{"name": "pr-review.md", "type": "file", "sha": "other"},
-				{"name": "pr-review.yml", "type": "file", "sha": r.URL.Query().Get("ref")}})
+				{"name": "pr-review.yml", "type": cmp.Or(g.configType, "file"), "sha": r.URL.Query().Get("ref")}})
 		case "GET /repos/o/r/git/blobs/" + g.baseSHA:
 			send(map[string]any{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(g.config[g.baseSHA])) + "\n"})
 		case "GET /repos/o/r/pulls/7/reviews":
@@ -389,6 +391,13 @@ func TestLocalPostSavedLanguageUnknown(t *testing.T) {
 	g.baseSHA, g.configStatus = lpSHA1, http.StatusBadGateway
 	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err == nil || saved != nil {
 		t.Errorf("Saved = %v, %v; want an error", saved, err)
+	}
+	g.configStatus = 0
+	for _, typ := range []string{"symlink", "dir"} { // as in Prepare, no file
+		g.configType = typ
+		if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved == nil {
+			t.Errorf("%s: Saved = %v, %v; want the result", typ, saved, err)
+		}
 	}
 	g.configStatus = http.StatusNotFound // no .github directory
 	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved == nil {
