@@ -344,13 +344,16 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 	fmt.Fprintf(stdout, "findings  %d open (P0 %d, P1 %d, P2 %d), %d rejected, %d inline\n",
 		len(res.Open), p0, p1, p2, len(res.Data.Rejected), len(res.Review.Comments))
 	fmt.Fprintf(stdout, "unverified %d need a human check\n", len(res.Unverified))
-	failed := 0
+	failed, rechecks := 0, 0
 	for _, st := range res.Stages {
+		if strings.HasPrefix(st.Name, "recheck-") {
+			rechecks++
+		}
 		if st.Err != "" {
 			failed++
 		}
 	}
-	fmt.Fprintf(stdout, "stages    %d (1 hunt, %d verify), %d failed\n", len(res.Stages), len(res.Stages)-1, failed)
+	fmt.Fprintf(stdout, "stages    %d (1 hunt, %d recheck, %d verify), %d failed\n", len(res.Stages), rechecks, len(res.Stages)-1-rechecks, failed)
 	fmt.Fprintf(stdout, "cost      $%.4f in total, %s\n", res.CostUSD, time.Duration(res.DurationMS)*time.Millisecond)
 	fmt.Fprintf(stdout, "timing    %s\n", res.Timing)
 	fmt.Fprintf(stdout, "markdown  %s\n", res.MarkdownOut)
@@ -391,7 +394,7 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 		fmt.Fprintf(stdout, "warning   %s\n", w)
 	}
 	if len(res.Stages) > 0 {
-		fmt.Fprintf(stdout, "transcripts %s\n", strings.TrimSuffix(res.Stages[0].Transcript, ".hunt.jsonl")+".{hunt,verify-<n>}.jsonl")
+		fmt.Fprintf(stdout, "transcripts %s\n", strings.TrimSuffix(res.Stages[0].Transcript, ".hunt.jsonl")+".{hunt,recheck-<n>,verify-<n>}.jsonl")
 	}
 	if len(res.Forbidden) > 0 {
 		fmt.Fprintf(stdout, "WARNING: tools outside the allowed list were used: %s\n", strings.Join(res.Forbidden, ", "))

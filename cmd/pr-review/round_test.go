@@ -132,30 +132,67 @@ type pullRequest7 struct {
 	posted  []string // the bodies
 	inline  []string // the bodies of all inline comments posted
 	base    string   // the base commit GitHub gives
+	head    string   // the head commit GitHub gives; see push
+	repo    string   // the bare repository of acme/app
 	// configStatus is the answer to a read of the base commit's .github; 0:
 	// the read fails the test.
 	configStatus int
 }
 
+// push adds a commit that appends to app/a.rb and makes it the head.
+func (f *pullRequest7) push(t *testing.T) {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "src")
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("clone", "-q", f.repo, src)
+	if err := os.WriteFile(filepath.Join(src, "app", "a.rb"), []byte("puts 'page 2'\nputs 'page 3'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("-C", src, "commit", "-qam", "more")
+	git("-C", src, "push", "-q", "origin", "main")
+	f.head = git("-C", src, "rev-parse", "HEAD")
+}
+
 // answers makes claude answer the hunt with data and the verify call of
-// candidates/<n>.json with verdicts[n-1].
+// candidates/<n>.json with verdicts[n-1]. A recheck call then has no answer
+// until one is added (see recheckAnswers).
 func (f *pullRequest7) answers(t *testing.T, data map[string]any, verdicts ...review.Verdict) {
 	t.Helper()
 	dir := t.TempDir()
-	write := func(name string, data any) {
-		b, err := json.Marshal(map[string]any{"status": "success", "summary": "done", "data": data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("hunt.json", data)
+	writeAnswer(t, dir, "hunt.json", data)
 	for i, v := range verdicts {
-		write(fmt.Sprintf("verify-%d.json", i+1), v)
+		writeAnswer(t, dir, fmt.Sprintf("verify-%d.json", i+1), v)
 	}
 	t.Setenv("FAKECLAUDE_OUTCOME_DIR", dir)
+}
+
+// recheckAnswers makes claude answer the recheck call of prior/<n>.json with
+// rechecks[n]. Call it after answers.
+func (f *pullRequest7) recheckAnswers(t *testing.T, rechecks ...review.Recheck) {
+	t.Helper()
+	for i, r := range rechecks {
+		writeAnswer(t, os.Getenv("FAKECLAUDE_OUTCOME_DIR"), fmt.Sprintf("recheck-%d.json", i), r)
+	}
+}
+
+// writeAnswer writes a success Outcome with data as dir/name.
+func writeAnswer(t *testing.T, dir, name string, data any) {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"status": "success", "summary": "done", "data": data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // reviewable makes pull request 7 of acme/app ready to review: a fake GitHub,
@@ -168,7 +205,7 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 	f := &pullRequest7{}
 	remotes := t.TempDir()
 	base, head := bareRepo(t, remotes, "acme/app", files...)
-	f.base = base
+	f.base, f.head, f.repo = base, head, filepath.Join(remotes, "acme/app.git")
 	bareRepo(t, remotes, "acme/api")
 	fakeGitHub(t, remotes, func(w http.ResponseWriter, r *http.Request) {
 		const pull = "/repos/acme/app/pulls/7"
@@ -176,13 +213,19 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 		switch what := r.Method + " " + r.URL.Path; {
 		case what == "GET "+pull:
 			v = map[string]any{"number": 7, "state": "open", "title": "T",
-				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": head}}
+				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": f.head}}
 		case f.configStatus != 0 && what == "GET /repos/acme/app/contents/.github":
 			w.WriteHeader(f.configStatus)
 			return
 		case f.mayPost && what == "GET /user":
 			v = map[string]any{"login": "me"}
 		case f.mayPost && what == "GET "+pull+"/reviews":
+			reviews := []any{}
+			for i, body := range f.posted {
+				reviews = append(reviews, map[string]any{"id": 5 + i, "body": body, "user": map[string]any{"login": "me", "type": "User"}})
+			}
+			v = reviews
+		case f.mayPost && what == "GET "+pull+"/comments":
 			v = []any{}
 		case f.mayPost && what == "POST "+pull+"/reviews":
 			var b struct {
@@ -194,7 +237,7 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			for _, c := range b.Comments {
 				f.inline = append(f.inline, c.Body)
 			}
-			v = map[string]any{"id": 5, "html_url": "https://github.com/acme/app/pull/7#r5"}
+			v = map[string]any{"id": 4 + len(f.posted), "html_url": "https://github.com/acme/app/pull/7#r5"}
 		default:
 			t.Errorf("unexpected request %s", what)
 		}
@@ -214,6 +257,46 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())
 	return f
+}
+
+// A later Round prints its recheck calls as their own count, and names the
+// Transcripts of all three kinds of call.
+func TestRunPrintsTheStagesOfALaterRound(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	f.mayPost = true
+	quote := func(line int, text string) []review.Evidence {
+		return []review.Evidence{{Path: "app/a.rb", Line: line, Quote: text}}
+	}
+	confirmed := review.Verdict{Verdict: "confirmed", Severity: "P1", Reason: "r", Problem: "p", Breaks: "b", Fix: "f", Reach: "GET /",
+		Evidence: quote(1, "puts 'page 2'")}
+	f.answers(t, huntAnswer("English", "s", [2]string{"Wrong page", "No newline"}), confirmed, confirmed)
+	code, out := command("run", pr7URL, "-post")
+	if code != 0 || len(f.posted) != 1 || !strings.Contains(out, "\nstages    3 (1 hunt, 0 recheck, 2 verify), 0 failed\n") {
+		t.Fatalf("round 1: code %d, %d Reviews:\n%s", code, len(f.posted), out)
+	}
+
+	f.push(t)
+	hunt := huntAnswer("English", "s", [2]string{"", ""})
+	hunt["candidates"] = []review.Candidate{{ID: "three", Severity: "P1", Kind: "bug", Title: "Skips page 4", Path: "app/a.rb", Line: 2, Claim: "c"}}
+	f.answers(t, hunt, review.Verdict{Verdict: "refuted", Reason: "r", Severity: "none"})
+	open := review.Recheck{Status: "open", Reason: "r", Path: "app/a.rb", Line: 1, Evidence: quote(1, "puts 'page 2'")}
+	f.recheckAnswers(t, open, open)
+	code, out = command("run", pr7URL)
+	if code != 0 || !strings.Contains(out, "\nstages    4 (1 hunt, 2 recheck, 1 verify), 0 failed\n") {
+		t.Fatalf("round 2: code %d:\n%s", code, out)
+	}
+	_, names, _ := strings.Cut(out, "\ntranscripts ")
+	names, _, _ = strings.Cut(names, "\n")
+	prefix, ok := strings.CutSuffix(names, ".{hunt,recheck-<n>,verify-<n>}.jsonl")
+	if !ok {
+		t.Fatalf("transcripts %s", names)
+	}
+	for _, n := range []string{"hunt", "recheck-0", "recheck-1", "verify-1"} {
+		if _, err := os.Stat(prefix + "." + n + ".jsonl"); err != nil {
+			t.Error(err)
+		}
+	}
 }
 
 func TestRunRefusesImpossibleRepo(t *testing.T) {
