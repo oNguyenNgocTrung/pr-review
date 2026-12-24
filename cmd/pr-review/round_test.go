@@ -1,0 +1,155 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
+)
+
+// bareRepo makes <base>/<name>.git with two commits, the second changing
+// app/a.rb, and returns both commits.
+func bareRepo(t *testing.T, base, name string) (first, second string) {
+	t.Helper()
+	src := t.TempDir()
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", src, "-c", "user.name=t", "-c", "user.email=t@example.com",
+			"-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(content string) string {
+		if err := os.MkdirAll(filepath.Join(src, "app"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "app", "a.rb"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "app/a.rb")
+		git("commit", "-qm", "change")
+		return git("rev-parse", "HEAD")
+	}
+	git("init", "-q", "-b", "main")
+	first, second = commit("puts 1\n"), commit("puts 2\n")
+	bare := filepath.Join(base, name+".git")
+	git("clone", "-q", "--bare", src, bare)
+	for _, k := range []string{"uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"} {
+		if out, err := exec.Command("git", "-C", bare, "config", k, "true").CombinedOutput(); err != nil {
+			t.Fatalf("git config: %v: %s", err, out)
+		}
+	}
+	return first, second
+}
+
+// TestRunWithBuiltinPrompts runs a whole Round through the command, with a
+// fake GitHub, local repositories and a fake claude, from a directory that
+// holds no prompts. PR_REVIEW_REPOS unset, a companion is refused; listed, it
+// is loaded. PR_REVIEW_PROMPTS_DIR replaces the built-in prompts.
+func TestRunWithBuiltinPrompts(t *testing.T) {
+	clearEnv(t)
+	remotes := t.TempDir()
+	base, head := bareRepo(t, remotes, "acme/app")
+	bareRepo(t, remotes, "acme/api")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/app/pulls/7" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "title": "T",
+			"base": map[string]any{"ref": "main", "sha": base}, "head": map[string]any{"sha": head}})
+	}))
+	t.Cleanup(srv.Close)
+	api, remote := githubAPI, remoteBase
+	githubAPI, remoteBase = srv.URL, remotes
+	t.Cleanup(func() { githubAPI, remoteBase = api, remote })
+
+	outcome := filepath.Join(t.TempDir(), "outcome.json")
+	if err := os.WriteFile(outcome, []byte(`{"status":"success","summary":"done","data":
+		{"summary":"Prints 2.","diagram":"","candidates":[],"pre_existing":[]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin, record := testutil.FakeClaudeRecording(t)
+	t.Setenv("FAKECLAUDE_OUTCOME_FILE", outcome)
+	t.Setenv("CLAUDE_BIN", bin)
+	t.Setenv("GH_TOKEN", "tok-under-test")
+	t.Setenv("PR_REVIEW_MIN_FREE_MB", "1")
+	t.Chdir(t.TempDir())
+
+	// runs the command and returns its output and the call it made to claude.
+	round := func() (string, testutil.Call) {
+		t.Helper()
+		if err := os.RemoveAll(record + ".calls"); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		code := run(context.Background(), []string{"run", "-repo", "acme/app", "-pr", "7", "-companion", "acme/api:api"}, &out, &out)
+		if code != 0 {
+			t.Fatalf("code %d:\n%s", code, out.String())
+		}
+		calls := testutil.ReadCalls(t, record)
+		if len(calls) != 1 {
+			t.Fatalf("%d calls to claude, want the hunt only", len(calls))
+		}
+		return out.String(), calls[0]
+	}
+	systemPrompt := func(c testutil.Call) string {
+		return c.Args[slices.Index(c.Args, "--append-system-prompt")+1]
+	}
+
+	out, call := round()
+	if sys := systemPrompt(call); !strings.HasPrefix(sys, "You are the first stage of a pull request review.") ||
+		!strings.Contains(sys, "Lessons from past misses") {
+		t.Errorf("system prompt is not the built-in one: %.200q", sys)
+	}
+	if strings.Contains(strings.Join(append(call.Args, call.Env...), "\n"), "tok-under-test") {
+		t.Error("the token reached the claude process")
+	}
+	if !strings.Contains(out, `companion "api" not loaded: "repository not allowed"`) {
+		t.Errorf("a companion outside PR_REVIEW_REPOS was not refused:\n%s", out)
+	}
+	if md, err := filepath.Glob("data/replay/*.md"); err != nil || len(md) != 1 {
+		t.Errorf("Review files = %v, %v; want one", md, err)
+	}
+
+	t.Setenv("PR_REVIEW_REPOS", "acme/api")
+	dir := t.TempDir()
+	for name, text := range map[string]string{"SKILL.md": "---\nmax-budget: 1\n---\nMy hunt.\n", "verify.md": "v", "recheck.md": "r"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PR_REVIEW_PROMPTS_DIR", dir)
+	out, call = round()
+	if sys := systemPrompt(call); sys != "My hunt.\n" {
+		t.Errorf("system prompt = %.200q, want the one of PR_REVIEW_PROMPTS_DIR", sys)
+	}
+	if !strings.Contains(out, `companion "api" acme/api@`) {
+		t.Errorf("the companion on PR_REVIEW_REPOS was not loaded:\n%s", out)
+	}
+}
+
+func TestRunRefusesImpossibleRepo(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("GH_TOKEN", "")
+	for _, repo := range []string{"", "app", "acme/", "/app", "acme/app/x", "acme/*", "acme/..", "a_b/app", "acme/app#1"} {
+		for _, args := range [][]string{{"run", "-pr", "1"}, {"cases"}} {
+			var out bytes.Buffer
+			code := run(context.Background(), append(args, "-repo", repo), &out, &out)
+			if code != 1 || !strings.Contains(out.String(), "-repo must be owner/repo") {
+				t.Errorf("%v -repo %q: code %d, %s", args, repo, code, out.String())
+			}
+		}
+	}
+}
