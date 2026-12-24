@@ -31,11 +31,16 @@ func newDisplay(stderr io.Writer) (d display, every time.Duration) {
 	}}, statusEvery
 }
 
+// maxLifeChars is the most characters of a sign of life outside a terminal. A
+// path may be longer. The lines that stay are whole: a cut path of a Transcript
+// is of no use.
+const maxLifeChars = 200
+
 // plainLines writes every text as a line, for a file or a pipe.
 type plainLines struct{ w io.Writer }
 
 func (p plainLines) line(text string) { io.WriteString(p.w, text+"\n") }
-func (p plainLines) life(text string) { p.line(text) }
+func (p plainLines) life(text string) { p.line(shortened(text, maxLifeChars)) }
 func (p plainLines) clear()           {}
 
 // statusLine keeps the sign of life on one line of a terminal, which it

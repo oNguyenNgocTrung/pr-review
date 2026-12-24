@@ -323,11 +323,15 @@ func rounded(d time.Duration) string { return d.Round(time.Second).String() }
 
 // reason is err on one line, without control characters.
 func reason(err error) string {
-	r := []rune(printable(strings.Join(strings.Fields(err.Error()), " ")))
-	if len(r) > maxReasonChars {
-		return string(r[:maxReasonChars]) + "…"
+	return shortened(printable(strings.Join(strings.Fields(err.Error()), " ")), maxReasonChars)
+}
+
+// shortened is s, or its first n characters and a mark when it is longer.
+func shortened(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
 	}
-	return string(r)
+	return s
 }
 
 // printable replaces what could move the cursor or hide text.

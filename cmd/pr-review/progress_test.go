@@ -189,13 +189,17 @@ func TestRunShowsASilentCall(t *testing.T) {
 func TestRunCountsParallelCalls(t *testing.T) {
 	for concurrency, want := range map[string][]string{
 		"1": {`verify    0/2 done, 1 running, \d+s`, `verify    1/2 done, 1 running, \d+s`},
-		"2": {`verify    0/2 done, 2 running, \d+s`},
+		"2": {`verify    0/2 done, 2 running, \d+s`, `verify    1/2 done, 1 running, \d+s`},
 	} {
 		f := reviewable(t)
 		t.Setenv("GH_TOKEN", "tok")
 		t.Setenv("FAKECLAUDE_SLEEP_MS", "600")
 		t.Setenv("PR_REVIEW_VERIFY_CONCURRENCY", concurrency)
 		f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), refuted, refuted)
+		// These steps make the first call a second longer than the other.
+		if err := os.WriteFile(filepath.Join(os.Getenv("FAKECLAUDE_OUTCOME_DIR"), "verify-1.usage"), []byte("0,0;0,0;0,0;0,0;0,0"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		signsOfLife(t, 100*time.Millisecond, time.Minute)
 		code, _, stderr := streams("run", pr7URL)
 		if code != 0 {
@@ -210,7 +214,7 @@ func TestRunCountsParallelCalls(t *testing.T) {
 				t.Errorf("%s at once: no line %q:\n%s", concurrency, w, stderr)
 			}
 		}
-		if last := lives[len(lives)-1]; concurrency == "1" && len(matching(want[len(want)-1], last)) == 0 {
+		if last := lives[len(lives)-1]; len(matching(want[len(want)-1], last)) == 0 {
 			t.Errorf("%s at once: the last sign of life is %q, want %q", concurrency, last, want[len(want)-1])
 		}
 	}
@@ -340,6 +344,24 @@ func TestRunShowsOnlyToolsAndPaths(t *testing.T) {
 				t.Errorf("stderr shows what it must not:\n%s", stderr)
 			}
 		})
+	}
+}
+
+// Where there is no terminal, a sign of life has a bounded length too.
+func TestRunCutsALongSignOfLife(t *testing.T) {
+	long := strings.Repeat("d", 200) + "/" + strings.Repeat("e", 200) + "/a.rb"
+	reviewable(t, long, "puts 1\n")
+	t.Setenv("GH_TOKEN", "tok")
+	events(t, `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"`+long+`"}}]}}`)
+	t.Setenv("FAKECLAUDE_SLEEP_MS", "300")
+	signsOfLife(t, 50*time.Millisecond, time.Minute)
+	code, _, stderr := streams("run", pr7URL)
+	lives := matching(`hunt      \d+s, 2 turns, Read d+.*`, stderr)
+	if code != 0 || len(lives) == 0 {
+		t.Fatalf("code %d, no such sign of life:\n%s", code, stderr)
+	}
+	if n := len([]rune(lives[0])); n != 201 || !strings.HasSuffix(lives[0], "d…") {
+		t.Errorf("a sign of life of %d characters, want 200 and the mark of a cut:\n%s", n, lives[0])
 	}
 }
 
