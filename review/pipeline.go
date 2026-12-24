@@ -23,6 +23,9 @@ type Candidate struct {
 
 // Hunt is the data the hunt call returns.
 type Hunt struct {
+	// Language is the language the hunt call says it wrote in (see
+	// usedLanguage); "" when it named none.
+	Language    string        `json:"language"`
 	Summary     string        `json:"summary"`
 	Diagram     string        `json:"diagram"`
 	Candidates  []Candidate   `json:"candidates"`
@@ -103,7 +106,8 @@ func VerifySchema() map[string]any {
 
 // DecodeHunt parses the hunt call's data. data must be an object holding
 // summary and a candidates array (possibly empty); anything else, `null` and
-// a missing data included, is an error, never an empty Hunt.
+// a missing data included, is an error, never an empty Hunt. A language that
+// is not a string counts as missing.
 func DecodeHunt(raw json.RawMessage) (Hunt, error) {
 	fields, ok := object(raw)
 	if !ok {
@@ -114,6 +118,13 @@ func DecodeHunt(raw json.RawMessage) (Hunt, error) {
 	}
 	if _, ok := fields["summary"]; !ok {
 		return Hunt{}, fmt.Errorf("the answer's data lacked summary (data keys: %s)", keyList(fields))
+	}
+	if l := bytes.TrimSpace(fields["language"]); len(l) > 0 && l[0] != '"' {
+		delete(fields, "language")
+		var err error
+		if raw, err = json.Marshal(fields); err != nil {
+			return Hunt{}, fmt.Errorf("decode data: %w", err)
+		}
 	}
 	var h Hunt
 	if err := json.Unmarshal(raw, &h); err != nil {

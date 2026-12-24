@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -37,6 +38,9 @@ type LocalPoster struct {
 	// OutDir is the Rounds' ReplayConfig.OutDir. Next to each result it keeps
 	// <key>.posted.json, the RoundRecord the next Round starts from.
 	OutDir string
+	// Lang is what ReplayConfig.Lang would be for a Round run now (see
+	// Saved).
+	Lang LanguageInput
 	// Warn, when set, gets what went wrong without stopping Post.
 	Warn func(string)
 }
@@ -55,6 +59,10 @@ type PostPlan struct {
 	Prior     []PriorFinding
 	Withdrawn []Settled
 	Warnings  []string
+	// baseSHA is the pull request's base commit, and fileLanguage reads
+	// .github/pr-review.yml there; Saved calls it only when it needs to.
+	baseSHA      string
+	fileLanguage func() (FileLanguage, error)
 }
 
 // postedRecord is the content of <key>.posted.json.
@@ -191,7 +199,13 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 	if err != nil {
 		return PostPlan{}, err
 	}
-	plan := PostPlan{Target: t, BaseRef: pr.BaseRef, Login: login, Round: 1}
+	plan := PostPlan{Target: t, BaseRef: pr.BaseRef, Login: login, Round: 1, baseSHA: pr.BaseSHA}
+	plan.fileLanguage = func() (FileLanguage, error) {
+		c := p.Pub.client()
+		c.TokenFunc = p.Pub.TokenFunc
+		b, err := c.file(ctx, t, pr.BaseSHA, path.Dir(companionConfigPath), path.Base(companionConfigPath))
+		return parseConfigLanguage(b), err
+	}
 	reviews, err := p.marked(ctx, t, login)
 	if err != nil {
 		return PostPlan{}, err
@@ -235,7 +249,9 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 
 // Saved returns the result an earlier Replay left in OutDir for plan's Round,
 // when it can be posted as it is: same commit, base branch and mode, run with
-// the same previous and withdrawn Findings, and no forbidden tool used. A
+// the same previous and withdrawn Findings, no forbidden tool used, and the
+// setting of the Review language it was made with is what p.Lang and the
+// reviewed repository's file give now. A
 // Reply written since does not count: what was read is what is posted. nil
 // means the Round must be run.
 func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
@@ -260,7 +276,30 @@ func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 		!slices.Equal(res.WithdrawnIDs, settledIDs(plan.Withdrawn)) {
 		return nil, nil
 	}
+	same, err := p.sameLanguage(plan, res)
+	if err != nil || !same {
+		return nil, err
+	}
 	return &res, nil
+}
+
+// sameLanguage says whether the setting of the Review language now is the one
+// res was made with. The repository's file is read again only when it can
+// matter: no flag, and another base commit than res's. A result saved before
+// the setting was recorded never matches.
+func (p LocalPoster) sameLanguage(plan PostPlan, res ReplayResult) (bool, error) {
+	file := res.Language.File
+	if p.Lang.Flag == "" && res.BaseSHA != plan.baseSHA && plan.fileLanguage != nil && res.Language.Setting != "" {
+		var err error
+		if file, err = plan.fileLanguage(); err != nil {
+			return false, fmt.Errorf("review: post: read %s: %w", companionConfigPath, err)
+		}
+	}
+	set, _, err := ResolveLanguage(p.Lang, file)
+	if err != nil {
+		return false, fmt.Errorf("review: post: %w", err)
+	}
+	return strings.EqualFold(set.Value, res.Language.Setting), nil
 }
 
 func priorIDs(ps []PriorFinding) []string {

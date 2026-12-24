@@ -45,8 +45,8 @@ type Companion struct {
 type CompanionFunc func(ctx context.Context, owner, repo string, asOf time.Time) (mirrorPath, sha string, fetchBlobs func(context.Context, []string) error, err error)
 
 const (
-	// companionConfigPath declares a repository's companions; Prepare reads
-	// it at the pull request's base commit.
+	// companionConfigPath declares a repository's companions and its Review
+	// language; Prepare reads it at the pull request's base commit.
 	companionConfigPath = ".github/pr-review.yml"
 	// maxCompanionConfigBytes bounds the config file Prepare reads.
 	maxCompanionConfigBytes = 16 << 10
@@ -74,15 +74,11 @@ type companionEntry struct {
 	clean    bool // spec.Path passed cleanContextPath and is cleaned
 }
 
-// parseCompanionConfig reads the companions of a .github/pr-review.yml file.
-// Top-level keys other than companions are ignored. companions must be a
-// list of mappings with the keys repo and path, each a plain string; an entry
-// with another key, a key twice, a value that is not a string or a missing
-// value carries a problem. A file over 16 KB, YAML that does not parse, more
-// than one document, a document that is not a mapping, companions twice or
-// not a list, an entry that is not a mapping, or any alias in the file is a
-// problem for the whole file: then no entry is returned.
-func parseCompanionConfig(b []byte) (entries []companionEntry, problem string) {
+// configMapping returns the top-level mapping of a .github/pr-review.yml
+// file, or nil and what is wrong with the whole file: over 16 KB, YAML that
+// does not parse, more than one document, a document that is not a mapping, or
+// any alias. An empty file is nil without a problem.
+func configMapping(b []byte) (top *yaml.Node, problem string) {
 	if len(b) > maxCompanionConfigBytes {
 		return nil, companionConfigPath + " is over 16 KB"
 	}
@@ -103,7 +99,21 @@ func parseCompanionConfig(b []byte) (entries []companionEntry, problem string) {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, companionConfigPath + " is not a mapping"
 	}
-	top := doc.Content[0]
+	return doc.Content[0], ""
+}
+
+// parseCompanionConfig reads the companions of a .github/pr-review.yml file.
+// Other top-level keys are ignored here. companions must be a
+// list of mappings with the keys repo and path, each a plain string; an entry
+// with another key, a key twice, a value that is not a string or a missing
+// value carries a problem. A problem of the whole file (see configMapping),
+// companions twice or not a list, or an entry that is not a mapping: then no
+// entry is returned.
+func parseCompanionConfig(b []byte) (entries []companionEntry, problem string) {
+	top, problem := configMapping(b)
+	if top == nil {
+		return nil, problem
+	}
 	var list *yaml.Node
 	for i := 0; i+1 < len(top.Content); i += 2 {
 		if top.Content[i].Value == "companions" {
@@ -313,21 +323,25 @@ func loadCompanions(ctx context.Context, s *contextSet, fromFile []companionEntr
 	return out
 }
 
-// readCompanionConfig returns the companions of .github/pr-review.yml at
-// the base commit (cfg: its regular-file entries, whose blobs Prepare
-// fetched), or the problem with the file.
-func (s *contextSet) readCompanionConfig(ctx context.Context, cfg []treeEntry) ([]companionEntry, string) {
+// readConfig returns the companions and the Review language of
+// .github/pr-review.yml at the base commit (cfg: its regular-file entries,
+// whose blobs Prepare fetched). problem is what is wrong with the companions;
+// FileLanguage.Problem is the same text when the whole file is at fault.
+func (s *contextSet) readConfig(ctx context.Context, cfg []treeEntry) (entries []companionEntry, problem string, lang FileLanguage) {
 	if len(cfg) == 0 {
-		return nil, ""
+		return nil, "", FileLanguage{}
 	}
 	if s.sizes[cfg[0].oid] > maxCompanionConfigBytes {
-		return nil, companionConfigPath + " is over 16 KB"
+		problem = companionConfigPath + " is over 16 KB"
+		return nil, problem, FileLanguage{Problem: problem}
 	}
 	b, err := mirrorGit(ctx, s.m, "cat-file", "blob", cfg[0].oid)
 	if err != nil {
-		return nil, "cannot read " + companionConfigPath
+		problem = "cannot read " + companionConfigPath
+		return nil, problem, FileLanguage{Problem: problem}
 	}
-	return parseCompanionConfig(b)
+	entries, problem = parseCompanionConfig(b)
+	return entries, problem, parseConfigLanguage(b)
 }
 
 // commitDate returns the committer date of the commit sha in the mirror m,

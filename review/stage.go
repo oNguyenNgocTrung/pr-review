@@ -90,14 +90,18 @@ func runStage(ctx context.Context, r claude.Runner, c stageCall) (Stage, claude.
 }
 
 // writeCandidates writes each Candidate as JSON to
-// <ws>/<ContextDir>/candidates/<n>.json, n counting from 1.
-func writeCandidates(ws string, cands []Candidate) error {
+// <ws>/<ContextDir>/candidates/<n>.json, n counting from 1, with the language
+// its verify call writes in as review_language.
+func writeCandidates(ws string, cands []Candidate, language string) error {
 	dir := filepath.Join(ws, ContextDir, "candidates")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("review: replay: %w", err)
 	}
 	for i, c := range cands {
-		b, err := json.MarshalIndent(c, "", "  ")
+		b, err := json.MarshalIndent(struct {
+			Candidate
+			ReviewLanguage string `json:"review_language"`
+		}{c, language}, "", "  ")
 		if err != nil {
 			return fmt.Errorf("review: replay: %w", err)
 		}
@@ -127,10 +131,15 @@ func writeContextJSON(ws, rel string, v any) error {
 
 // writeRechecks writes each previous Finding to recheck, Replies included,
 // as <ws>/<ContextDir>/prior/<i>.json, i counting from 0, for its recheck
-// call. A Finding's Replies reach the agent only through these files.
-func writeRechecks(ws string, prior []PriorFinding) error {
+// call, with setting (AutoLanguage or a language) as review_language. A
+// Finding's Replies reach the agent only through these files.
+func writeRechecks(ws string, prior []PriorFinding, setting string) error {
 	for i, p := range prior {
-		if err := writeContextJSON(ws, filepath.Join("prior", fmt.Sprintf("%d.json", i)), p); err != nil {
+		doc := struct {
+			PriorFinding
+			ReviewLanguage string `json:"review_language"`
+		}{p, setting}
+		if err := writeContextJSON(ws, filepath.Join("prior", fmt.Sprintf("%d.json", i)), doc); err != nil {
 			return err
 		}
 	}

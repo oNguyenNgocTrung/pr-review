@@ -230,6 +230,46 @@ func (c Client) PullRequest(ctx context.Context, t Target) (PullRequest, error) 
 	return pr, nil
 }
 
+// file returns the content of the regular file dir/name at the commit sha, or
+// nil when there is none (a symbolic link does not count, as in Prepare).
+func (c Client) file(ctx context.Context, t Target, sha, dir, name string) ([]byte, error) {
+	repo := fmt.Sprintf("%s/repos/%s/%s", c.base(), url.PathEscape(t.Owner), url.PathEscape(t.Repo))
+	raw, _, err := c.get(ctx, fmt.Sprintf("%s/contents/%s?ref=%s", repo, url.PathEscape(dir), url.QueryEscape(sha)))
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Listing the directory tells a symbolic link from a file, which asking
+	// for the file itself does not.
+	var entries []struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+		SHA  string `json:"sha"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, fmt.Errorf("review: github: decode directory: %w", err)
+	}
+	for _, e := range entries {
+		if e.Name != name || e.Type != "file" {
+			continue
+		}
+		raw, _, err := c.get(ctx, repo+"/git/blobs/"+url.PathEscape(e.SHA))
+		if err != nil {
+			return nil, err
+		}
+		var blob struct {
+			Content []byte `json:"content"` // base64, which encoding/json decodes, line breaks included
+		}
+		if err := json.Unmarshal(raw, &blob); err != nil {
+			return nil, fmt.Errorf("review: github: decode file: %w", err)
+		}
+		return blob.Content, nil
+	}
+	return nil, nil
+}
+
 var (
 	nextLinkRe = regexp.MustCompile(`<([^>]*)>\s*;\s*rel="?next"?`)
 	prNumberRe = regexp.MustCompile(`/pulls/([0-9]+)$`)

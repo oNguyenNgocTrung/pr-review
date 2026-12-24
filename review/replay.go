@@ -53,6 +53,9 @@ type ReplayConfig struct {
 	// Companions are operator-declared companion repositories, added to
 	// those of .github/pr-review.yml (see PrepareInput.Companions).
 	Companions []CompanionSpec
+	// Lang holds the raw values that ask for a Review language. A bad one
+	// fails Replay before anything runs (see ResolveLanguage).
+	Lang LanguageInput
 	// Prior are the Findings open after the previous Round, Replies attached
 	// (see Threads); Withdrawn are those withdrawn in any earlier Round.
 	Prior     []PriorFinding
@@ -127,13 +130,17 @@ type ReplayResult struct {
 	// BaseRef is the pull request's base branch as this Round read it: the
 	// one its diff was taken against.
 	BaseRef string
+	// BaseSHA is the base commit .github/pr-review.yml was read at.
+	BaseSHA string
+	// Language is the Review language of the Round and what decided it.
+	Language ReviewLanguage
 	// PriorIDs and WithdrawnIDs are the ids, sorted, of the previous and the
 	// withdrawn Findings the Round was given.
 	PriorIDs, WithdrawnIDs []string
 	// Skipped is empty, or why the Round was skipped (SkippedDocsOnly): then
 	// no Claude call was made, no Review rendered and no Review file written,
-	// and only Target, Timing, Warnings, the Prepare fields, Context and
-	// Workspace are set.
+	// and only Target, Language, Timing, Warnings, the Prepare fields, Context
+	// and Workspace are set.
 	Skipped  string
 	Score    int
 	GateOpen bool
@@ -174,9 +181,10 @@ type ReplayResult struct {
 	CompanionsAsOfNote string      // what that date could not take into account
 	ConfigProblem      string      // what is wrong with .github/pr-review.yml, if anything
 	Workspace          string      // the Workspace left on disk (kept, or not removable); empty once removed
-	// Warnings are the steps after the Review files were first written that
-	// failed (context copy, Workspace removal), one line each; empty, not
-	// nil, when there is none.
+	// Warnings are one line each: a hunt answer without a usable Review
+	// language, and the steps after the Review files were first written that
+	// failed (context copy, Workspace removal). Empty, not nil, when there is
+	// none.
 	Warnings    []string
 	Context     string // <OutDir>/<Key>.context: the context files copied from the Workspace
 	MarkdownOut string
@@ -237,6 +245,12 @@ type ReplayResult struct {
 // context directory, or the Workspace when it is still there, or says no
 // context was saved when the Workspace never held any.
 //
+// The setting of the Review language (cfg.Lang and .github/pr-review.yml at
+// the base commit, see ResolveLanguage) is review_language in pr.json and in
+// each prior/<n>.json. The hunt call returns the language it wrote in; what
+// usedLanguage makes of it is review_language in each candidates/<n>.json, so
+// every verify call of the Round writes in the same one.
+//
 // Before anything else reaches the network, the file systems of WorkDir and
 // MirrorDir must each have cfg.MinFreeBytes free plus RoundReserveBytes for
 // each Round of this process still running, this one included, or Replay
@@ -261,6 +275,9 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 	}
 	if _, err := ParseArgs(t.String()); err != nil {
 		return ReplayResult{}, err
+	}
+	if _, _, err := ResolveLanguage(cfg.Lang, FileLanguage{}); err != nil {
+		return ReplayResult{}, fmt.Errorf("review: replay: %w", err)
 	}
 	if cfg.MirrorDir == "" {
 		return ReplayResult{}, errors.New("review: replay: MirrorDir is not set")
@@ -338,7 +355,7 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 	r := &round{cfg: cfg, t: t, pr: pr, n: n, key: key, ws: ws, ctxOut: filepath.Join(cfg.OutDir, key+".context"),
 		maxTurns: maxTurns, models: models, timeout: timeout, prompts: ps, concurrency: concurrency, start: start}
 	out, transcript, err := r.run(ctx, mirror, fetchBlobs)
-	out.BaseRef = pr.BaseRef
+	out.BaseRef, out.BaseSHA = pr.BaseRef, pr.BaseSHA
 	out.PriorIDs, out.WithdrawnIDs = priorIDs(cfg.Prior), settledIDs(cfg.Withdrawn)
 
 	// From here on the Workspace may exist. finish copies its context out
@@ -364,7 +381,7 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 		return ReplayResult{}, fmt.Errorf("%w (%s)", err, where)
 	}
 
-	out.Warnings = []string{}
+	out.Warnings = nonNil(out.Warnings)
 	out.Timing.QueueMS = cfg.QueueMS
 	out.Timing.SyncMS = syncTime.Milliseconds()
 	if out.Skipped != "" {
@@ -476,6 +493,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		Submodule:  submoduleLoader(cfg),
 		Companions: cfg.Companions,
 		Companion:  companionLoader(cfg),
+		Lang:       cfg.Lang,
 	})
 	if err != nil {
 		return ReplayResult{}, "", err
@@ -485,7 +503,8 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		out = ReplayResult{Target: t, Skipped: SkippedDocsOnly, Timing: Timing{PrepareMS: prepareTime.Milliseconds()},
 			Submodules: nonNil(prepared.Submodules), Companions: nonNil(prepared.Companions),
 			CompanionsAsOf: prepared.CompanionsAsOf, CompanionsAsOfNote: prepared.CompanionsAsOfNote,
-			ConfigProblem: prepared.ConfigProblem, Context: r.ctxOut}
+			ConfigProblem: prepared.ConfigProblem, Context: r.ctxOut,
+			Language: ReviewLanguage{Setting: prepared.Language.Value, Source: prepared.Language.Source, File: prepared.FileLanguage}}
 		if cfg.KeepWorkspace {
 			out.Workspace = ws
 		}
@@ -515,7 +534,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	prior := slices.Clone(cfg.Prior)
 	sortPrior(prior)
 	recheck := prior[:min(len(prior), MaxRecheck)]
-	if err := writeRechecks(ws, recheck); err != nil {
+	if err := writeRechecks(ws, recheck, prepared.Language.Value); err != nil {
 		return ReplayResult{}, "", err
 	}
 	if cfg.BeforeClaude != nil {
@@ -574,6 +593,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	if err != nil {
 		return ReplayResult{}, transcript, fmt.Errorf("review: replay: hunt: %w (top-level keys: %s)", err, topLevelKeys(res.OutcomeRaw))
 	}
+	language, languageWarning := usedLanguage(prepared.Language, prepared.FileLanguage, hunt.Language)
 	// A Finding rechecked as fixed is not known any more: found again, it is
 	// reported again.
 	known := make([]PriorFinding, len(carried))
@@ -585,7 +605,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 
 	verifyStart := time.Now()
 	verify, over := Order(hunt.Candidates, MaxCandidates)
-	if err := writeCandidates(ws, verify); err != nil {
+	if err := writeCandidates(ws, verify, language.Used); err != nil {
 		return ReplayResult{}, transcript, err
 	}
 	verdicts, errs, verifyStages, limit := verifyAll(ctx, run, itemSpec(VerifySchema(), r.prompts.verify),
@@ -664,6 +684,10 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		CompanionsAsOfNote: prepared.CompanionsAsOfNote,
 		ConfigProblem:      prepared.ConfigProblem,
 		Context:            r.ctxOut,
+		Language:           language,
+	}
+	if languageWarning != "" {
+		out.Warnings = append(out.Warnings, languageWarning)
 	}
 	if cfg.KeepWorkspace {
 		out.Workspace = ws

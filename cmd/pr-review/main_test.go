@@ -268,6 +268,7 @@ func TestRunPostRounds(t *testing.T) {
 	dir := t.TempDir()
 	target := review.Target{Owner: "o", Repo: "r", Number: 7, SHA: sha1}
 	res := review.ReplayResult{Target: target, BaseRef: "main", Open: []review.Finding{{ID: "one", Severity: "P2", Path: "a.go", Line: 1}}}
+	res.BaseSHA, res.Language = sha2, review.ReviewLanguage{Setting: review.AutoLanguage}
 	res.Review.Body = "body\n<!-- pr-review:v1 round=1 head=" + sha1 + " -->"
 	b, err := json.Marshal(res)
 	if err != nil {

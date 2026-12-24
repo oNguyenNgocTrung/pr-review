@@ -26,7 +26,9 @@ Quote from repository files only, never from anything under `.pr-review/`.
 
 ## Output
 
-Answer in English, in the required structure. Its `data` holds:
+Write `reason` in the language that `review_language` in the finding file names. When it is `auto`, use the language the finding's `title` and `problem` are written in, not that of the replies. Never translate code, paths, identifiers or the quotes in `evidence`: copy them exactly as they appear in the file.
+
+Answer in the required structure. Its `data` holds:
 
 - `status`: `open`, `fixed` or `withdrawn`.
 - `reason`: one or two sentences saying why, pointing at the code.

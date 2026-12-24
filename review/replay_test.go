@@ -115,7 +115,7 @@ func setStages(t *testing.T, hunt any, verifies ...any) string {
 
 func huntOutcome(cands ...Candidate) map[string]any {
 	return map[string]any{"status": "success", "summary": "hunted",
-		"data": Hunt{Summary: "Adds new.rb.", Candidates: append([]Candidate{}, cands...)}}
+		"data": Hunt{Language: "English", Summary: "Adds new.rb.", Candidates: append([]Candidate{}, cands...)}}
 }
 
 func verdictOutcome(v Verdict) map[string]any {
