@@ -24,5 +24,40 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check
+      - run: shellcheck install.sh scripts/*.sh
       - run: make build
       - run: make test
+
+  # install.sh as a user runs it, with archives of this commit in the place of a
+  # release. A runner has no Claude Code and no GitHub login, so doctor must
+  # name both and the installer must end with its code.
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: scripts/build-release.sh v0.0.0-ci "$RUNNER_TEMP/releases/latest/download"
+      - name: Install, then check
+        shell: bash
+        run: |
+          export PR_REVIEW_DOWNLOAD_BASE="file://$RUNNER_TEMP/releases"
+          bin="$HOME/.local/bin/pr-review"
+          for step in "./install.sh" "./install.sh check" "$bin doctor"; do
+            echo "== $step"
+            code=0
+            $step >"$RUNNER_TEMP/out.txt" 2>&1 || code=$?
+            cat "$RUNNER_TEMP/out.txt"
+            test "$code" -eq 1
+            grep -q '^MISSING  Claude Code ' "$RUNNER_TEMP/out.txt"
+            grep -q '^MISSING  GitHub token ' "$RUNNER_TEMP/out.txt"
+          done
+          test "$("$bin" version)" = v0.0.0-ci
