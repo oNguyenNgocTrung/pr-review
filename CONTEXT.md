@@ -60,9 +60,9 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Phase**: a step of a Round that `run` reports while it works: `fetch`, `prepare`, `recheck`, `hunt`, `verify` and `save`, then `post` with `-post`. A phase runs no, one or several Stages.
 
-**Progress**: what `run` says on standard error during a Round: a line when a phase or a Claude call starts or ends, and signs of life in between. It is not part of the result.
+**Progress**: what `run` says on standard error during a Round: a line when a phase or a Stage starts or ends, and signs of life in between. It is not part of the result.
 
-**Sign of life**: what `run` shows while a Claude call runs, to tell a working call from a stuck one. On a terminal it is the **status line**, which rewrites itself; elsewhere it is a line every 30 seconds.
+**Sign of life**: what `run` shows while a phase goes on, to tell work from a standstill: the Activity of the hunt, how many Stages of a recheck or verify phase are done and running, or, when no Claude call runs, how long the phase has taken. On a terminal it is the **status line**, which rewrites itself; elsewhere it is a line every 30 seconds.
 
 **Stage**: one Claude call of a Round: the hunt, one verify call or one recheck call.
 

@@ -330,14 +330,20 @@ save      done, 0s
 - Each Claude call has a line when it starts, which names its Transcript, and one when it ends. `1/2` says which call it is, not how many are done: calls run at the same time and end in any order. A call that failed says why. To follow a call in detail, run `tail -f` on its Transcript.
 - `confirmed` is the answer of the verify call. The evidence gate comes after it, so such a Candidate can still end as Unverified.
 
-During a call there is also a sign of life. On a terminal it is one line at the bottom, rewritten once a second. In a file, a pipe or a CI log it is a new line every 30 seconds:
+In between there is a sign of life. On a terminal it is one line at the bottom, rewritten once a second. In a file, a pipe or a CI log it is a new line every 30 seconds, cut at 200 characters:
 
 ```text
+fetch     1m30s
 hunt      2m4s, 14 turns, Read app/models/user.rb
 verify    3/7 done, 4 running, 1m20s, no output for 1m12s
 ```
 
-It names the last tool Claude used and, for `Read`, `Grep` and `Glob`, the path. It never shows Claude's text, a search pattern, a command or the content of a file. `no output for` appears once a call has sent nothing for more than a minute; of several calls, it is the one silent longest. Such a call is not stopped before its [own limit](#what-a-round-costs): a slow answer is not an error.
+- A phase that makes no Claude call, such as `fetch`, shows for how long it has been running.
+- The hunt also shows its turns so far, which count towards its [limit](#what-a-round-costs), and the last tool Claude used. For `Read`, `Grep` and `Glob` it adds the path, if there is one and it exists in the Workspace. Claude's text, a search pattern, a command or the content of a file is never shown.
+- `recheck` and `verify` show how many of their calls are done and how many are running, also when there is only one.
+- `no output for` appears once a call has sent nothing for more than a minute; of several calls, it is the one silent longest. Such a call is not stopped before its [own limit](#what-a-round-costs): a slow answer is not an error.
+
+A Round never waits for progress to be read. While standard error takes no output, for example because the terminal is paused with Ctrl-S, signs of life are left out. Up to 200 other lines are kept for later, and a line then says how many more were not shown. When the command ends, it waits for them for about a second.
 
 `-quiet` turns all of this off. Standard error then holds only errors.
 

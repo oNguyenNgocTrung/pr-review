@@ -29,7 +29,8 @@ func commands() []subcommand {
 			`Reviews the pull request at one commit, with your own Claude Code and GitHub
 login, and prints the path of the Review. It posts nothing without -post.
 While it works, it says on standard error which phase and which Claude calls
-start and end, and shows that a long call is alive. -quiet turns that off.`,
+start and end and, in between, that it is alive: on a terminal in one line that
+is rewritten, elsewhere in a line every 30 seconds. -quiet turns that off.`,
 			"run https://github.com/acme/app/pull/12", runSettings, runCmd},
 		{"cases", "list the inline comments of another review bot", []string{"-repo <owner>/<repo> -bot <login> [flags]"},
 			"Prints one comment a line: pull request, commit, path, line, title and URL,\nseparated by tabs.",
