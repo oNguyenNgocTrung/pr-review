@@ -5,9 +5,8 @@ import "encoding/json"
 // streamEvent is a line of Claude Code's stream-json output, as far as the
 // package reads it. decodeEvent is the only reader of that format.
 type streamEvent struct {
-	Type      string // "assistant", "user", "system", "result"…
-	MessageID string // of the message the event is a piece of, "" when it has none
-	Blocks    []contentBlock
+	Type   string // "assistant", "user", "system", "result"…
+	Blocks []contentBlock
 }
 
 // contentBlock is a piece of a message: a tool call when Type is "tool_use",
@@ -27,12 +26,11 @@ func decodeEvent(line json.RawMessage) streamEvent {
 	var ev struct {
 		Type    string `json:"type"`
 		Message struct {
-			ID      string          `json:"id"`
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
 	_ = json.Unmarshal(line, &ev)
-	out := streamEvent{Type: ev.Type, MessageID: ev.Message.ID}
+	out := streamEvent{Type: ev.Type}
 	_ = json.Unmarshal(ev.Message.Content, &out.Blocks) // a plain string holds no block
 	return out
 }

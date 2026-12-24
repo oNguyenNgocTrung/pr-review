@@ -305,12 +305,19 @@ func TestRunShowsOnlyToolsAndPaths(t *testing.T) {
 		"a path above":        {tool("Read", `{"file_path":"../SECRET"}`), "Read"},
 		"a command line":      {tool("Bash", `{"command":"cat SECRET","path":"SECRET","file_path":"SECRET"}`), "Bash"},
 		"a file written":      {tool("Write", `{"file_path":"SECRET","content":"SECRET"}`), "Write"},
-		"control characters":  {tool("Read", `{"file_path":"app/\u001b[2J\r\n\u202ea.rb"}`), "Read app/?[2J???a.rb"},
+		"a home folder":       {tool("Read", `{"file_path":"~/SECRET"}`), "Read"},
+		"a user's home":       {tool("Read", `{"file_path":"~root/SECRET"}`), "Read"},
+		"a sentence":          {tool("Grep", `{"path":"SECRET words of the model"}`), "Grep"},
+		"a missing file":      {tool("Read", `{"file_path":"app/SECRET.rb"}`), "Read"},
+		"through a file":      {tool("Read", `{"file_path":"app/a.rb/SECRET"}`), "Read"},
+		"an odd file name":    {tool("Read", `{"file_path":"app/x\u202ey.rb"}`), "Read app/x?y.rb"},
+		"an odd tool name":    {tool(`T\u001b[2J\r\n`, `{}`), "T?[2J??"},
+		"a long tool name":    {tool(strings.Repeat("x", 5000), `{}`), strings.Repeat("x", 64) + "…"},
 		"tool output": {tool("Read", `{"file_path":"app/a.rb"}`) + "\n" +
 			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"SECRET"}]}}`, "Read app/a.rb"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			reviewable(t)
+			reviewable(t, "app/x\u202ey.rb", "puts 1\n", "~/SECRET", "x\n")
 			t.Setenv("GH_TOKEN", "tok")
 			events(t, c.event)
 			t.Setenv("FAKECLAUDE_SLEEP_MS", "300")
@@ -320,12 +327,11 @@ func TestRunShowsOnlyToolsAndPaths(t *testing.T) {
 				t.Fatalf("code %d:\n%s", code, stderr)
 			}
 			lives := matching(`hunt      \d+s, \d+ turns?.*`, stderr)
-			want := regexp.QuoteMeta(c.want)
-			if want != "" {
-				want = ", " + want
+			want := "1 turn"
+			if c.want != "" {
+				want = "2 turns, " + regexp.QuoteMeta(c.want)
 			}
-			// The fake's own message is the first turn, the event's the second.
-			if len(lives) == 0 || len(matching(`hunt      \d+s, 2 turns`+want, lives[len(lives)-1])) == 0 {
+			if len(lives) == 0 || len(matching(`hunt      \d+s, `+want, lives[len(lives)-1])) == 0 {
 				t.Errorf("signs of life %q, want %q", lives, c.want)
 			}
 			if strings.Contains(stderr, "SECRET") {
@@ -335,18 +341,21 @@ func TestRunShowsOnlyToolsAndPaths(t *testing.T) {
 	}
 }
 
-// The events of one message of the model are one turn.
+// Turns are counted as Claude Code counts them for its limit: a tool call each,
+// however many are in one message, and one more.
 func TestRunCountsTurns(t *testing.T) {
 	reviewable(t)
 	t.Setenv("GH_TOKEN", "tok")
+	call := `{"type":"tool_use","id":"t","name":"Glob","input":{}}`
 	events(t, `{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"x"}]}}`,
-		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"app/a.rb"}}]}}`,
+		`{"type":"assistant","message":{"id":"m1","content":[`+call+`,`+call+`]}}`,
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}}`,
-		`{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"u","name":"Glob","input":{}}]}}`)
+		`{"type":"assistant","message":{"id":"m2","content":[`+call+`]}}`,
+		`{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"x"}]}}`)
 	t.Setenv("FAKECLAUDE_SLEEP_MS", "500")
 	signsOfLife(t, 100*time.Millisecond, time.Minute)
-	if code, _, stderr := streams("run", pr7URL); code != 0 || len(matching(`hunt      \d+s, 3 turns, Glob`, stderr)) == 0 {
-		t.Errorf("code %d, want 3 turns with the fake's first message:\n%s", code, stderr)
+	if code, _, stderr := streams("run", pr7URL); code != 0 || len(matching(`hunt      \d+s, 4 turns, Glob`, stderr)) == 0 {
+		t.Errorf("code %d, want 4 turns:\n%s", code, stderr)
 	}
 }
 

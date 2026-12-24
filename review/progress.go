@@ -3,6 +3,7 @@ package review
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ type Progress interface {
 	PhaseStarted(p Phase, stages int)
 	// PhaseEnded: err is why the phase ended the Round, or nil.
 	PhaseEnded(p Phase, took time.Duration, err error)
+	// StageStarted: s is on its first turn and has called no tool.
 	StageStarted(s RunningStage)
 	// StageMoved: Claude sent something, and a is what s is doing now, which may
 	// be the same as before.
@@ -52,11 +54,14 @@ type RunningStage struct {
 // Activity is what a Stage is doing. It holds nothing else of what Claude wrote,
 // asked for or was given, so all of it may be shown.
 type Activity struct {
-	Turns int    // the turns so far
-	Tool  string // the last tool called, "" before the first
+	// Turns are the turns so far as Claude Code counts them, which is what
+	// claude.Spec.MaxTurns limits: one more than the tool calls.
+	Turns int
+	// Tool is the last tool called, "" before the first. A long name is cut.
+	Tool string
 	// Path is the file or folder that Tool is used on, relative to the
-	// Workspace. It is "" when Tool is none of AllowedToolNames or names no
-	// path, or when the path is the Workspace itself or outside it.
+	// Workspace. It is "" when Tool is none of AllowedToolNames, or when what it
+	// names is not there, is the Workspace itself, or is or leads outside it.
 	Path string
 }
 
@@ -106,7 +111,7 @@ func newStageReport(p Progress, ws string, s RunningStage) *stageReport {
 	if p == nil {
 		return nil
 	}
-	return &stageReport{to: p, stage: s, activity: activityReader{ws: ws}}
+	return &stageReport{to: p, stage: s, activity: activityReader{ws: ws, now: Activity{Turns: 1}}}
 }
 
 func (r *stageReport) started(transcript string) {
@@ -134,25 +139,14 @@ func (r *stageReport) ended(st Stage, end StageEnd, err error) {
 // activityReader follows the stream events of a Stage. It keeps nothing of them
 // but its Activity.
 type activityReader struct {
-	ws       string
-	now      Activity
-	messages map[string]bool // ids of the model's messages so far
+	ws  string
+	now Activity
 }
 
 func (r *activityReader) read(ev streamEvent) {
-	if ev.Type != "assistant" {
-		return
-	}
-	// A message of the model comes as several events with its id.
-	if ev.MessageID == "" || !r.messages[ev.MessageID] {
-		if r.messages == nil {
-			r.messages = map[string]bool{}
-		}
-		r.messages[ev.MessageID] = true
-		r.now.Turns++
-	}
 	for _, c := range ev.toolCalls() {
-		r.now.Tool, r.now.Path = c.Name, r.path(c)
+		r.now.Turns++
+		r.now.Tool, r.now.Path = cutName(c.Name), r.path(c)
 	}
 }
 
@@ -181,10 +175,30 @@ func (r *activityReader) path(c contentBlock) string {
 			}
 		}
 	}
-	if path = filepath.Clean(path); path == "." || !filepath.IsLocal(path) {
+	// Tools read a leading ~ as a home folder, whatever the Workspace holds.
+	if path = filepath.Clean(path); path == "." || !filepath.IsLocal(path) || strings.HasPrefix(path, "~") {
+		return ""
+	}
+	root, err := os.OpenRoot(r.ws)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	if _, err := root.Stat(path); err != nil { // also when a link leads out
 		return ""
 	}
 	return path
+}
+
+// maxToolNameChars is the most characters of Activity.Tool, the "…" of a cut
+// name left out. No tool of Claude Code has a longer name.
+const maxToolNameChars = 64
+
+func cutName(s string) string {
+	if cut := cutRunes(s, maxToolNameChars); cut != s {
+		return cut + "…"
+	}
+	return s
 }
 
 // stageError is err as Stage errors are shown, without the package's prefix.

@@ -113,7 +113,7 @@ func (p *progress) StageStarted(s review.RunningStage) {
 	defer p.writing.Unlock()
 	now := time.Now()
 	p.state.Lock()
-	p.running[s.N] = &liveStage{start: now, lastEvent: now}
+	p.running[s.N] = &liveStage{start: now, lastEvent: now, activity: review.Activity{Turns: 1}}
 	p.state.Unlock()
 	text := place(s) + "started"
 	if s.Transcript != "" {
