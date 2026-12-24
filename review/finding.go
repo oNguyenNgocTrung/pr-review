@@ -1,10 +1,13 @@
 package review
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -184,6 +187,65 @@ func checkEvidence(ev Evidence, r *os.Root, rootErr error) string {
 		return "quote not found in " + ev.Path
 	}
 	return ""
+}
+
+// placeLines returns fs with each Line that its file under root does not have
+// (the model may give a position in a patch file) replaced by a line the
+// Finding quotes from that file: the first inside the diff, else the first. A
+// quote counts when it passes the evidence gate and its own line is in the
+// file. Without one the Finding stays as it is. A warning says so for each.
+func placeLines(fs []Finding, root string, anchors Anchors) (out []Finding, warnings []string) {
+	r, rootErr := os.OpenRoot(root)
+	if r != nil {
+		defer r.Close()
+	}
+	out = slices.Clone(fs)
+	for i, f := range out {
+		lines, exists := 0, false
+		if rootErr == nil && filepath.IsLocal(f.Path) {
+			if b, err := r.ReadFile(f.Path); err == nil {
+				lines, exists = countLines(b), true
+			}
+		}
+		if f.Line >= 1 && f.Line <= lines {
+			continue
+		}
+		size := "no such file in the Workspace"
+		if exists {
+			size = fmt.Sprintf("%d lines", lines)
+		}
+		warning := fmt.Sprintf("finding %q: line %d is not in %q (%s): ", f.ID, f.Line, f.Path, size)
+		to := 0
+		for _, ev := range f.Evidence {
+			if filepath.Clean(ev.Path) != filepath.Clean(f.Path) || ev.Line < 1 || ev.Line > lines ||
+				checkEvidence(ev, r, rootErr) != "" {
+				continue
+			}
+			if anchors.Has(f.Path, ev.Line) {
+				to = ev.Line
+				break
+			}
+			if to == 0 {
+				to = ev.Line
+			}
+		}
+		if to == 0 {
+			warnings = append(warnings, warning+"kept as given, its evidence has no line there")
+			continue
+		}
+		out[i].Line = to
+		warnings = append(warnings, warning+fmt.Sprintf("using line %d, from its evidence", to))
+	}
+	return out, warnings
+}
+
+// countLines counts the lines of b; the last need not end in a newline.
+func countLines(b []byte) int {
+	n := bytes.Count(b, []byte("\n"))
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		n++
+	}
+	return n
 }
 
 // isRepoCode reports whether the local path p lies outside ContextDir and

@@ -182,7 +182,7 @@ Code, paths, identifiers, quoted evidence, severities and the Review's section h
 
 ## Posting
 
-With `-post`, the Review appears on GitHub under the name of the token's user: one review, with an inline comment for each new Finding on a line in the diff.
+With `-post`, the Review appears on GitHub under the name of the token's user: one review, with an inline comment for each new Finding on a line in the diff. When Claude gives a line the file does not have, the tool uses a line the Finding quotes from that file instead, and `run` prints a warning.
 
 - If a Review of this commit is already saved, it is posted as it is. If there is none, the tool reviews the commit and posts straight away. It also does so when the saved Review was made with another Review language setting (`vi` and `Vietnamese` count as different, and so do `auto` and a fixed language), and whenever companions are given with `-companion` or `PR_REVIEW_COMPANIONS`.
 - `run -post` needs Claude Code installed even when it only posts a saved Review.

@@ -181,10 +181,10 @@ type ReplayResult struct {
 	CompanionsAsOfNote string      // what that date could not take into account
 	ConfigProblem      string      // what is wrong with .github/pr-review.yml, if anything
 	Workspace          string      // the Workspace left on disk (kept, or not removable); empty once removed
-	// Warnings are one line each: a hunt answer without a usable Review
-	// language, and the steps after the Review files were first written that
-	// failed (context copy, Workspace removal). Empty, not nil, when there is
-	// none.
+	// Warnings are one line each: an open Finding whose line its file does not
+	// have (see placeLines), a hunt answer without a usable Review language,
+	// and the steps after the Review files were first written that failed
+	// (context copy, Workspace removal). Empty, not nil, when there is none.
 	Warnings    []string
 	Context     string // <OutDir>/<Key>.context: the context files copied from the Workspace
 	MarkdownOut string
@@ -221,7 +221,9 @@ type ReplayResult struct {
 // VerifyMaxBudgetUSD, VerifyMaxTurns and verifyTimeout. Assemble, then Gate,
 // turn the verify answers into new Findings, Rejected and Unverified. A
 // previous Finding rechecked as fixed that a new Finding has the same id as
-// is open again: it leaves Fixed, and Notes say so. The open set is the kept previous Findings then the new ones, ordered P0, P1,
+// is open again: it leaves Fixed, and Notes say so. An open Finding whose line
+// its file does not have is moved to a line of its Evidence (see placeLines),
+// and Warnings say so. The open set is the kept previous Findings then the new ones, ordered P0, P1,
 // P2, path, line; the Score, the Merge Gate and the Review use it, and the
 // Review says the pull request is Escalated when the Round is 3 or later and
 // the Merge Gate is closed. Each call writes its Transcript, even when it
@@ -551,7 +553,13 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	if len(recheck) > 0 {
 		recheckTime = time.Since(recheckStart)
 	}
+	diff, err := os.ReadFile(filepath.Join(ws, ContextDir, "diff.patch"))
+	if err != nil {
+		return ReplayResult{}, "", fmt.Errorf("review: replay: %w", err)
+	}
+	anchors := ParseDiff(diff)
 	carried, fixed, withdrawn, notes := Carry(prior, answers, recheckErrs, ws, r.n)
+	carried, warnings := placeLines(carried, ws, anchors)
 	// What the hunt must leave alone: what is still tracked after the
 	// recheck, never a Finding just rechecked as fixed.
 	allWithdrawn := append(slices.Clone(cfg.Withdrawn), withdrawn...)
@@ -615,15 +623,13 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	data.Rejected = append(data.Rejected, dropped...)
 	found, gateDropped := Gate(data, ws)
 	found, inSubmodule := contextFindings(found, prepared.Submodules, prepared.Companions)
+	found, foundWarnings := placeLines(found, ws, anchors)
+	warnings = append(warnings, foundWarnings...)
 	fixed, notes = foundAgain(fixed, found, notes)
 	open := append(slices.Clone(carried), found...)
 	sortFindings(open)
 	gateOpen := GateOpen(open)
 	unverified := append(append(slices.Clone(data.Unverified), gateDropped...), inSubmodule...)
-	diff, err := os.ReadFile(filepath.Join(ws, ContextDir, "diff.patch"))
-	if err != nil {
-		return ReplayResult{}, transcript, fmt.Errorf("review: replay: %w", err)
-	}
 	var notReviewed []ChangedFile
 	for _, f := range prepared.Files {
 		if f.Kind != "" {
@@ -636,7 +642,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	review := Render(RenderInput{Target: t, Round: r.n, Data: data, Open: open, Unverified: unverified,
 		DiffParts: len(prepared.DiffParts), UnreadParts: unreadParts,
-		Anchors: ParseDiff(diff), Observe: cfg.Observe, NotReviewed: notReviewed, Elapsed: time.Since(r.start),
+		Anchors: anchors, Observe: cfg.Observe, NotReviewed: notReviewed, Elapsed: time.Since(r.start),
 		Fixed: fixed, Withdrawn: withdrawn, Escalated: r.n >= 3 && !gateOpen})
 
 	stages := append(append([]Stage{huntStage}, recheckStages...), verifyStages...)
@@ -677,6 +683,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		ConfigProblem:      prepared.ConfigProblem,
 		Context:            r.ctxOut,
 		Language:           language,
+		Warnings:           warnings,
 	}
 	if languageWarning != "" {
 		out.Warnings = append(out.Warnings, languageWarning)
