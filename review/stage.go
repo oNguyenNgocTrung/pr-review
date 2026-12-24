@@ -47,7 +47,7 @@ type stageCall struct {
 	observe func(json.RawMessage)
 	// report is told that the call started and of its events by runStage; the
 	// caller tells it how the call ended, once the answer is read.
-	report *callReport
+	report *stageReport
 }
 
 // runStage makes the call c through r and writes every stream event to
@@ -173,10 +173,10 @@ func verifyAll(ctx context.Context, r claude.Runner, base claude.Spec, cands []C
 		sp := base
 		sp.Prompt = fmt.Sprintf(verifyArgs, i+1)
 		calls[i] = stageCall{name: names[i], spec: sp, transcript: filepath.Join(outDir, fmt.Sprintf("%s.verify-%d.jsonl", key, i+1)),
-			report: newCallReport(progress, Call{Phase: PhaseVerify, N: i + 1, Total: len(cands), Workspace: base.Workspace})}
+			report: newStageReport(progress, base.Workspace, RunningStage{Phase: PhaseVerify, N: i + 1, Total: len(cands)})}
 	}
 	return callAll(ctx, r, calls, concurrency, DecodeVerdict,
-		func(i int, v Verdict) string { return settledCandidate(cands[i], v) })
+		func(i int, v Verdict) string { return candidateResult(cands[i], v) })
 }
 
 // recheckAll makes one recheck call per previous Finding (base with a Prompt
@@ -193,19 +193,19 @@ func recheckAll(ctx context.Context, r claude.Runner, base claude.Spec, prior []
 		sp := base
 		sp.Prompt = fmt.Sprintf(recheckArgs, i)
 		calls[i] = stageCall{name: names[i], spec: sp, transcript: filepath.Join(outDir, fmt.Sprintf("%s.recheck-%d.jsonl", key, i)),
-			report: newCallReport(progress, Call{Phase: PhaseRecheck, N: i + 1, Total: len(prior), Workspace: base.Workspace})}
+			report: newStageReport(progress, base.Workspace, RunningStage{Phase: PhaseRecheck, N: i + 1, Total: len(prior)})}
 	}
 	return callAll(ctx, r, calls, concurrency, DecodeRecheck,
-		func(i int, a Recheck) string { return settledFinding(prior[i], a, base.Workspace) })
+		func(i int, a Recheck) string { return recheckResult(prior[i], a, base.Workspace) })
 }
 
 // callAll makes the calls, at most concurrency at a time, and decodes the
 // data of each usable Outcome with decode. out, errs and stages are indexed
 // like calls. A failed call, or data decode refuses, only sets errs[i]. When
 // a call hits the usage limit the calls not finished yet are canceled and
-// limit is that call's error (a *UsageLimitError). settled is CallEnd.Settled
+// limit is that call's error (a *UsageLimitError). result is StageEnd.Result
 // of calls[i] and its answer, asked for only when the call has a report.
-func callAll[T any](ctx context.Context, r claude.Runner, calls []stageCall, concurrency int, decode func(json.RawMessage) (T, error), settled func(i int, answer T) string) (out []T, errs []error, stages []Stage, limit error) {
+func callAll[T any](ctx context.Context, r claude.Runner, calls []stageCall, concurrency int, decode func(json.RawMessage) (T, error), result func(i int, answer T) string) (out []T, errs []error, stages []Stage, limit error) {
 	out, errs, stages = make([]T, len(calls)), make([]error, len(calls)), make([]Stage, len(calls))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -247,13 +247,13 @@ func callAll[T any](ctx context.Context, r claude.Runner, calls []stageCall, con
 				}
 			}
 			stages[i] = st
-			var end CallEnd
+			var end StageEnd
 			switch {
 			case err != nil:
 				err = stageError(err)
 				errs[i] = err
 			case c.report != nil:
-				end.Settled = settled(i, out[i])
+				end.Result = result(i, out[i])
 			}
 			c.report.ended(st, end, err)
 		}()
@@ -291,30 +291,6 @@ func itemStageNames(prefix string, ids []string, first int) []string {
 		}
 		used[name] = true
 		names[i] = name
-	}
-	return names
-}
-
-// toolUses returns the tool names called in an assistant event, whether the
-// main agent or a subagent made the call.
-func toolUses(line json.RawMessage) []string {
-	var ev struct {
-		Type    string `json:"type"`
-		Message struct {
-			Content []struct {
-				Type string `json:"type"`
-				Name string `json:"name"`
-			} `json:"content"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(line, &ev) != nil || ev.Type != "assistant" {
-		return nil
-	}
-	var names []string
-	for _, c := range ev.Message.Content {
-		if c.Type == "tool_use" && c.Name != "" {
-			names = append(names, c.Name)
-		}
 	}
 	return names
 }

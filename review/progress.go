@@ -3,6 +3,8 @@ package review
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -24,53 +26,63 @@ const (
 )
 
 // Progress is told what happens in a Round while it runs. It cannot change the
-// Round. Every phase started and every call started also ends, whatever
-// happens, and the calls of a phase end before it does. The methods of
-// different calls are called at the same time; the Round waits for each method
+// Round. Every phase started and every Stage started also ends, whatever
+// happens, and the Stages of a phase end before it does. The methods of
+// different Stages are called at the same time; the Round waits for each method
 // to return.
 type Progress interface {
-	// PhaseStarted: calls is how many Claude calls the phase makes.
-	PhaseStarted(p Phase, calls int)
+	// PhaseStarted: stages is how many Stages the phase runs.
+	PhaseStarted(p Phase, stages int)
 	// PhaseEnded: err is why the phase ended the Round, or nil.
 	PhaseEnded(p Phase, took time.Duration, err error)
-	CallStarted(c Call)
-	// CallEvent: event is a stream event of c, a JSON object, as it arrives.
-	// It must not be changed.
-	CallEvent(c Call, event json.RawMessage)
-	CallEnded(c Call, end CallEnd)
+	StageStarted(s RunningStage)
+	// StageMoved: Claude sent something, and a is what s is doing now, which may
+	// be the same as before.
+	StageMoved(s RunningStage, a Activity)
+	StageEnded(s RunningStage, end StageEnd)
 }
 
-// Call is one Claude call of a Round, as a Progress is told of it.
-type Call struct {
+// RunningStage is a Stage of a Round, as a Progress is told of it while it runs.
+type RunningStage struct {
 	Phase      Phase
-	N, Total   int    // the call is the N-th, from 1, of its phase's Total
+	N, Total   int    // the Stage is the N-th, from 1, of its phase's Total
 	Transcript string // "" when it could not be created
-	Workspace  string // the working directory of the call
 }
 
-// CallEnd is how a Call ended.
-type CallEnd struct {
+// Activity is what a Stage is doing. It holds nothing else of what Claude wrote,
+// asked for or was given, so all of it may be shown.
+type Activity struct {
+	Turns int    // the turns so far
+	Tool  string // the last tool called, "" before the first
+	// Path is the file or folder that Tool is used on, relative to the
+	// Workspace. It is "" when Tool is none of AllowedToolNames or names no
+	// path, or when the path is the Workspace itself or outside it.
+	Path string
+}
+
+// StageEnd is how a Stage ended.
+type StageEnd struct {
 	Took    time.Duration
 	CostUSD float64
-	// Err is why the call gave no usable answer, or nil. The rest is set only
+	// Err is why the Stage gave no usable answer, or nil. The rest is set only
 	// when it is nil.
 	Err error
-	// Candidates is how many the hunt call returned.
+	// Candidates is how many the hunt returned.
 	Candidates int
-	// Settled is what the answer makes of a verify call's Candidate
+	// Result is what the answer makes of a verify call's Candidate
 	// ("confirmed", "rejected" or "unverified", the evidence gate still to
 	// come) or of a recheck call's Finding ("open", "fixed" or "withdrawn").
-	Settled string
+	Result string
 }
 
 // startPhase tells p that a phase starts. The function it returns tells it
 // that the phase ended; only its first call counts. A nil p is told nothing.
-func startPhase(p Progress, phase Phase, calls int) (end func(error)) {
+func startPhase(p Progress, phase Phase, stages int) (end func(error)) {
 	if p == nil {
 		return func(error) {}
 	}
 	start, ended := time.Now(), false
-	p.PhaseStarted(phase, calls)
+	p.PhaseStarted(phase, stages)
 	return func(err error) {
 		if !ended {
 			ended = true
@@ -79,40 +91,100 @@ func startPhase(p Progress, phase Phase, calls int) (end func(error)) {
 	}
 }
 
-// callReport tells a Progress about one call. A nil *callReport tells nothing.
-type callReport struct {
-	to    Progress
-	call  Call
-	start time.Time
+// stageReport tells a Progress about one Stage. A nil *stageReport tells
+// nothing.
+type stageReport struct {
+	to       Progress
+	stage    RunningStage
+	start    time.Time
+	activity activityReader
 }
 
-// newCallReport returns the report of call to p, nil when p is nil.
-func newCallReport(p Progress, call Call) *callReport {
+// newStageReport returns the report of s, which runs in the Workspace ws, to p;
+// nil when p is nil.
+func newStageReport(p Progress, ws string, s RunningStage) *stageReport {
 	if p == nil {
 		return nil
 	}
-	return &callReport{to: p, call: call}
+	return &stageReport{to: p, stage: s, activity: activityReader{ws: ws}}
 }
 
-func (r *callReport) started(transcript string) {
+func (r *stageReport) started(transcript string) {
 	if r != nil {
-		r.call.Transcript, r.start = transcript, time.Now()
-		r.to.CallStarted(r.call)
+		r.stage.Transcript, r.start = transcript, time.Now()
+		r.to.StageStarted(r.stage)
 	}
 }
 
-func (r *callReport) event(line json.RawMessage) {
+func (r *stageReport) event(line json.RawMessage) {
 	if r != nil {
-		r.to.CallEvent(r.call, line)
+		r.activity.read(decodeEvent(line))
+		r.to.StageMoved(r.stage, r.activity.now)
 	}
 }
 
 // ended adds what st and err say to end, and reports it.
-func (r *callReport) ended(st Stage, end CallEnd, err error) {
+func (r *stageReport) ended(st Stage, end StageEnd, err error) {
 	if r != nil {
 		end.Took, end.CostUSD, end.Err = time.Since(r.start), st.CostUSD, err
-		r.to.CallEnded(r.call, end)
+		r.to.StageEnded(r.stage, end)
 	}
+}
+
+// activityReader follows the stream events of a Stage. It keeps nothing of them
+// but its Activity.
+type activityReader struct {
+	ws       string
+	now      Activity
+	messages map[string]bool // ids of the model's messages so far
+}
+
+func (r *activityReader) read(ev streamEvent) {
+	if ev.Type != "assistant" {
+		return
+	}
+	// A message of the model comes as several events with its id.
+	if ev.MessageID == "" || !r.messages[ev.MessageID] {
+		if r.messages == nil {
+			r.messages = map[string]bool{}
+		}
+		r.messages[ev.MessageID] = true
+		r.now.Turns++
+	}
+	for _, c := range ev.toolCalls() {
+		r.now.Tool, r.now.Path = c.Name, r.path(c)
+	}
+}
+
+// path is Activity.Path of the tool call c.
+func (r *activityReader) path(c contentBlock) string {
+	var in struct {
+		FilePath string `json:"file_path"`
+		Path     string `json:"path"`
+	}
+	if !slices.Contains(AllowedToolNames, c.Name) || json.Unmarshal(c.Input, &in) != nil {
+		return ""
+	}
+	path := in.Path
+	if c.Name == "Read" {
+		path = in.FilePath
+	}
+	if filepath.IsAbs(path) {
+		roots := []string{r.ws}
+		if real, err := filepath.EvalSymlinks(r.ws); err == nil {
+			roots = append(roots, real) // the one Claude sees
+		}
+		for _, ws := range roots {
+			if rel, err := filepath.Rel(ws, path); err == nil && filepath.IsLocal(rel) {
+				path = rel
+				break
+			}
+		}
+	}
+	if path = filepath.Clean(path); path == "." || !filepath.IsLocal(path) {
+		return ""
+	}
+	return path
 }
 
 // stageError is err as Stage errors are shown, without the package's prefix.
@@ -120,8 +192,8 @@ func stageError(err error) error {
 	return errors.New(strings.TrimPrefix(err.Error(), "review: replay: "))
 }
 
-// settledCandidate is CallEnd.Settled of the verify call that answered v.
-func settledCandidate(c Candidate, v Verdict) string {
+// candidateResult is StageEnd.Result of the verify call that answered v.
+func candidateResult(c Candidate, v Verdict) string {
 	d := Assemble(Hunt{}, []Candidate{c}, []Verdict{v}, nil, nil)
 	switch {
 	case len(d.Findings) > 0:
@@ -132,9 +204,9 @@ func settledCandidate(c Candidate, v Verdict) string {
 	return "unverified"
 }
 
-// settledFinding is CallEnd.Settled of the recheck call that answered a, read
+// recheckResult is StageEnd.Result of the recheck call that answered a, read
 // against the Workspace ws.
-func settledFinding(p PriorFinding, a Recheck, ws string) string {
+func recheckResult(p PriorFinding, a Recheck, ws string) string {
 	_, fixed, withdrawn, _ := Carry([]PriorFinding{p}, []Recheck{a}, nil, ws, 0)
 	switch {
 	case len(fixed) > 0:

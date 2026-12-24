@@ -1,11 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,27 +39,24 @@ type progress struct {
 	out     display
 
 	// state is never held while writing: Claude's output is read through
-	// CallEvent, which must not wait for a terminal that takes no output.
+	// StageMoved, which must not wait for a terminal that takes no output.
 	state      sync.Mutex
 	phase      review.Phase
 	phaseStart time.Time
 	total      int // calls of the phase
 	done       int
-	running    map[int]*liveCall // by review.Call.N
+	running    map[int]*liveStage // by review.RunningStage.N
 }
 
-// liveCall is a call that runs.
-type liveCall struct {
+// liveStage is a Stage that runs.
+type liveStage struct {
 	start, lastEvent time.Time
-	messages         map[string]bool // ids of the model's messages so far
-	turns            int
-	workspaces       []string // the path of the Workspace, as given and without links
-	doing            string   // the last tool, with its target
+	activity         review.Activity
 }
 
 // startProgress shows progress on stderr until its stop is called.
 func startProgress(stderr io.Writer) *progress {
-	p := &progress{running: map[int]*liveCall{}}
+	p := &progress{running: map[int]*liveStage{}}
 	p.out, p.every = newDisplay(stderr)
 	p.ticker = time.NewTicker(p.every)
 	quit, ended := make(chan struct{}), make(chan struct{})
@@ -85,17 +79,17 @@ func startProgress(stderr io.Writer) *progress {
 	return p
 }
 
-func (p *progress) PhaseStarted(phase review.Phase, calls int) {
+func (p *progress) PhaseStarted(phase review.Phase, stages int) {
 	p.writing.Lock()
 	defer p.writing.Unlock()
 	p.state.Lock()
-	p.phase, p.phaseStart, p.total, p.done = phase, time.Now(), calls, 0
+	p.phase, p.phaseStart, p.total, p.done = phase, time.Now(), stages, 0
 	p.state.Unlock()
 	p.ticker.Reset(p.every)
 	switch {
 	case phase == review.PhaseHunt: // its only call says the same
-	case calls > 0:
-		p.line(phase, "started, "+count(calls, "call"))
+	case stages > 0:
+		p.line(phase, "started, "+count(stages, "call"))
 	default:
 		p.line(phase, "started")
 	}
@@ -114,55 +108,50 @@ func (p *progress) PhaseEnded(phase review.Phase, took time.Duration, err error)
 	p.line(phase, word+", "+rounded(took))
 }
 
-func (p *progress) CallStarted(c review.Call) {
+func (p *progress) StageStarted(s review.RunningStage) {
 	p.writing.Lock()
 	defer p.writing.Unlock()
 	now := time.Now()
-	live := &liveCall{start: now, lastEvent: now, messages: map[string]bool{}, workspaces: []string{c.Workspace}}
-	if real, err := filepath.EvalSymlinks(c.Workspace); err == nil {
-		live.workspaces = append(live.workspaces, real) // the one Claude sees
-	}
 	p.state.Lock()
-	p.running[c.N] = live
+	p.running[s.N] = &liveStage{start: now, lastEvent: now}
 	p.state.Unlock()
-	text := place(c) + "started"
-	if c.Transcript != "" {
-		text += ", transcript " + c.Transcript
+	text := place(s) + "started"
+	if s.Transcript != "" {
+		text += ", transcript " + s.Transcript
 	}
-	p.line(c.Phase, text)
+	p.line(s.Phase, text)
 }
 
-func (p *progress) CallEvent(c review.Call, event json.RawMessage) {
+func (p *progress) StageMoved(s review.RunningStage, a review.Activity) {
 	now := time.Now()
 	p.state.Lock()
 	defer p.state.Unlock()
-	if live := p.running[c.N]; live != nil {
-		live.lastEvent = now
-		live.read(event)
+	if live := p.running[s.N]; live != nil {
+		live.lastEvent, live.activity = now, a
 	}
 }
 
-func (p *progress) CallEnded(c review.Call, end review.CallEnd) {
+func (p *progress) StageEnded(s review.RunningStage, end review.StageEnd) {
 	p.writing.Lock()
 	defer p.writing.Unlock()
 	p.state.Lock()
-	delete(p.running, c.N)
+	delete(p.running, s.N)
 	p.done++
 	p.state.Unlock()
-	text := place(c)
+	text := place(s)
 	switch {
 	case end.Err != nil:
 		text += "failed: " + reason(end.Err)
-	case c.Phase == review.PhaseHunt:
+	case s.Phase == review.PhaseHunt:
 		text += "done: " + count(end.Candidates, "Candidate")
 	default:
-		text += "done: " + end.Settled
+		text += "done: " + end.Result
 	}
 	text += ", " + rounded(end.Took)
 	if end.CostUSD > 0 {
 		text += fmt.Sprintf(", $%.2f", end.CostUSD)
 	}
-	p.line(c.Phase, text)
+	p.line(s.Phase, text)
 }
 
 // line writes a line that stays. p.writing is held.
@@ -190,12 +179,12 @@ func (p *progress) life(now time.Time) string {
 	}
 	var facts []string
 	var silent time.Duration // of the call silent longest
-	doing := ""
+	var on review.Activity
 	for _, c := range p.running {
 		silent = max(silent, now.Sub(c.lastEvent))
-		if p.phase == review.PhaseHunt { // a single call
-			facts = []string{rounded(now.Sub(c.start)), count(c.turns, "turn")}
-			doing = c.doing
+		if p.phase == review.PhaseHunt { // a single Stage
+			facts = []string{rounded(now.Sub(c.start)), count(c.activity.Turns, "turn")}
+			on = c.activity
 		}
 	}
 	if facts == nil {
@@ -204,85 +193,21 @@ func (p *progress) life(now time.Time) string {
 	if silent > silentAfter {
 		facts = append(facts, "no output for "+rounded(silent))
 	}
-	if doing != "" {
-		facts = append(facts, doing)
+	if on.Tool != "" {
+		facts = append(facts, strings.TrimSpace(printable(on.Tool+" "+on.Path)))
 	}
 	return labelled(p.phase, strings.Join(facts, ", "))
-}
-
-// read takes from a stream event how many turns the call has made and the tool
-// it is on. Nothing else of the event is kept, so nothing else can be shown.
-func (l *liveCall) read(event json.RawMessage) {
-	var ev struct {
-		Type    string `json:"type"`
-		Message struct {
-			ID      string          `json:"id"`
-			Content json.RawMessage `json:"content"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(event, &ev) != nil || ev.Type != "assistant" {
-		return
-	}
-	// A message of the model comes as several events with its id.
-	if id := ev.Message.ID; id == "" || !l.messages[id] {
-		l.messages[id] = true
-		l.turns++
-	}
-	var content []struct {
-		Type  string          `json:"type"`
-		Name  string          `json:"name"`
-		Input json.RawMessage `json:"input"`
-	}
-	if json.Unmarshal(ev.Message.Content, &content) != nil {
-		return
-	}
-	for _, c := range content {
-		if c.Type == "tool_use" && c.Name != "" {
-			l.doing = printable(c.Name)
-			if target := l.target(c.Name, c.Input); target != "" {
-				l.doing += " " + printable(target)
-			}
-		}
-	}
-}
-
-// target is the path a call of tool is about, relative to the Workspace; ""
-// when the tool takes none, or when it is the Workspace itself or outside it.
-func (l *liveCall) target(tool string, input json.RawMessage) string {
-	var in struct {
-		FilePath string `json:"file_path"`
-		Path     string `json:"path"`
-	}
-	if !slices.Contains(review.AllowedToolNames, tool) || json.Unmarshal(input, &in) != nil {
-		return ""
-	}
-	path := in.Path
-	if tool == "Read" {
-		path = in.FilePath
-	}
-	if filepath.IsAbs(path) {
-		for _, ws := range l.workspaces {
-			if rel, err := filepath.Rel(ws, path); err == nil && filepath.IsLocal(rel) {
-				path = rel
-				break
-			}
-		}
-	}
-	if path = filepath.Clean(path); path == "." || !filepath.IsLocal(path) {
-		return ""
-	}
-	return path
 }
 
 // labelled puts phase in front of text, as the lines of report have a word.
 func labelled(phase review.Phase, text string) string { return fmt.Sprintf("%-10s%s", phase, text) }
 
-// place is what the lines of c start with, "" for the hunt: it is alone.
-func place(c review.Call) string {
-	if c.Phase == review.PhaseHunt {
+// place is what the lines of s start with, "" for the hunt: it is alone.
+func place(s review.RunningStage) string {
+	if s.Phase == review.PhaseHunt {
 		return ""
 	}
-	return fmt.Sprintf("%d/%d ", c.N, c.Total)
+	return fmt.Sprintf("%d/%d ", s.N, s.Total)
 }
 
 func count(n int, what string) string {

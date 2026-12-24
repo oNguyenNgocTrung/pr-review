@@ -58,7 +58,7 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 ## How a Round runs
 
-**Phase**: a step of a Round that `run` reports while it works: `fetch`, `prepare`, `recheck`, `hunt`, `verify` and `save`, then `post` with `-post`. A phase makes no, one or several Claude calls.
+**Phase**: a step of a Round that `run` reports while it works: `fetch`, `prepare`, `recheck`, `hunt`, `verify` and `save`, then `post` with `-post`. A phase runs no, one or several Stages.
 
 **Progress**: what `run` says on standard error during a Round: a line when a phase or a Claude call starts or ends, and signs of life in between. It is not part of the result.
 
@@ -67,6 +67,8 @@ The words this tool uses in its output, documentation and code. Each has one mea
 **Stage**: one Claude call of a Round: the hunt, one verify call or one recheck call.
 
 **Outcome**: the structured answer a Stage must end with: `success` with its data, or `failure` with an error. A Stage that ends without one has failed; its error says `no Outcome` when nothing else explains it.
+
+**Activity**: what a Stage is doing while it runs: its turns so far, the last tool it called and, when that is about a file or folder of the Workspace, its path. Nothing else that Claude writes or reads is shown.
 
 **Transcript**: the record of one Stage, with one JSON event per line.
 

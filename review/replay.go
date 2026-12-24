@@ -600,7 +600,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}}
 	reads := newPartReads(ws, prepared.DiffParts)
 	huntCall.observe = reads.observe
-	huntCall.report = newCallReport(cfg.Progress, Call{Phase: PhaseHunt, N: 1, Total: 1, Workspace: ws})
+	huntCall.report = newStageReport(cfg.Progress, ws, RunningStage{Phase: PhaseHunt, N: 1, Total: 1})
 	endHunt := startPhase(cfg.Progress, PhaseHunt, 1)
 	huntStage, res, err := runStage(ctx, run, huntCall)
 	huntTime := time.Since(huntStart)
@@ -612,11 +612,11 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		}
 	}
 	if err != nil {
-		huntCall.report.ended(huntStage, CallEnd{}, stageError(err))
+		huntCall.report.ended(huntStage, StageEnd{}, stageError(err))
 		endHunt(err)
 		return ReplayResult{}, transcript, err
 	}
-	huntCall.report.ended(huntStage, CallEnd{Candidates: len(hunt.Candidates)}, nil)
+	huntCall.report.ended(huntStage, StageEnd{Candidates: len(hunt.Candidates)}, nil)
 	endHunt(nil)
 	language, languageWarning := usedLanguage(prepared.Language, prepared.FileLanguage, hunt.Language)
 	// A Finding rechecked as fixed is not known any more: found again, it is
