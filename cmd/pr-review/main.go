@@ -194,11 +194,11 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 1
 	}
-	tn, err := loadTuning()
+	st, err := readSettings()
 	if err != nil {
 		return bad(stderr, err.Error())
 	}
-	companions = append(companions, tn.companions...)
+	companions = append(companions, st.companions...)
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	t, err := namedPullRequest(urls, *repoFlag, *pr, set["repo"], set["pr"])
@@ -212,14 +212,14 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *post && roundSet {
 		return bad(stderr, "-post picks the Round itself; leave out -round")
 	}
-	language, err := languageChoice(*lang, set["lang"], os.Getenv("PR_REVIEW_LANG"))
+	language, err := languageChoice(*lang, set["lang"], st.language)
 	if err != nil {
 		return bad(stderr, err.Error())
 	}
 	if err := dirs.fillDefaults(); err != nil {
 		return fail(stderr, err)
 	}
-	claudeBin, err := findClaude()
+	claudeBin, err := findClaude(st.claudeBin)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -288,17 +288,13 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	pausePercent, err := usagePausePercent()
-	if err != nil {
-		return fail(stderr, err)
-	}
 	res, err := review.Replay(ctx, review.ReplayConfig{
 		Client:     c,
-		Allow:      tn.allowed(t.Owner, t.Repo),
+		Allow:      st.allowed(t.Owner, t.Repo),
 		RemoteBase: remoteBase,
-		Runner:     claude.Runner{Bin: claudeBin, PausePercent: pausePercent},
-		PromptsDir: env("PR_REVIEW_PROMPTS_DIR", ""),
-		Models:     tn.models,
+		Runner:     claude.Runner{Bin: claudeBin, PausePercent: st.pausePercent},
+		PromptsDir: st.promptsDir,
+		Models:     st.models,
 		WorkDir:    dirs.work,
 		OutDir:     dirs.out,
 		MirrorDir:  dirs.mirror,
@@ -306,8 +302,8 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Observe:    *observe,
 
 		KeepWorkspace:     *keep,
-		MinFreeBytes:      tn.minFreeBytes,
-		VerifyConcurrency: tn.verifyConcurrency,
+		MinFreeBytes:      st.minFreeBytes,
+		VerifyConcurrency: st.verifyConcurrency,
 		Companions:        companions,
 		Lang:              language,
 		Prior:             plan.Prior,

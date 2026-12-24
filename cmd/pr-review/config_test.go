@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/oNguyenNgocTrung/pr-review/review"
@@ -32,9 +33,9 @@ func TestUsagePausePercent(t *testing.T) {
 	}
 }
 
-func TestTuning(t *testing.T) {
+func TestSettings(t *testing.T) {
 	clearEnv(t)
-	got, err := loadTuning()
+	got, err := readSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +47,7 @@ func TestTuning(t *testing.T) {
 	t.Setenv("PR_REVIEW_VERIFY_CONCURRENCY", "4")
 	t.Setenv("PR_REVIEW_COMPANIONS", "o/server:srv")
 	t.Setenv("PR_REVIEW_MODEL_HUNT", "opus")
-	if got, err = loadTuning(); err != nil {
+	if got, err = readSettings(); err != nil {
 		t.Fatal(err)
 	}
 	if got.minFreeBytes != 512<<20 || got.verifyConcurrency != 4 || got.models.Hunt != "opus" ||
@@ -55,7 +56,7 @@ func TestTuning(t *testing.T) {
 		t.Errorf("set = %+v", got)
 	}
 	t.Setenv("PR_REVIEW_MIN_FREE_MB", "0")
-	if _, err := loadTuning(); err == nil {
+	if _, err := readSettings(); err == nil {
 		t.Error("PR_REVIEW_MIN_FREE_MB=0 accepted")
 	}
 }
@@ -68,8 +69,8 @@ func TestAllowedRepositories(t *testing.T) {
 		" acme/api , Org/* ": {"acme/app", "acme/api", "Org/*"},
 	} {
 		t.Setenv("PR_REVIEW_REPOS", env)
-		tn, err := loadTuning()
-		if got := tn.allowed("acme", "app"); err != nil || !slices.Equal(got, want) {
+		st, err := readSettings()
+		if got := st.allowed("acme", "app"); err != nil || !slices.Equal(got, want) {
 			t.Errorf("PR_REVIEW_REPOS=%q: %v, %v; want %v", env, got, err, want)
 		}
 	}
@@ -93,6 +94,38 @@ func TestVerifyConcurrencyAndCompanions(t *testing.T) {
 		t.Setenv("PR_REVIEW_COMPANIONS", env)
 		if _, err := envCompanions(); err == nil {
 			t.Errorf("PR_REVIEW_COMPANIONS=%q accepted", env)
+		}
+	}
+}
+
+// run names every wrong setting at once, before its first request.
+func TestRunRefusesWrongSettings(t *testing.T) {
+	clearEnv(t)
+	noGitHub(t)
+	t.Setenv("GH_TOKEN", "tok")
+	prompts := t.TempDir()
+	wrong := []struct{ variable, value, text string }{
+		{"PR_REVIEW_COMPANIONS", "acme", "PR_REVIEW_COMPANIONS: "},
+		{"PR_REVIEW_MIN_FREE_MB", "0", "PR_REVIEW_MIN_FREE_MB must be a positive number of megabytes"},
+		{"PR_REVIEW_VERIFY_CONCURRENCY", "13", "PR_REVIEW_VERIFY_CONCURRENCY must be a number from 1 to 12"},
+		{"PR_REVIEW_LANG", "v1", "PR_REVIEW_LANG: language"},
+		{"USAGE_PAUSE_PERCENT", "101", "USAGE_PAUSE_PERCENT must be 0..100, got 101"},
+		{"PR_REVIEW_PROMPTS_DIR", prompts, "review: replay: prompts: open " + prompts},
+	}
+	for _, w := range wrong {
+		t.Setenv(w.variable, w.value)
+		if code, out := command("run", prURL); code != 1 || !strings.HasPrefix(out, "error: "+w.text) {
+			t.Errorf("%s=%s: code %d, want 1 and %q:\n%s", w.variable, w.value, code, w.text, out)
+		}
+		t.Setenv(w.variable, "")
+	}
+	for _, w := range wrong {
+		t.Setenv(w.variable, w.value)
+	}
+	code, out := command("run", prURL)
+	for _, w := range wrong {
+		if code != 1 || !strings.Contains(out, w.text) {
+			t.Errorf("all wrong: code %d, lacks %q:\n%s", code, w.text, out)
 		}
 	}
 }

@@ -126,23 +126,31 @@ func (s *storage) placeDefaults() (root string, err error) {
 	return root, nil
 }
 
-// findClaude is the absolute path of the claude binary: CLAUDE_BIN, or claude
-// on PATH. Absolute, since Claude runs in the Workspace.
-func findClaude() (string, error) {
-	name := env("CLAUDE_BIN", "claude")
-	bin, err := exec.LookPath(name)
+// findClaude is the absolute path of the claude binary: bin, the value of
+// CLAUDE_BIN, or claude on PATH when it is "". Absolute, since Claude runs in the Workspace.
+func findClaude(bin string) (string, error) {
+	name := claudeCommand(bin)
+	path, err := exec.LookPath(name)
 	if err == nil {
-		bin, err = filepath.Abs(bin)
+		path, err = filepath.Abs(path)
 	}
 	if err != nil {
 		g := &gap{what: fmt.Sprintf("cannot run %q (%v)", name, err), need: needClaude,
 			hint: "install Claude Code (https://claude.com/claude-code), or set CLAUDE_BIN to its path"}
-		if env("CLAUDE_BIN", "") != "" { // installing would not help
+		if bin != "" { // installing would not help
 			g.need = needHint
 		}
 		return "", g
 	}
-	return bin, nil
+	return path, nil
+}
+
+// claudeCommand is what the user types to run the Claude Code of CLAUDE_BIN.
+func claudeCommand(bin string) string {
+	if bin == "" {
+		return "claude"
+	}
+	return bin
 }
 
 var gitVersionRe = regexp.MustCompile(`^git version (\d+)\.(\d+)`)

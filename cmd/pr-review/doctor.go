@@ -23,9 +23,10 @@ const (
 
 // doctor prints the checks and remembers whether one found a gap.
 type doctor struct {
-	out     io.Writer
-	system  system
-	missing int
+	out      io.Writer
+	system   system
+	settings settings
+	missing  int
 }
 
 func doctorCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -36,12 +37,13 @@ func doctorCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	if fs.NArg() > 0 {
 		return bad(stderr, "doctor takes no arguments")
 	}
-	d := &doctor{out: stdout, system: thisSystem()}
+	st, wrong := readSettings()
+	d := &doctor{out: stdout, system: thisSystem(), settings: st}
 	d.git(ctx)
 	d.claude(ctx)
 	d.github(ctx)
 	d.disk()
-	d.settings()
+	d.environment(wrong)
 	d.path()
 	if ctx.Err() != nil {
 		return fail(stderr, ctx.Err())
@@ -67,7 +69,7 @@ func (d *doctor) gap(check string, err error) {
 	g := &gap{what: err.Error()}
 	errors.As(err, &g)
 	d.line("MISSING", check, g.what)
-	fix := d.system.fix(g.need)
+	fix := d.system.fix(g.need, claudeCommand(d.settings.claudeBin))
 	if fix == nil && g.hint != "" {
 		fix = []string{g.hint}
 	}
@@ -88,7 +90,7 @@ func (d *doctor) git(ctx context.Context) {
 
 func (d *doctor) claude(ctx context.Context) {
 	const code, login = "Claude Code", "Claude login"
-	r, err := usableClaude(ctx)
+	r, err := usableClaude(ctx, d.settings.claudeBin)
 	if err != nil {
 		d.gap(code, err)
 		d.note(login, "not checked: it needs a Claude Code this tool can use")
@@ -109,8 +111,8 @@ func (d *doctor) claude(ctx context.Context) {
 
 // usableClaude is the Claude Code of findClaude, when it has the flags a Round
 // passes.
-func usableClaude(ctx context.Context) (claude.Runner, error) {
-	bin, err := findClaude()
+func usableClaude(ctx context.Context, claudeBin string) (claude.Runner, error) {
+	bin, err := findClaude(claudeBin)
 	if err != nil {
 		return claude.Runner{}, err
 	}
@@ -153,9 +155,9 @@ func (d *doctor) github(ctx context.Context) {
 
 func (d *doctor) disk() {
 	const check = "disk space"
-	minFree, err := minFreeBytes()
-	if err != nil {
-		d.note(check, "not checked: "+err.Error())
+	minFree := d.settings.minFreeBytes
+	if minFree == 0 {
+		d.note(check, "not checked: PR_REVIEW_MIN_FREE_MB is wrong")
 		return
 	}
 	var dirs storage
@@ -172,21 +174,22 @@ func (d *doctor) disk() {
 	d.ok(check, fmt.Sprintf("at least %d MB free for %s", (minFree+review.RoundReserveBytes)>>20, root))
 }
 
-// settings checks the environment variables run refuses a wrong value of.
-func (d *doctor) settings() {
+// environment prints wrong, what readSettings refuses.
+func (d *doctor) environment(wrong error) {
 	const check = "settings"
-	_, tuning := loadTuning()
-	_, language := languageChoice("", false, os.Getenv("PR_REVIEW_LANG"))
-	_, pause := usagePausePercent()
-	prompts := review.CheckPrompts(env("PR_REVIEW_PROMPTS_DIR", ""))
-	if prompts != nil {
-		prompts = fmt.Errorf("PR_REVIEW_PROMPTS_DIR: %s", strings.TrimPrefix(prompts.Error(), "review: replay: prompts: "))
-	}
-	if err := errors.Join(tuning, language, pause, prompts); err != nil {
-		d.gap(check, &gap{what: err.Error(), hint: "correct the environment variable, or unset it to use the default"})
+	var each settingErrors
+	if !errors.As(wrong, &each) {
+		d.ok(check, "every environment variable is valid or not set")
 		return
 	}
-	d.ok(check, "every environment variable is valid or not set")
+	texts := make([]string, len(each))
+	for i, e := range each {
+		texts[i] = e.Error()
+		if !strings.Contains(texts[i], e.variable) {
+			texts[i] = e.variable + ": " + texts[i]
+		}
+	}
+	d.gap(check, &gap{what: strings.Join(texts, "\n"), hint: "correct the environment variable, or unset it to use the default"})
 }
 
 // path checks that the shell finds the running binary.

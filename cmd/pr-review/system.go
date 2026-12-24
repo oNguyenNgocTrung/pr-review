@@ -39,12 +39,12 @@ func thisSystem() system {
 
 // fix is what to type, or where to read on, to get n; nil when there is
 // nothing to say beyond the gap's own hint. macOS gets Homebrew commands,
-// Debian and Ubuntu get apt commands, and any other system a link.
-func (s system) fix(n need) []string {
-	bin := env("CLAUDE_BIN", "claude")
+// Debian and Ubuntu get apt commands, and any other system a link. claude is
+// the command that runs Claude Code.
+func (s system) fix(n need, claude string) []string {
 	switch n {
 	case needClaudeLogin:
-		return []string{bin + " auth login"}
+		return []string{claude + " auth login"}
 	case needGHLogin:
 		return []string{"gh auth login"}
 	}
@@ -56,7 +56,7 @@ func (s system) fix(n need) []string {
 		case needClaude:
 			return []string{"brew install --cask claude-code", "claude auth login"}
 		case needClaudeUpdate:
-			return []string{bin + " update"}
+			return []string{claude + " update"}
 		case needGH:
 			return []string{"brew install gh", "gh auth login"}
 		case needGHUpdate:
@@ -73,7 +73,7 @@ func (s system) fix(n need) []string {
 		case needClaude:
 			return []string{"curl -fsSL https://claude.ai/install.sh | bash", "claude auth login"}
 		case needClaudeUpdate:
-			return []string{bin + " update"}
+			return []string{claude + " update"}
 		case needGH:
 			return append(s.aptGH(), "gh auth login")
 		case needGHUpdate:
