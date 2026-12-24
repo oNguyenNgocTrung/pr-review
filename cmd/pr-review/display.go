@@ -12,6 +12,7 @@ import (
 type display interface {
 	line(text string) // a line that stays
 	life(text string) // a sign of life
+	clear()           // no sign of life any more
 }
 
 // newDisplay is the display for stderr, and how often it is given a sign of
@@ -35,6 +36,7 @@ type plainLines struct{ w io.Writer }
 
 func (p plainLines) line(text string) { io.WriteString(p.w, text+"\n") }
 func (p plainLines) life(text string) { p.line(text) }
+func (p plainLines) clear()           {}
 
 // statusLine keeps the sign of life on one line of a terminal, which it
 // rewrites and which is gone before a line that stays.
@@ -66,6 +68,13 @@ func (s *statusLine) life(text string) {
 	s.shown = true
 	// The last column stays free: some terminals wrap as soon as it is filled.
 	io.WriteString(s.w, eraseLine+cutColumns(text, columns-1))
+}
+
+func (s *statusLine) clear() {
+	if s.shown {
+		s.shown = false
+		io.WriteString(s.w, eraseLine)
+	}
 }
 
 // cutColumns is the start of s that fits n columns. Every character that may be

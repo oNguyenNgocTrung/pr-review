@@ -11,9 +11,6 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
-// phasePost is the phase run adds to those of a Round with -post.
-const phasePost review.Phase = "post"
-
 // How often run shows that a call is alive, on a terminal and elsewhere, and
 // how long a call may send nothing before it says so. Tests replace them.
 var (
@@ -26,8 +23,9 @@ var (
 // files and the error that ends a Round hold it whole.
 const maxReasonChars = 300
 
-// progress is the review.Progress of run: it words what happens and has it
-// shown on stderr.
+// progress is what run shows on stderr while it works: what happens in a Round,
+// of which observer is told, and the command's own lines and signs of life. A
+// nil *progress shows nothing: that is -quiet.
 type progress struct {
 	ticker *time.Ticker
 	every  time.Duration
@@ -46,12 +44,20 @@ type progress struct {
 	total      int // calls of the phase
 	done       int
 	running    map[int]*liveStage // by review.RunningStage.N
+	waiting    *waiting           // nil: the command shows no sign of life
 }
 
 // liveStage is a Stage that runs.
 type liveStage struct {
 	start, lastEvent time.Time
 	activity         review.Activity
+}
+
+// waiting is a time when no Stage runs and the command has a sign of life of
+// its own.
+type waiting struct {
+	label string
+	text  func() string
 }
 
 // startProgress shows progress on stderr until its stop is called.
@@ -79,6 +85,59 @@ func startProgress(stderr io.Writer) *progress {
 	return p
 }
 
+// line shows a line of the command: a label, then text. It stays.
+func (p *progress) line(label, text string) {
+	if p == nil {
+		return
+	}
+	p.writing.Lock()
+	defer p.writing.Unlock()
+	p.write(label, text)
+}
+
+// alive shows text(), as it is at each moment, as the sign of life while no
+// Stage runs, until the function it returns is called or alive is again. text
+// must be quick, and must not use p.
+func (p *progress) alive(label string, text func() string) (end func()) {
+	if p == nil {
+		return func() {}
+	}
+	w := &waiting{label, text}
+	p.state.Lock()
+	p.waiting = w
+	p.state.Unlock()
+	p.ticker.Reset(p.every)
+	return func() {
+		p.writing.Lock()
+		defer p.writing.Unlock()
+		p.state.Lock()
+		current := p.waiting == w
+		if current {
+			p.waiting = nil
+		}
+		p.state.Unlock()
+		if current {
+			p.out.clear()
+		}
+	}
+}
+
+// step shows the start of a step of the command, and its end once the function
+// it returns is called.
+func (p *progress) step(label string) (end func(error)) {
+	start := time.Now()
+	p.line(label, "started")
+	return func(err error) { p.line(label, ending(time.Since(start), err)) }
+}
+
+// observer is what a Round tells p through; nil when p is.
+func (p *progress) observer() review.Progress {
+	if p == nil {
+		return nil // not a review.Progress that holds a nil *progress
+	}
+	return p
+}
+
 func (p *progress) PhaseStarted(phase review.Phase, stages int) {
 	p.writing.Lock()
 	defer p.writing.Unlock()
@@ -89,9 +148,9 @@ func (p *progress) PhaseStarted(phase review.Phase, stages int) {
 	switch {
 	case phase == review.PhaseHunt: // its only call says the same
 	case stages > 0:
-		p.line(phase, "started, "+count(stages, "call"))
+		p.write(string(phase), "started, "+count(stages, "call"))
 	default:
-		p.line(phase, "started")
+		p.write(string(phase), "started")
 	}
 }
 
@@ -101,11 +160,7 @@ func (p *progress) PhaseEnded(phase review.Phase, took time.Duration, err error)
 	}
 	p.writing.Lock()
 	defer p.writing.Unlock()
-	word := "done"
-	if err != nil {
-		word = "failed" // the error is printed next, when the Round ends
-	}
-	p.line(phase, word+", "+rounded(took))
+	p.write(string(phase), ending(took, err))
 }
 
 func (p *progress) StageStarted(s review.RunningStage) {
@@ -119,7 +174,7 @@ func (p *progress) StageStarted(s review.RunningStage) {
 	if s.Transcript != "" {
 		text += ", transcript " + s.Transcript
 	}
-	p.line(s.Phase, text)
+	p.write(string(s.Phase), text)
 }
 
 func (p *progress) StageMoved(s review.RunningStage, a review.Activity) {
@@ -151,15 +206,15 @@ func (p *progress) StageEnded(s review.RunningStage, end review.StageEnd) {
 	if end.CostUSD > 0 {
 		text += fmt.Sprintf(", $%.2f", end.CostUSD)
 	}
-	p.line(s.Phase, text)
+	p.write(string(s.Phase), text)
 }
 
-// line writes a line that stays. p.writing is held.
-func (p *progress) line(phase review.Phase, text string) { p.out.line(labelled(phase, text)) }
+// write writes a line that stays. p.writing is held.
+func (p *progress) write(label, text string) { p.out.line(labelled(label, text)) }
 
-// showLife shows what the calls that run are doing. Without one there is
-// nothing to show: the status line is then erased, by the line that said that
-// the last one ended.
+// showLife shows what the Stages that run are doing, or else the sign of life of
+// the command. With neither there is nothing to show, and the status line is
+// already erased.
 func (p *progress) showLife() {
 	p.writing.Lock()
 	defer p.writing.Unlock()
@@ -171,11 +226,14 @@ func (p *progress) showLife() {
 	}
 }
 
-// life is what a sign of life says at now, "" when no call runs. What may be
+// life is what a sign of life says at now, "" when there is none. What may be
 // cut on a narrow terminal, the target of a tool, comes last.
 func (p *progress) life(now time.Time) string {
 	if len(p.running) == 0 {
-		return ""
+		if p.waiting == nil {
+			return ""
+		}
+		return labelled(p.waiting.label, p.waiting.text())
 	}
 	var facts []string
 	var silent time.Duration // of the call silent longest
@@ -196,11 +254,21 @@ func (p *progress) life(now time.Time) string {
 	if on.Tool != "" {
 		facts = append(facts, strings.TrimSpace(printable(on.Tool+" "+on.Path)))
 	}
-	return labelled(p.phase, strings.Join(facts, ", "))
+	return labelled(string(p.phase), strings.Join(facts, ", "))
 }
 
-// labelled puts phase in front of text, as the lines of report have a word.
-func labelled(phase review.Phase, text string) string { return fmt.Sprintf("%-10s%s", phase, text) }
+// labelled puts label in front of text, as the lines of report have a word.
+func labelled(label, text string) string { return fmt.Sprintf("%-10s%s", label, text) }
+
+// ending is the last line of a phase or a step. Why it failed is printed next,
+// when the command ends.
+func ending(took time.Duration, err error) string {
+	word := "done"
+	if err != nil {
+		word = "failed"
+	}
+	return word + ", " + rounded(took)
+}
 
 // place is what the lines of s start with, "" for the hunt: it is alone.
 func place(s review.RunningStage) string {

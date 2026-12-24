@@ -435,6 +435,38 @@ func (w *alertWriter) Write(p []byte) (int, error) {
 
 func (w *alertWriter) String() string { return w.all.String() }
 
+// The command has lines and signs of life of its own, for a time when no call
+// runs, and with -quiet they are nothing.
+func TestProgressOfTheCommand(t *testing.T) {
+	onTerminal(t, 30)
+	signsOfLife(t, 20*time.Millisecond, time.Minute)
+	stderr := &alertWriter{text: "2 left", seen: make(chan struct{})}
+	p := startProgress(stderr)
+	left := 4
+	p.line("watch", "started")
+	end := p.alive("watch", func() string { left--; return fmt.Sprintf("%d left, and more than fits", left) })
+	<-stderr.seen
+	end()
+	time.Sleep(100 * time.Millisecond)
+	p.line("watch", "done")
+	p.stop()
+	got := stderr.String()
+	if !strings.HasPrefix(got, "watch     started\n"+eraseLine+"watch     3 left, and more th"+eraseLine+"watch     2 left, ") {
+		t.Errorf("wrote %q", got)
+	}
+	if want := []string{"watch     started", "watch     done", ""}; !slices.Equal(screen(t, got), want) {
+		t.Errorf("left on the terminal: %q, want %q", screen(t, got), want)
+	}
+
+	var quiet *progress
+	quiet.line("watch", "started")
+	quiet.alive("watch", func() string { return "x" })()
+	quiet.step("post")(nil)
+	if quiet.observer() != nil {
+		t.Error("a Round reports although nobody listens")
+	}
+}
+
 // The status line is redrawn over itself, erased before a line that stays, and
 // never as wide as the terminal.
 func TestStatusLine(t *testing.T) {

@@ -199,11 +199,10 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fs.bad("-sha must be a full 40-character lowercase commit sha")
 	}
 
-	var shown review.Progress // nil: progress is off
+	var shown *progress // nil: progress is off
 	if !*quiet {
-		p := startProgress(stderr)
-		defer p.stop()
-		shown = p
+		shown = startProgress(stderr)
+		defer shown.stop()
 	}
 	poster := review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
 		BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}}
@@ -270,7 +269,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Lang:              language,
 		Prior:             plan.Prior,
 		Withdrawn:         plan.Withdrawn,
-		Progress:          shown,
+		Progress:          shown.observer(),
 	}, t)
 	if err != nil {
 		return fail(stderr, err)
@@ -283,16 +282,11 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return postReview(ctx, shown, poster, plan, res, *observe, stdout, stderr)
 }
 
-// postReview posts res and prints where it is. shown, when not nil, is told.
-func postReview(ctx context.Context, shown review.Progress, p review.LocalPoster, plan review.PostPlan, res review.ReplayResult, observe bool, stdout, stderr io.Writer) int {
-	start := time.Now()
-	if shown != nil {
-		shown.PhaseStarted(phasePost, 0)
-	}
+// postReview posts res and prints where it is.
+func postReview(ctx context.Context, shown *progress, p review.LocalPoster, plan review.PostPlan, res review.ReplayResult, observe bool, stdout, stderr io.Writer) int {
+	end := shown.step("post")
 	rv, err := p.Post(ctx, plan, res, observe)
-	if shown != nil {
-		shown.PhaseEnded(phasePost, time.Since(start), err)
-	}
+	end(err)
 	if err != nil {
 		return fail(stderr, fmt.Errorf("review not posted: %w", err))
 	}
