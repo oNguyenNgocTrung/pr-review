@@ -251,8 +251,8 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 // the same previous and withdrawn Findings, no forbidden tool used, and the
 // setting of the Review language it was made with is what p.Lang and the
 // reviewed repository's file give now; Language.Source of the returned result
-// says what decides it now. A Reply written since does not count: what was read is what is posted. nil
-// means the Round must be run.
+// says what decides it now. A Reply written since does not count: what was
+// read is what is posted. nil means the Round must be run.
 func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 	key := plan.Target.Key(plan.Round)
 	path := filepath.Join(p.OutDir, key+".json")
@@ -267,7 +267,7 @@ func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 	if err := json.Unmarshal(b, &res); err != nil {
 		return nil, fmt.Errorf("review: post: %s: %w", path, err)
 	}
-	if res.Target != plan.Target || res.BaseRef != plan.BaseRef || res.Review.Body == "" ||
+	if !sameTarget(res.Target, plan.Target) || res.BaseRef != plan.BaseRef || res.Review.Body == "" ||
 		strings.Contains(res.Review.Body, observeNote) != observe {
 		return nil, nil
 	}
@@ -281,6 +281,12 @@ func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 	}
 	res.Language.Source, res.Language.File = set.Source, file
 	return &res, nil
+}
+
+// sameTarget compares a and b, owner and repository in any letter case, as
+// GitHub names are.
+func sameTarget(a, b Target) bool {
+	return strings.EqualFold(a.Owner, b.Owner) && strings.EqualFold(a.Repo, b.Repo) && a.Number == b.Number && a.SHA == b.SHA
 }
 
 // languageNow is the setting of the Review language a Round run now would

@@ -430,3 +430,31 @@ func TestLocalPostEarlierRoundInAnotherLanguage(t *testing.T) {
 		t.Errorf("Prior = %+v", plan.Prior)
 	}
 }
+
+// GitHub names have no letter case: a result saved as O/R is that of o/r, and
+// no other repository's.
+func TestLocalPostSavedIgnoresRepositoryCase(t *testing.T) {
+	for name, c := range map[string]struct {
+		made func(*Target)
+		want bool
+	}{
+		"owner and repository in other letters": {func(x *Target) { x.Owner, x.Repo = "O", "R" }, true},
+		"another owner":                         {func(x *Target) { x.Owner = "p" }, false},
+		"another repository":                    {func(x *Target) { x.Repo = "s" }, false},
+		"another number":                        {func(x *Target) { x.Number = 8 }, false},
+		"another commit":                        {func(x *Target) { x.SHA = lpSHA2 }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, p := newLocalPoster(t)
+			res := lpResult(t, p, lpSHA1, 1, "one")
+			c.made(&res.Target)
+			// Under o/r's name, so that only the content tells them apart.
+			if err := writeReview(p.OutDir, lpTarget(lpSHA1).Key(1), &res); err != nil {
+				t.Fatal(err)
+			}
+			if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || (saved != nil) != c.want {
+				t.Errorf("Saved = %v, %v; want a result: %v", saved != nil, err, c.want)
+			}
+		})
+	}
+}
