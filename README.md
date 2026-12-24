@@ -202,6 +202,8 @@ A review uses your Claude plan. Read [what a Round costs](#what-a-round-costs) f
    pr-review run https://github.com/acme/app/pull/12
    ```
 
+   A Round takes minutes. `run` shows [what it is doing](#progress) meanwhile.
+
 2. Read the Review. `run` prints the path of the file on its `markdown` line.
 
 3. If you want it on the pull request, run the same command with `-post`, and the same `-lang` if you gave one. The saved Review is posted, and Claude is not called again.
@@ -287,6 +289,7 @@ Flags of `run`, given before or after the URL:
 | `-round` | the next Round after one you posted, otherwise 1 | Round number. Cannot be used with `-post` |
 | `-observe` | off | Say in the Review that its Findings should not hold back a merge |
 | `-companion` | | Load another repository as context: `acme/api:api`. The repository must also be in `PR_REVIEW_REPOS`. Can be repeated |
+| `-quiet` | off | Do not show [progress](#progress) |
 | `-keep` | off | Keep the Workspace after the Round |
 | `-out` | `~/.pr-review/out` | Folder for Reviews and other results |
 | `-work` | `~/.pr-review/work` | Folder for Workspaces |
@@ -301,6 +304,42 @@ Flags of `run`, given before or after the URL:
 `update` and `uninstall` have their own sections: [Update](#update) and [Uninstall](#uninstall).
 
 `version` prints the tag of a release, the module version of a binary made by `go install …@<version>`, or `dev` for any other build. Give it when you report a problem.
+
+### Progress
+
+While a Round runs, `run` says on standard error what it is doing. What it prints on standard output, at the end, is the same with and without this.
+
+```text
+fetch     started
+fetch     done, 2s
+prepare   started
+prepare   done, 1s
+hunt      started, transcript /home/octocat/.pr-review/out/acme__app-12-0123456789ab-r1.hunt.jsonl
+hunt      done: 2 Candidates, 4m10s, $1.32
+verify    started, 2 calls
+verify    1/2 started, transcript /home/octocat/.pr-review/out/acme__app-12-0123456789ab-r1.verify-1.jsonl
+verify    2/2 started, transcript /home/octocat/.pr-review/out/acme__app-12-0123456789ab-r1.verify-2.jsonl
+verify    2/2 done: rejected, 48s, $0.21
+verify    1/2 done: confirmed, 1m5s, $0.30
+verify    done, 1m5s
+save      started
+save      done, 0s
+```
+
+- Each phase has a line when it starts and one when it ends, with the time it took. `recheck` comes before the hunt in a [later Round](#later-rounds), `verify` only when there are Candidates, and `post` only with `-post`.
+- Each Claude call has a line when it starts, which names its Transcript, and one when it ends. `1/2` says which call it is, not how many are done: calls run at the same time and end in any order. A call that failed says why. To follow a call in detail, run `tail -f` on its Transcript.
+- `confirmed` is the answer of the verify call. The evidence gate comes after it, so such a Candidate can still end as Unverified.
+
+During a call there is also a sign of life. On a terminal it is one line at the bottom, rewritten once a second. In a file, a pipe or a CI log it is a new line every 30 seconds:
+
+```text
+hunt      2m4s, 14 turns, Read app/models/user.rb
+verify    3/7 done, 4 running, 1m20s, no output for 1m12s
+```
+
+It names the last tool Claude used and, for `Read`, `Grep` and `Glob`, the path. It never shows Claude's text, a search pattern, a command or the content of a file. `no output for` appears once a call has sent nothing for more than a minute; of several calls, it is the one silent longest. Such a call is not stopped before its [own limit](#what-a-round-costs): a slow answer is not an error.
+
+`-quiet` turns all of this off. Standard error then holds only errors.
 
 ### Exit codes of `run`
 

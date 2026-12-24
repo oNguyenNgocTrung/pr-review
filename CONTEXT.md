@@ -58,6 +58,12 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 ## How a Round runs
 
+**Phase**: a step of a Round that `run` reports while it works: `fetch`, `prepare`, `recheck`, `hunt`, `verify` and `save`, then `post` with `-post`. A phase makes no, one or several Claude calls.
+
+**Progress**: what `run` says on standard error during a Round: a line when a phase or a Claude call starts or ends, and signs of life in between. It is not part of the result.
+
+**Sign of life**: what `run` shows while a Claude call runs, to tell a working call from a stuck one. On a terminal it is the **status line**, which rewrites itself; elsewhere it is a line every 30 seconds.
+
 **Stage**: one Claude call of a Round: the hunt, one verify call or one recheck call.
 
 **Outcome**: the structured answer a Stage must end with: `success` with its data, or `failure` with an error. A Stage that ends without one has failed; its error says `no Outcome` when nothing else explains it.
