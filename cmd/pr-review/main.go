@@ -2,7 +2,7 @@
 // Review to local files. It posts to GitHub only with run -post.
 //
 //	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
-//	pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
+//	pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //
 // run takes the URL of the pull request, such as
@@ -78,7 +78,7 @@ import (
 
 const usage = `usage:
   pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
-  pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
+  pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
   pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 
 run also takes -repo <owner>/<repo> -pr <n> instead of the URL. It needs Claude
@@ -344,13 +344,16 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 	fmt.Fprintf(stdout, "findings  %d open (P0 %d, P1 %d, P2 %d), %d rejected, %d inline\n",
 		len(res.Open), p0, p1, p2, len(res.Data.Rejected), len(res.Review.Comments))
 	fmt.Fprintf(stdout, "unverified %d need a human check\n", len(res.Unverified))
-	failed := 0
+	failed, rechecks := 0, 0
 	for _, st := range res.Stages {
+		if strings.HasPrefix(st.Name, "recheck-") {
+			rechecks++
+		}
 		if st.Err != "" {
 			failed++
 		}
 	}
-	fmt.Fprintf(stdout, "stages    %d (1 hunt, %d verify), %d failed\n", len(res.Stages), len(res.Stages)-1, failed)
+	fmt.Fprintf(stdout, "stages    %d (1 hunt, %d recheck, %d verify), %d failed\n", len(res.Stages), rechecks, len(res.Stages)-1-rechecks, failed)
 	fmt.Fprintf(stdout, "cost      $%.4f in total, %s\n", res.CostUSD, time.Duration(res.DurationMS)*time.Millisecond)
 	fmt.Fprintf(stdout, "timing    %s\n", res.Timing)
 	fmt.Fprintf(stdout, "markdown  %s\n", res.MarkdownOut)
@@ -391,7 +394,7 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 		fmt.Fprintf(stdout, "warning   %s\n", w)
 	}
 	if len(res.Stages) > 0 {
-		fmt.Fprintf(stdout, "transcripts %s\n", strings.TrimSuffix(res.Stages[0].Transcript, ".hunt.jsonl")+".{hunt,verify-<n>}.jsonl")
+		fmt.Fprintf(stdout, "transcripts %s\n", strings.TrimSuffix(res.Stages[0].Transcript, ".hunt.jsonl")+".{hunt,recheck-<n>,verify-<n>}.jsonl")
 	}
 	if len(res.Forbidden) > 0 {
 		fmt.Fprintf(stdout, "WARNING: tools outside the allowed list were used: %s\n", strings.Join(res.Forbidden, ", "))
@@ -403,7 +406,7 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("cases", stderr)
 	repoFlag := fs.String("repo", "", "owner/repo")
-	bot := fs.String("bot", "cursor[bot]", "login of the review bot")
+	bot := fs.String("bot", "", "login of the review bot whose comments to list (required)")
 	sinceFlag := fs.String("since", "", "only comments created on or after this date (YYYY-MM-DD)")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -411,6 +414,9 @@ func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	owner, repo, ok := splitRepo(*repoFlag)
 	if !ok || fs.NArg() > 0 {
 		return bad(stderr, "-repo must be owner/repo")
+	}
+	if strings.TrimSpace(*bot) == "" {
+		return bad(stderr, "-bot is required: give the login of the review bot whose comments to list, such as 'review-bot[bot]'")
 	}
 	var since time.Time
 	if *sinceFlag != "" {
@@ -450,7 +456,7 @@ func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return bad(stderr, "maintain takes no arguments")
 	}
 	if *olderThan < review.MinSweepAge {
-		return bad(stderr, fmt.Sprintf("-older-than must be at least %s: a running Round's Workspace stops changing once it is written", review.MinSweepAge))
+		return bad(stderr, fmt.Sprintf("-older-than must be at least %s: a running Round may leave its Workspace unchanged for up to %s", review.MinSweepAge, review.HuntTimeout))
 	}
 	if err := dirs.fillDefaults(); err != nil {
 		return fail(stderr, err)

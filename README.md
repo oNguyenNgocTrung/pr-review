@@ -113,7 +113,7 @@ The tool works out the Round number itself. It needs the `*.posted.json` files i
 ```text
 pr-review run [flags] <pull request URL>
 pr-review run [flags] -repo acme/app -pr 12
-pr-review cases -repo acme/app [-bot 'cursor[bot]'] [-since 2026-09-01]
+pr-review cases -repo acme/app -bot 'review-bot[bot]' [-since 2026-09-01]
 pr-review maintain [-older-than 6h] [-work DIR] [-mirror DIR] [-out DIR]
 ```
 
@@ -122,7 +122,7 @@ Flags of `run`, given before or after the URL:
 | Flag | Default | Meaning |
 |---|---|---|
 | `-repo`, `-pr` | | The repository and pull request number, instead of a URL |
-| `-sha` | the pull request's head | Commit to review, as a full 40-character SHA |
+| `-sha` | the pull request's head | Commit to review, as a full 40-character SHA in lowercase |
 | `-post` | off | Post the Review on the pull request |
 | `-lang` | see [Review language](#review-language) | Language of the Review |
 | `-round` | the next Round after one you posted, otherwise 1 | Round number. Cannot be used with `-post` |
@@ -133,7 +133,7 @@ Flags of `run`, given before or after the URL:
 | `-work` | `~/.pr-review/work` | Folder for Workspaces |
 | `-mirror` | `~/.pr-review/mirrors` | Folder for mirrors |
 
-`cases` lists the inline comments another review bot left on a repository, one per line, separated by tabs. Use it to find past bugs to compare with.
+`cases` lists the inline comments another review bot left on a repository, one per line, with six columns separated by tabs: pull request number, commit SHA, path, line, title and URL. `-bot` is required: it is the login of that bot. Use it to find past bugs to compare with.
 
 `maintain` cleans up after runs that were killed and repacks the mirrors. It needs no token and no network. `-older-than` must be at least `1h`.
 
@@ -239,7 +239,8 @@ How access is limited:
 
 ## Limits
 
-- Not reviewed: binary files, files over 1 MB, symbolic links, changes inside submodules, and agent configuration. The Review names the changed files it left out, at most 10 of each kind.
+- Not reviewed: binary files, files over 1 MB, symbolic links, changes inside submodules, agent configuration, and files whose path differs from another only in letter case (name collisions). The Review names the changed files it left out, at most 10 of each kind.
+- Blocks between `<!-- CURSOR_SUMMARY -->` and `<!-- /CURSOR_SUMMARY -->` are removed from the pull request's description before the review, so another tool's summary does not steer it. A block that is never closed runs to the end of the description.
 - A pull request that changes only documentation (`.md` files, or files under `docs/`) is skipped without calling Claude.
 - Claude reads code but never runs it. A bug that shows only at run time can be missed.
 - At most 12 Candidates are verified in a Round, the most severe first. The rest are listed as Unverified.
