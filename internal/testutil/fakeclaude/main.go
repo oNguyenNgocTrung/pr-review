@@ -29,6 +29,10 @@
 //	                                default and success modes
 //	FAKECLAUDE_TOOLS=Read,Bash      one assistant message with a tool_use per
 //	                                name, before the result
+//	FAKECLAUDE_EVENTS_FILE=<path>   the file's content is printed before those
+//	                                tools: stream events, one per line. $WORKSPACE
+//	                                in it is the working directory, without links,
+//	                                as the real CLI names files
 //
 // More variables, for the reviewer's kinds of call:
 //
@@ -53,7 +57,8 @@
 //
 //	FAKECLAUDE_MARK_DIR=<dir>       appends "start <pid>" to <dir>/marks when the
 //	                                fake starts and "end <pid>" just before it exits
-//	FAKECLAUDE_SLEEP_MS=<n>         sleeps n milliseconds before answering
+//	FAKECLAUDE_SLEEP_MS=<n>         sleeps n milliseconds before answering, after
+//	                                every other event
 //
 // Two calls start no session and answer at once:
 //
@@ -227,6 +232,18 @@ func run() int {
 		mode = "limit"
 	} else {
 		limitAt = time.Now().Add(time.Hour).Unix()
+	}
+	if f := os.Getenv("FAKECLAUDE_EVENTS_FILE"); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "FAKECLAUDE_EVENTS_FILE:", err)
+			return 1
+		}
+		wd, _ := os.Getwd()
+		if real, err := filepath.EvalSymlinks(wd); err == nil {
+			wd = real
+		}
+		fmt.Print(strings.ReplaceAll(string(b), "$WORKSPACE", wd))
 	}
 	if names := os.Getenv("FAKECLAUDE_TOOLS"); names != "" {
 		var content []any
