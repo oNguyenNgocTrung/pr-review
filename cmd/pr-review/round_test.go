@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,17 +62,13 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 	remotes := t.TempDir()
 	base, head := bareRepo(t, remotes, "acme/app")
 	bareRepo(t, remotes, "acme/api")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fakeGitHub(t, remotes, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/app/pulls/7" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 		json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "title": "T",
 			"base": map[string]any{"ref": "main", "sha": base}, "head": map[string]any{"sha": head}})
-	}))
-	t.Cleanup(srv.Close)
-	api, remote := githubAPI, remoteBase
-	githubAPI, remoteBase = srv.URL, remotes
-	t.Cleanup(func() { githubAPI, remoteBase = api, remote })
+	})
 
 	outcome := filepath.Join(t.TempDir(), "outcome.json")
 	if err := os.WriteFile(outcome, []byte(`{"status":"success","summary":"done","data":

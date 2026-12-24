@@ -1,9 +1,13 @@
 // pr-review reviews a pull request at one commit with Claude and writes the
 // Review to local files. It posts to GitHub only with run -post.
 //
-//	pr-review run   -repo <owner>/<repo> -pr <n> [-sha <sha>] [-round 1] [-observe] [-out ./data/replay] [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
+//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out ./data/replay] [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
 //	pr-review maintain [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-out ./data/replay] [-older-than 6h]
+//
+// run takes the URL of the pull request, such as
+// https://github.com/acme/app/pull/12, or -repo <owner>/<repo> -pr <n>. Flags
+// may come before or after the URL.
 //
 // run -post posts the Review on the pull request as GH_TOKEN's user (see
 // review.LocalPoster). It picks the Round itself, so it excludes -round, and a
@@ -53,9 +57,11 @@ import (
 )
 
 const usage = `usage:
-  pr-review run   -repo <owner>/<repo> -pr <n> [-sha <sha>] [-round 1] [-observe] [-out ./data/replay] [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
+  pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out ./data/replay] [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
   pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
   pr-review maintain [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-out ./data/replay] [-older-than 6h]
+
+run also takes -repo <owner>/<repo> -pr <n> instead of the URL.
 
 environment: GH_TOKEN (required by run and cases), CLAUDE_BIN (default claude),
 PR_REVIEW_PROMPTS_DIR (instead of the built-in prompts),
@@ -147,7 +153,8 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return err
 	})
-	if err := fs.Parse(args); err != nil {
+	urls, err := parseMixed(fs, args)
+	if err != nil {
 		return 1
 	}
 	tn, err := loadTuning()
@@ -155,15 +162,16 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return bad(stderr, err.Error())
 	}
 	companions = append(companions, tn.companions...)
-	owner, repo, ok := splitRepo(*repoFlag)
-	if !ok || fs.NArg() > 0 {
-		return bad(stderr, "-repo must be owner/repo")
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	t, err := namedPullRequest(urls, *repoFlag, *pr, set["repo"], set["pr"])
+	if err != nil {
+		return bad(stderr, err.Error())
 	}
-	if *pr <= 0 || *round <= 0 {
+	if t.Number <= 0 || *round <= 0 {
 		return bad(stderr, "-pr and -round must be positive")
 	}
-	roundSet := false
-	fs.Visit(func(f *flag.Flag) { roundSet = roundSet || f.Name == "round" })
+	roundSet := set["round"]
 	if *post && roundSet {
 		return bad(stderr, "-post picks the Round itself; leave out -round")
 	}
@@ -172,7 +180,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
-	t := review.Target{Owner: owner, Repo: repo, Number: *pr, SHA: *sha}
+	t.SHA = *sha
 	if t.SHA == "" {
 		p, err := c.PullRequest(ctx, t)
 		if err != nil {
@@ -234,7 +242,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	res, err := review.Replay(ctx, review.ReplayConfig{
 		Client:     c,
-		Allow:      tn.allowed(owner, repo),
+		Allow:      tn.allowed(t.Owner, t.Repo),
 		RemoteBase: remoteBase,
 		Runner:     claude.Runner{Bin: env("CLAUDE_BIN", "claude"), PausePercent: pausePercent},
 		PromptsDir: env("PR_REVIEW_PROMPTS_DIR", ""),
