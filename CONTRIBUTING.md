@@ -38,9 +38,11 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-The [release workflow](.github/workflows/release.yml) stops unless the tag is `vX.Y.Z` or `vX.Y.Z-<pre-release>` and its commit is on `main`. It then runs the checks and the tests, builds the archives and `checksums.txt` with `scripts/build-release.sh`, and publishes them as a GitHub release. Never build or upload a release by hand. A tag with a hyphen, such as `v1.2.3-rc.1`, becomes a pre-release, which `install.sh` installs only when `PR_REVIEW_VERSION` names it.
+The [release workflow](.github/workflows/release.yml) stops unless the tag is `vX.Y.Z` or `vX.Y.Z-<pre-release>` and its commit is on `main`. It then runs the checks and the tests, builds the archives, `checksums.txt` and `version.txt` with `scripts/build-release.sh`, and publishes them as a GitHub release. Never build or upload a release by hand. A tag with a hyphen, such as `v1.2.3-rc.1`, becomes a pre-release, which `install.sh` installs only when `PR_REVIEW_VERSION` names it.
 
-`install.sh` takes the names of the files from there: change them in both, and only with a very good reason.
+`install.sh` and `pr-review update` read these files by name. Released versions keep reading the old names, so do not change them.
+
+`pr-review update` runs the `install.sh` that was built into the binary, with `--replace`.
 
 ## Rules
 
@@ -48,5 +50,5 @@ The [release workflow](.github/workflows/release.yml) stops unless the tag is `v
 - Never use the name of a real repository, organisation or person in fixtures or examples. Use placeholders such as `acme/app` and `acme/api`.
 - Never commit a token, a real Transcript or code from another repository.
 - Use the words in [CONTEXT.md](CONTEXT.md) with the meanings given there. When you add a term, add it there too.
-- When you change a flag, a setting or a default, change [README.md](README.md) in the same pull request.
+- When you change a flag, a setting or a default, change [README.md](README.md) in the same pull request. The help of a command is printed from its flag definitions: describe a flag there.
 - When `run` starts to need something more, let `pr-review doctor` check it with the same code, and add it to the README's Requirements.

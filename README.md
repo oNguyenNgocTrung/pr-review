@@ -97,7 +97,7 @@ These variables change what it does:
 |---|---|---|
 | `PR_REVIEW_VERSION` | the latest release | The release to install, such as `v0.1.0` |
 | `PR_REVIEW_BIN_DIR` | `~/.local/bin` | The folder to install in |
-| `PR_REVIEW_DOWNLOAD_BASE` | this repository's releases | Another address to download from, such as a server of your company. It must hold `latest/download/<file>` and `download/<version>/<file>` |
+| `PR_REVIEW_DOWNLOAD_BASE` | this repository's releases | Another address to download from, such as a server of your company. It must hold `latest/download/<file>` and `download/<version>/<file>`. `pr-review update` and `doctor` read it too |
 
 With the one-line install, put them before `bash`:
 
@@ -124,6 +124,7 @@ pr-review doctor
 It checks all a Round needs and prints one line for each check, with the fix for your operating system under each gap. It changes nothing, starts no Claude session and costs nothing. On Ubuntu 24.04, for example:
 
 ```text
+ok       pr-review     v0.1.0
 MISSING  git           git 2.43 is too old
          sudo add-apt-repository ppa:git-core/ppa
          sudo apt update
@@ -143,7 +144,7 @@ ok       PATH          holds /home/octocat/.local/bin
 |---|---|
 | `ok` | Nothing to do |
 | `MISSING` | A Round cannot start. Run the commands under the line, then run `doctor` again |
-| `note` | Good to know; a Round can start. For example GitHub could not be reached, or Claude Code did not say whether it is logged in |
+| `note` | Good to know; a Round can start. For example a newer release is out, GitHub could not be reached, or Claude Code did not say whether it is logged in |
 
 If a gap stays after its fix, open a new terminal: your shell may still find the old program. `command -v git` shows which one it runs.
 
@@ -153,16 +154,41 @@ If a gap stays after its fix, open a new terminal: your shell may still find the
 
 ## Update
 
-Run the installer again. It replaces the binary with the latest release, or with the one `PR_REVIEW_VERSION` names. `pr-review version` prints the one you have.
+```bash
+pr-review update
+```
+
+It replaces the binary that runs with the latest release, checked like a first install, and prints both versions, such as `v0.1.0 -> v0.2.0`. When anything fails, the old binary stays. It needs `bash` and `curl`, and never uses `sudo`.
+
+| Command | What it does |
+|---|---|
+| `pr-review update -check` | Only says whether a newer release is out |
+| `pr-review update -version v0.1.0` | Installs exactly that release, also an older one |
+
+`pr-review doctor` also says when a newer release is out; `run` never looks. A binary you built yourself is not a release, so `update` refuses and prints what to run instead. Running the [installer](#install) again updates too, and works when `pr-review` itself does not.
 
 ## Uninstall
+
+```bash
+pr-review uninstall
+```
+
+It removes the binary and keeps `~/.pr-review`, where Rounds save their files. To remove that folder too:
+
+```bash
+pr-review uninstall -data
+```
+
+This deletes the Mirrors and every saved Review and Transcript. It also deletes the `*.posted.json` files that [later Rounds](#later-rounds) of open pull requests need, and a Round running at that moment fails. It asks before it removes anything; `-yes` skips the question, for a script.
+
+If the binary cannot run, remove both by hand:
 
 ```bash
 rm ~/.local/bin/pr-review
 rm -rf ~/.pr-review
 ```
 
-The second line deletes the mirrors and every saved Review and Transcript. It also deletes the `*.posted.json` files that [later Rounds](#later-rounds) of open pull requests need. `pr-review` itself writes nothing else on your disk, unless you gave it other folders with `-out`, `-work` or `-mirror`. Claude Code and the GitHub CLI keep files of their own, such as their logins: this leaves them alone. If you added a line to your shell's startup file, remove it too.
+`pr-review` itself writes nothing else on your disk, unless you gave it other folders with `-out`, `-work` or `-mirror`; those stay. Claude Code and the GitHub CLI keep files of their own, such as their logins, and are left alone. If you added a line to your shell's startup file, remove it yourself.
 
 ## Quick start
 
@@ -238,8 +264,13 @@ pr-review run [flags] -repo acme/app -pr 12
 pr-review cases -repo acme/app -bot 'review-bot[bot]' [-since 2026-09-01]
 pr-review maintain [-older-than 6h] [-work DIR] [-mirror DIR] [-out DIR]
 pr-review doctor
+pr-review update [-check] [-version TAG]
+pr-review uninstall [-data] [-yes]
 pr-review version
+pr-review help [COMMAND]
 ```
+
+`pr-review help` lists the commands, and `pr-review help run` prints the flags of one.
 
 Flags of `run`, given before or after the URL:
 
@@ -262,6 +293,8 @@ Flags of `run`, given before or after the URL:
 `maintain` cleans up after runs that were killed and repacks the mirrors. It needs no token and no network. `-older-than` must be at least `1h`.
 
 `doctor` checks that a Round can start: see [Check](#check).
+
+`update` and `uninstall` have their own sections: [Update](#update) and [Uninstall](#uninstall).
 
 `version` prints the release, or `dev` for a binary built from a clone. Give it when you report a problem.
 
@@ -353,7 +386,7 @@ Submodules follow the same rule, and are read at the commit the repository pins.
 
 **To Claude**, through your Claude Code login: the pull request's title and description, its diff, the Checklist, the Spec, the source files Claude opens, and, in later Rounds, earlier Findings and the replies to them. This includes files from the companions and submodules you allowed. Check that you may send this code to Claude before you run the tool.
 
-**To GitHub**: requests to read the pull request and its comments, and to fetch commits. Nothing is written without `-post`.
+**To GitHub**: requests to read the pull request and its comments, and to fetch commits. `doctor` reads the account of your token, and `doctor` and `update` ask for the latest release, without the token. Nothing is written without `-post`.
 
 **On your disk**, under `~/.pr-review`: mirrors, which are kept to make later Rounds faster, and results. The results include the Transcripts of the Claude calls, which contain source code. Delete them when you no longer need them, but keep the `*.posted.json` files of open pull requests.
 
@@ -380,7 +413,7 @@ How access is limited:
 
 The Go API is not stable before version 1.0. It may change in any release.
 
-These names stay as they are, because installs depend on them: the address of `install.sh`, its variables, and the files of a release (`pr-review_<os>_<arch>.tar.gz` for `darwin` and `linux` on `amd64` and `arm64`, and `checksums.txt`).
+These names stay as they are, because installs depend on them: the address of `install.sh`, its variables, and the files of a release (`pr-review_<os>_<arch>.tar.gz` for `darwin` and `linux` on `amd64` and `arm64`, `checksums.txt`, and `version.txt`, which holds the tag).
 
 ## Contributing
 
