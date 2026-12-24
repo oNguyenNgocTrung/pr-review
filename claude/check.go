@@ -57,6 +57,9 @@ func (r Runner) output(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Env = r.env()
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) { // it ended well; what it started holds its output
+		err = nil
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,6 +46,22 @@ printf '  from-gh\n\n'`
 				t.Errorf("GH_TOKEN=%q, %s: authorization %q, want one request with %s:\n%s", c.env, args[0], auth, c.want, out)
 			}
 		}
+	}
+}
+
+// A token gh printed is used although something gh started outlives it and
+// still holds its output.
+func TestTokenOfAGhWhoseOutputStaysOpen(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("GH_TOKEN", "")
+	ghFirst(t, "echo from-gh\nsleep 5 &\nexit 0")
+	if token, source, err := githubToken(context.Background()); token != "from-gh" || source != fromGHLogin || err != nil {
+		t.Errorf("token %q from %q, %v; want that of the gh login", token, source, err)
+	}
+	// The exit code still counts.
+	ghFirst(t, "echo from-gh\nsleep 5 &\nexit 1")
+	if token, _, err := githubToken(context.Background()); err == nil {
+		t.Errorf("gh failed, and its output %q was used", token)
 	}
 }
 

@@ -80,6 +80,9 @@ func githubToken(ctx context.Context) (token, source string, err error) {
 	}
 	cmd.WaitDelay = time.Second // what gh started may hold its output open
 	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) { // gh itself ended well
+		err = nil
+	}
 	if token := strings.TrimSpace(string(out)); err == nil && token != "" {
 		if token == env("GITHUB_TOKEN", "") {
 			return token, fromGitHubToken, nil
