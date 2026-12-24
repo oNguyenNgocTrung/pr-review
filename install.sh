@@ -56,7 +56,7 @@ is_pr_review() {
 # on a server that does not answer or stalls, not on a slow download.
 fetch() {
   local status code=0
-  status=$(curl -fsSL --proto-redir '=https' -o "$2" -w '%{http_code}' "$1" 2>"$tmp/curl.err") || code=$?
+  status=$(curl -fsSL --proto-redir '=https' --connect-timeout 15 --speed-limit 100 --speed-time 30 -o "$2" -w '%{http_code}' "$1" 2>"$tmp/curl.err") || code=$?
   [ "$code" -eq 0 ] && return 0
   # 37: no such file, for a file:// address.
   if [ "$status" = 404 ] || [ "$code" -eq 37 ]; then

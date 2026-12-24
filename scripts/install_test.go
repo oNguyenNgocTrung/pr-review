@@ -5,13 +5,16 @@ package scripts
 import (
 	"crypto/sha256"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 var (
@@ -439,6 +442,44 @@ func TestInstallRefuses(t *testing.T) {
 			m.wantFiles(t)
 		})
 	}
+}
+
+// A server that accepts and never answers does not hold the installer for ever.
+func TestServerThatNeverAnswers(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0") // the system accepts; nobody reads
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	m := newMachine(t)
+	// The real limits, made short: what is tested is that curl gets them.
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.fake(t, "curl", `n=$#
+while [ "$n" -gt 0 ]; do
+  arg=$1; shift; n=$((n - 1))
+  case $arg in
+  --connect-timeout | --speed-time) shift; n=$((n - 1)); set -- "$@" "$arg" 1 ;;
+  *) set -- "$@" "$arg" ;;
+  esac
+done
+exec '`+curl+`' "$@"`)
+	m.env = append(m.env, "PR_REVIEW_DOWNLOAD_BASE=http://"+l.Addr().String(), "NO_PROXY=127.0.0.1")
+	cmd := m.command("/bin/bash", script(t))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stop := time.AfterFunc(10*time.Second, func() {
+		t.Error("the installer still waited after 10 seconds")
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	})
+	defer stop.Stop()
+	code, out := finish(t, cmd)
+	if code != 1 {
+		t.Errorf("code %d, want 1", code)
+	}
+	wantText(t, out, "cannot download")
+	m.wantFiles(t)
 }
 
 // The other architecture is picked by its own name.
