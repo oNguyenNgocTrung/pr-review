@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -104,7 +103,7 @@ func updateCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 func notARelease() error {
 	const script = "curl -fsSL https://raw.githubusercontent.com/oNguyenNgocTrung/pr-review/main/install.sh | bash"
 	how := "in its clone, run git pull and then ./install.sh --from-source"
-	if info, ok := debug.ReadBuildInfo(); ok && version == "" && versionText() != "dev" {
+	if info, ok := readBuildInfo(); ok && version == "" && versionText() != "dev" {
 		how = "run go install " + info.Path + "@latest"
 	}
 	return fmt.Errorf("this pr-review (%s) is not a release, so update cannot replace it: %s. To have a release instead, run %s", versionText(), how, script)
@@ -130,7 +129,10 @@ func install(ctx context.Context, want string, stderr io.Writer) (got string, er
 	cmd.Stdin = strings.NewReader(prreview.Installer)
 	cmd.Env = append(os.Environ(), "PR_REVIEW_VERSION="+want, "PR_REVIEW_DOWNLOAD_BASE="+downloadBase())
 	cmd.Stderr = stderr
-	// Not killed at once: the script removes its files first.
+	// Ctrl-C reaches bash and curl too, and the script removes its temporary
+	// folder. A SIGTERM to this process alone is passed on to bash, which acts on
+	// it only once curl has ended: after WaitDelay bash is killed, and the
+	// temporary folder may stay. The installed binary is whole either way.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()

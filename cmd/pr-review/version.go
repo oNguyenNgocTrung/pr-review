@@ -19,13 +19,16 @@ func versionCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 	return 0
 }
 
+// readBuildInfo is replaced by tests.
+var readBuildInfo = debug.ReadBuildInfo
+
 // versionText is the released version, the module version of a binary made by
 // go install <module>@<version>, or dev.
 func versionText() string {
 	if version != "" {
 		return version
 	}
-	info, ok := debug.ReadBuildInfo()
+	info, ok := readBuildInfo()
 	if !ok || !strings.HasPrefix(info.Main.Version, "v") { // "" or "(devel)"
 		return "dev"
 	}
