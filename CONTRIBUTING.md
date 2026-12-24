@@ -2,14 +2,15 @@
 
 ## Build and test
 
-You need Go 1.25 or later and git 2.45 or later.
+You need Go 1.25 or later and git 2.45 or later. The tests also use `curl`, `tar`, `gzip` and `sha256sum` or `shasum`. The scripts are checked with [ShellCheck](https://www.shellcheck.net).
 
 ```bash
-make test    # run the tests
-make check   # the checks a pull request must pass
+make check                           # go vet and gofmt
+shellcheck install.sh scripts/*.sh   # the scripts
+make test                            # the tests
 ```
 
-Run both before you open a pull request. If you change a script, also run `shellcheck install.sh scripts/*.sh`, which CI runs too.
+A pull request must pass all three: run them before you open it.
 
 To try your build, run the command from the clone:
 
@@ -26,19 +27,18 @@ With no arguments it prints its usage. `pr-review run` on a real pull request us
 - Tests never call Claude or GitHub, so they cost nothing and need no login. They use a fake Claude, a fake GitHub API and local git repositories. Keep it that way in new tests.
 - Test what a user sees: files written, lines printed, requests made, and exit codes. Prefer running the command with arguments over testing its internals.
 - A bug fix comes with a test that fails without it.
-
 - `install.sh` is tested as a program, in a scratch home folder, against archives that `scripts/build-release.sh` builds. It must run on bash 3.2, the one of macOS.
 
 ## Release
 
-A maintainer pushes a version tag on `main`:
+A maintainer tags a commit of `main` and pushes the tag:
 
 ```bash
 git tag v1.2.3
 git push origin v1.2.3
 ```
 
-The [release workflow](.github/workflows/release.yml) runs the checks and the tests, builds the archives and `checksums.txt` with `scripts/build-release.sh`, and publishes them as a GitHub release. Never build or upload a release by hand. A tag with a hyphen, such as `v1.2.3-rc.1`, becomes a pre-release, which `install.sh` installs only when `PR_REVIEW_VERSION` names it.
+The [release workflow](.github/workflows/release.yml) stops unless the tag is `vX.Y.Z` or `vX.Y.Z-<pre-release>` and its commit is on `main`. It then runs the checks and the tests, builds the archives and `checksums.txt` with `scripts/build-release.sh`, and publishes them as a GitHub release. Never build or upload a release by hand. A tag with a hyphen, such as `v1.2.3-rc.1`, becomes a pre-release, which `install.sh` installs only when `PR_REVIEW_VERSION` names it.
 
 `install.sh` takes the names of the files from there: change them in both, and only with a very good reason.
 

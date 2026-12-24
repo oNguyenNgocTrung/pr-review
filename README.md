@@ -27,11 +27,12 @@ You do not have to check this list by hand: [`pr-review doctor`](#check) says wh
 |---|---|---|---|
 | git 2.45 or later | Fetches the code under review | `brew install git` | 22.04 and 24.04 ship an older one: [install git from its PPA](#git-on-ubuntu) |
 | [Claude Code](https://code.claude.com/docs/en/setup), with the `--restricted`, `--tools` and `--json-schema` flags. Tested with 2.1.354 | Does the review | `brew install --cask claude-code` | `curl -fsSL https://claude.ai/install.sh \| bash` |
-| A GitHub token: the login of the [GitHub CLI](https://cli.github.com), or `GH_TOKEN` | Reads the pull request, and posts the Review if you ask | `brew install gh` | 24.04: `sudo apt install gh`. 22.04 ships one that is too old: [install gh from its repository](#github-cli-on-ubuntu-2204) |
+| A GitHub token: the login of the [GitHub CLI](https://cli.github.com), or `GH_TOKEN` | Reads the pull request, and posts the Review if you ask | `brew install gh` | [Install gh from GitHub's own repository](#github-cli-on-ubuntu); the one Ubuntu packages is old or broken |
 | 2.5 GB of free disk space | Holds the code during a Round | | |
+| `curl`, `tar`, and `sha256sum` or `shasum`, only to install | Download and check the binary | Part of macOS | `sudo apt install curl`; the others are part of Ubuntu |
 | Go 1.25 or later, **only to [build from source](#from-source)** | Builds the tool | `brew install go` | [go.dev/dl](https://go.dev/dl/); 22.04 and 24.04 ship an older one |
 
-`curl`, `tar` and `sha256sum` or `shasum`, which the installer uses, come with macOS and Ubuntu. On another Linux, follow the links of each tool. The disk space needed can be changed with `PR_REVIEW_MIN_FREE_MB` (see [Settings](#settings)).
+On another Linux, follow the links of each tool. The disk space needed can be changed with `PR_REVIEW_MIN_FREE_MB` (see [Settings](#settings)).
 
 ### git on Ubuntu
 
@@ -43,7 +44,7 @@ sudo apt install git
 
 If `add-apt-repository` is not found, run `sudo apt install software-properties-common` first.
 
-### GitHub CLI on Ubuntu 22.04
+### GitHub CLI on Ubuntu
 
 ```bash
 sudo mkdir -p -m 755 /etc/apt/keyrings
@@ -96,7 +97,7 @@ These variables change what it does:
 |---|---|---|
 | `PR_REVIEW_VERSION` | the latest release | The release to install, such as `v0.1.0` |
 | `PR_REVIEW_BIN_DIR` | `~/.local/bin` | The folder to install in |
-| `PR_REVIEW_DOWNLOAD_BASE` | this repository's releases | A mirror. It must hold `latest/download/<file>` and `download/<version>/<file>` |
+| `PR_REVIEW_DOWNLOAD_BASE` | this repository's releases | Another address to download from, such as a server of your company. It must hold `latest/download/<file>` and `download/<version>/<file>` |
 
 With the one-line install, put them before `bash`:
 
@@ -146,6 +147,8 @@ ok       PATH          holds /home/octocat/.local/bin
 
 If a gap stays after its fix, open a new terminal: your shell may still find the old program. `command -v git` shows which one it runs.
 
+**On a Mac you reach over SSH**, the login keychain is locked. Claude Code then reads as not logged in, and `gh` has no token, although both work on the Mac's own screen. `doctor` is right: a Round started in that session would fail too. Either run `security unlock-keychain` in that session first, which settles both, or set `GH_TOKEN` there, which settles the GitHub half only.
+
 `doctor` exits with `0` when nothing is `MISSING`, otherwise with `1`. From a clone, `./install.sh check` does the same for the installed `pr-review`.
 
 ## Update
@@ -159,7 +162,7 @@ rm ~/.local/bin/pr-review
 rm -rf ~/.pr-review
 ```
 
-The second line deletes the mirrors and every saved Review and Transcript. It also deletes the `*.posted.json` files that [later Rounds](#later-rounds) of open pull requests need. The tool keeps nothing else on your disk. If you added a line to your shell's startup file, remove it too.
+The second line deletes the mirrors and every saved Review and Transcript. It also deletes the `*.posted.json` files that [later Rounds](#later-rounds) of open pull requests need. `pr-review` itself writes nothing else on your disk, unless you gave it other folders with `-out`, `-work` or `-mirror`. Claude Code and the GitHub CLI keep files of their own, such as their logins: this leaves them alone. If you added a line to your shell's startup file, remove it too.
 
 ## Quick start
 
