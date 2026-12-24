@@ -39,7 +39,7 @@ login, and prints the path of the Review. It posts nothing without -post.`,
 		{"update", "replace this pr-review with the latest release", []string{"[flags]"},
 			"Downloads the release, checks it against its published checksum and replaces the\nbinary that runs. When anything fails, the old one stays.", "update -check", updateSettings, updateCmd},
 		{"uninstall", "remove this pr-review", []string{"[flags]"},
-			"Removes the binary that runs and keeps what Rounds saved, unless -data is given.\nClaude Code, the GitHub CLI, git and the files of your shell are left alone.", "uninstall -data", "", uninstallCmd},
+			"Removes the binary that runs and keeps what Rounds saved, unless -data is given.\nClaude Code, the GitHub CLI, git and the files of your shell are left alone.", "uninstall", "", uninstallCmd},
 		{"version", "print the version", nil, "Prints the tag of a release, the module version of a build made by\ngo install <module>@<version>, or dev for any other build.", "version", "", versionCmd},
 		{"help", "print this list, or the help of one command", []string{"[<command>]"}, "Without a command, prints the list of commands.", "help run", "", helpCmd},
 	}

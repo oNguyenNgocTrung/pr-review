@@ -82,6 +82,13 @@ func TestHelpOfEveryCommand(t *testing.T) {
 	}
 }
 
+// The example of uninstall is the one that keeps the saved Reviews.
+func TestHelpOfUninstallShowsThePlainCommand(t *testing.T) {
+	if _, help, _ := streams("help", "uninstall"); !strings.HasSuffix(help, "\nexample:\n  pr-review uninstall\n") {
+		t.Errorf("another example:\n%s", help)
+	}
+}
+
 func TestHelpAfterAnArgument(t *testing.T) {
 	_, help, _ := streams("help", "run")
 	if code, stdout, _ := streams("run", prURL, "-post", "-h"); code != 0 || stdout != help {
