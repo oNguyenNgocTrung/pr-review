@@ -22,7 +22,7 @@ Words with a capital letter, such as Round and Finding, are defined in [CONTEXT.
 - macOS or Linux. On Windows, use WSL.
 - Go 1.25 or later, to build it.
 - git 2.45 or later.
-- [Claude Code](https://code.claude.com/docs), logged in.
+- [Claude Code](https://code.claude.com/docs), logged in, in a version that has the `--restricted`, `--tools` and `--json-schema` flags (see `claude --help`). Tested with 2.1.354.
 - A GitHub login: either `GH_TOKEN`, or the [GitHub CLI](https://cli.github.com) logged in with `gh auth login`.
 - 2.5 GB of free disk space (see `PR_REVIEW_MIN_FREE_MB`).
 
