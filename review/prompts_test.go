@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // builtinPrompt returns the built-in prompt file name.
@@ -16,57 +15,6 @@ func builtinPrompt(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return s
-}
-
-func loadBuiltin(t *testing.T) promptSet {
-	t.Helper()
-	ps, err := loadPrompts("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ps
-}
-
-// huntBody is the body of the built-in SKILL.md, without the lessons.
-func huntBody(t *testing.T) string {
-	t.Helper()
-	_, body, err := splitFrontmatter(builtinPrompt(t, "SKILL.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return body
-}
-
-func TestBuiltinPromptsLoad(t *testing.T) {
-	ps := loadBuiltin(t)
-	if want := []string{"Read", "Grep", "Glob"}; !slices.Equal(ps.allowedTools, want) {
-		t.Errorf("allowedTools = %v, want %v", ps.allowedTools, want)
-	}
-	if ps.huntTimeout != 30*time.Minute || ps.huntBudgetUSD != 10 {
-		t.Errorf("huntTimeout, huntBudgetUSD = %v, %v", ps.huntTimeout, ps.huntBudgetUSD)
-	}
-}
-
-func TestPromptSettings(t *testing.T) {
-	load := func(head string) (promptSet, error) {
-		dir := copyPrompts(t)
-		writeFixtureFile(t, dir, "SKILL.md", "---\n"+head+"---\nBody.\n")
-		return loadPrompts(dir)
-	}
-	ps, err := load("name: full\nallowed-tools: [Grep, Read]\ntimeout: 2m\nmax-budget: 0.3\n")
-	if err != nil || !slices.Equal(ps.allowedTools, []string{"Grep", "Read"}) || ps.huntTimeout != 2*time.Minute || ps.huntBudgetUSD != 0.3 {
-		t.Errorf("full = %+v, %v", ps, err)
-	}
-	// No allowed-tools: only tools a review may use.
-	ps, err = load("name: bare\n")
-	if err != nil || len(ps.allowedTools) == 0 || len(forbidden(ps.allowedTools)) != 0 || ps.huntTimeout != 0 {
-		t.Errorf("bare = %+v, %v", ps, err)
-	}
-	for _, head := range []string{"timeout: soon\n", "allowed-tools: [\n"} {
-		if _, err := load(head); err == nil || !strings.Contains(err.Error(), "SKILL.md") {
-			t.Errorf("%q: err = %v, want one naming SKILL.md", head, err)
-		}
-	}
 }
 
 // jsonKeys returns the JSON object keys of a struct type, from its tags.
@@ -106,23 +54,8 @@ func child(t *testing.T, props map[string]any, key string) map[string]any {
 	return m
 }
 
-func TestSkillSchemaMatchesHunt(t *testing.T) {
-	top, keys := schemaProps(t, loadBuiltin(t).huntSchema, "data")
-	if want := jsonKeys(reflect.TypeOf(Hunt{})); !slices.Equal(keys, want) {
-		t.Errorf("hunt keys = %v, want %v", keys, want)
-	}
-	_, keys = schemaProps(t, child(t, child(t, top, "candidates"), "items"), "candidates.items")
-	if want := jsonKeys(reflect.TypeOf(Candidate{})); !slices.Equal(keys, want) {
-		t.Errorf("candidate keys = %v, want %v", keys, want)
-	}
-	_, keys = schemaProps(t, child(t, child(t, top, "pre_existing"), "items"), "pre_existing.items")
-	if want := jsonKeys(reflect.TypeOf(PreExisting{})); !slices.Equal(keys, want) {
-		t.Errorf("pre_existing keys = %v, want %v", keys, want)
-	}
-}
-
 func TestSkillPromptNamesUnreviewedFiles(t *testing.T) {
-	body := huntBody(t)
+	body := builtinPrompt(t, "SKILL.md")
 	want := "- Some changed files are not in the working directory: binary files, files over 1 MB, symbolic links, " +
 		"submodule pointers and agent configuration files. They appear in `files[]` with a `kind`. " +
 		"You cannot review them; do not guess at their content.\n"
@@ -167,7 +100,7 @@ func TestRecheckPrompt(t *testing.T) {
 			t.Errorf("recheck.md lacks %q", want)
 		}
 	}
-	body := huntBody(t)
+	body := builtinPrompt(t, "SKILL.md")
 	if want := "When `.pr-review/prior.json` exists"; !strings.Contains(body, want) ||
 		!strings.Contains(body, "Both are tracked separately: do not report them again as candidates.") ||
 		!strings.Contains(body, "Report everything else normally, including a problem an earlier round raised and later marked fixed") ||
@@ -177,7 +110,7 @@ func TestRecheckPrompt(t *testing.T) {
 }
 
 func TestSkillPromptSeverityIsAGuess(t *testing.T) {
-	body := huntBody(t)
+	body := builtinPrompt(t, "SKILL.md")
 	want := "Your severity is a first guess used only to decide which candidates are checked first; " +
 		"the second stage sets the final one. Do not drop a candidate because it looks small."
 	if !strings.Contains(body, want) {

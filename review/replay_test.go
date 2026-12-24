@@ -624,14 +624,16 @@ func copyPrompts(t *testing.T, skip ...string) string {
 	return dir
 }
 
-func TestPromptsNeedRecheck(t *testing.T) {
+func TestPromptsMustNotBeBlank(t *testing.T) {
 	if _, err := loadPrompts(copyPrompts(t, "recheck.md")); err == nil || !strings.Contains(err.Error(), "recheck.md") {
 		t.Errorf("no recheck.md: err = %v", err)
 	}
-	dir := copyPrompts(t)
-	writeFixtureFile(t, dir, "recheck.md", " \n")
-	if _, err := loadPrompts(dir); err == nil || !strings.Contains(err.Error(), "is empty") {
-		t.Errorf("blank recheck.md: err = %v", err)
+	for _, name := range []string{"SKILL.md", "verify.md", "recheck.md"} {
+		dir := copyPrompts(t)
+		writeFixtureFile(t, dir, name, "---\nname: x\n---\n \n")
+		if _, err := loadPrompts(dir); err == nil || !strings.Contains(err.Error(), name+" is empty") {
+			t.Errorf("blank %s: err = %v", name, err)
+		}
 	}
 	if ps, err := loadPrompts(copyPrompts(t)); err != nil || !strings.HasPrefix(ps.recheck, "You are rechecking one finding") {
 		t.Errorf("recheck prompt = %.80q, %v", ps.recheck, err)
@@ -641,7 +643,7 @@ func TestPromptsNeedRecheck(t *testing.T) {
 func TestReplayHuntLessons(t *testing.T) {
 	e := newReplayEnv(t)
 	setStages(t, huntOutcome(candidate("one", "P1")), verdictOutcome(Verdict{Verdict: "refuted", Reason: "no"}))
-	lessons, body := builtinPrompt(t, "lessons.md"), huntBody(t)
+	lessons, body := builtinPrompt(t, "lessons.md"), builtinPrompt(t, "SKILL.md")
 
 	if _, err := Replay(context.Background(), e.cfg, e.target); err != nil {
 		t.Fatalf("Replay: %v", err)
@@ -1339,20 +1341,20 @@ func TestReplayStripCursorSummaryCases(t *testing.T) {
 	}
 }
 
-func TestSplitFrontmatter(t *testing.T) {
-	head, body, err := splitFrontmatter("---\nname: x\nallowed-tools: Read\n---\n\n\nBody line one.\n\nTwo.\n")
-	if err != nil || head != "name: x\nallowed-tools: Read\n" || body != "Body line one.\n\nTwo.\n" {
-		t.Errorf("splitFrontmatter = %q, %q, %v", head, body, err)
-	}
+func TestSkipFrontmatter(t *testing.T) {
+	const body = "Body line one.\n\nTwo.\n"
 	for name, raw := range map[string]string{
-		"empty body":     "---\nname: x\n---\n\n  \n",
-		"no frontmatter": "no frontmatter at all\n",
-		"unterminated":   "---\nname: x\n",
-		"empty file":     "",
+		"frontmatter": "---\nname: x\nallowed-tools: Read\n---\n\n\n" + body,
+		"empty one":   "---\n---\n" + body,
+		"CRLF":        "\ufeff---\r\nname: x\r\n---\r\n\r\n" + body,
+		"none":        body,
 	} {
-		if _, _, err := splitFrontmatter(raw); err == nil {
-			t.Errorf("%s accepted", name)
+		if got, err := skipFrontmatter(raw); err != nil || got != body {
+			t.Errorf("%s: %q, %v; want the body", name, got, err)
 		}
+	}
+	if _, err := skipFrontmatter("---\nname: x\n"); err == nil {
+		t.Error("an unterminated frontmatter was accepted")
 	}
 }
 
@@ -1439,7 +1441,7 @@ func TestReplayVerifyLimits(t *testing.T) {
 	for _, c := range []struct {
 		name, flag, got, want string
 	}{
-		{"hunt", "--max-budget-usd", argAfter(hunt.Args, "--max-budget-usd"), fmt.Sprintf("%.2f", loadBuiltin(t).huntBudgetUSD)},
+		{"hunt", "--max-budget-usd", argAfter(hunt.Args, "--max-budget-usd"), "10.00"},
 		{"hunt", "--max-turns", argAfter(hunt.Args, "--max-turns"), "200"},
 		{"verify", "--max-budget-usd", argAfter(v.Args, "--max-budget-usd"), "2.00"},
 		{"verify", "--max-turns", argAfter(v.Args, "--max-turns"), "60"},

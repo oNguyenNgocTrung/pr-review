@@ -318,7 +318,7 @@ func TestPromptsLanguageRules(t *testing.T) {
 			t.Errorf("%s still asks for English", name)
 		}
 	}
-	required, _ := loadBuiltin(t).huntSchema["required"].([]any)
+	required, _ := HuntSchema()["required"].([]any)
 	if !slices.Contains(required, any("language")) {
 		t.Errorf("the hunt's schema does not require language: %v", required)
 	}

@@ -162,7 +162,7 @@ All settings are environment variables, and all are optional.
 | `PR_REVIEW_VERIFY_CONCURRENCY` | `6` | Verify or recheck calls running at once, 1 to 12 |
 | `USAGE_PAUSE_PERCENT` | `95` | Usage level, 0 to 100, at which the tool stops. `0` turns the usage checks off |
 | `PR_REVIEW_MIN_FREE_MB` | `2048` | Free disk space needed to start, on top of 512 MB for the Round |
-| `PR_REVIEW_PROMPTS_DIR` | prompts built into the binary | Folder that holds the prompt files itself, used instead: `SKILL.md`, `verify.md`, `recheck.md` and, optionally, `lessons.md` |
+| `PR_REVIEW_PROMPTS_DIR` | prompts built into the binary | Folder that holds the prompt files itself, used instead: `SKILL.md`, `verify.md`, `recheck.md` and, optionally, `lessons.md`. The files hold the prompt text only: the tools, the answer shape and the limits are fixed by `pr-review`, and a frontmatter is skipped |
 | `CLAUDE_BIN` | `claude` | The Claude Code command to run |
 
 ## Review language

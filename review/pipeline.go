@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Candidate is one claim of a defect, as the hunt call states it. It becomes
@@ -66,11 +67,48 @@ const (
 	// VerifyConcurrency is how many verify calls run at the same time when
 	// ReplayConfig.VerifyConcurrency is not set.
 	VerifyConcurrency = 6
-	// VerifyMaxBudgetUSD and VerifyMaxTurns bound one verify call, whatever
-	// SKILL.md allows the hunt call.
+	// HuntMaxBudgetUSD, HuntMaxTurns and HuntTimeout bound the hunt call.
+	HuntMaxBudgetUSD = 10.0
+	HuntMaxTurns     = 200
+	HuntTimeout      = 30 * time.Minute
+	// VerifyMaxBudgetUSD and VerifyMaxTurns bound one verify call, and one
+	// recheck call (see verifyTimeout too).
 	VerifyMaxBudgetUSD = 2.0
 	VerifyMaxTurns     = 60
 )
+
+// HuntSchema returns the JSON Schema of the hunt call's data. It matches Hunt.
+func HuntSchema() map[string]any {
+	str := func() map[string]any { return map[string]any{"type": "string"} }
+	list := func(required []any, properties map[string]any) map[string]any {
+		return map[string]any{"type": "array", "items": map[string]any{
+			"type": "object", "required": required, "properties": properties}}
+	}
+	return map[string]any{
+		"type":     "object",
+		"required": []any{"language", "summary", "diagram", "candidates", "pre_existing"},
+		"properties": map[string]any{
+			"language": str(),
+			"summary":  str(),
+			"diagram":  str(),
+			"candidates": list([]any{"id", "severity", "kind", "title", "path", "line", "claim"}, map[string]any{
+				"id":       map[string]any{"type": "string", "minLength": 1},
+				"severity": map[string]any{"type": "string", "enum": []any{"P0", "P1", "P2"}},
+				"kind":     map[string]any{"type": "string", "enum": []any{"bug", "checklist", "spec"}},
+				"title":    str(),
+				"path":     str(),
+				"line":     map[string]any{"type": "integer"},
+				"claim":    str(),
+			}),
+			"pre_existing": list([]any{"title", "path", "line", "note"}, map[string]any{
+				"title": str(),
+				"path":  str(),
+				"line":  map[string]any{"type": "integer"},
+				"note":  str(),
+			}),
+		},
+	}
+}
 
 // VerifySchema returns the JSON Schema of the verify call's data. It matches
 // Verdict.

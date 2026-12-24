@@ -15,14 +15,13 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/claude"
 )
 
-const (
-	defaultMaxTurns = 200
-	defaultTimeout  = 30 * time.Minute
-)
+// AllowedToolNames are the tools every call of a review is given: read-only,
+// and none that reaches the network. A call that used another one is
+// forbidden (see ReplayResult.Forbidden).
+var AllowedToolNames = []string{"Read", "Grep", "Glob"}
 
-// AllowedToolNames are the tools a review may use: the prompts' tools and the
-// tool that returns the structured Outcome.
-var AllowedToolNames = []string{"Read", "Grep", "Glob", "StructuredOutput"}
+// outcomeTool is the tool the CLI adds to return the structured Outcome.
+const outcomeTool = "StructuredOutput"
 
 // ReplayConfig is everything Replay needs to run one Round.
 type ReplayConfig struct {
@@ -31,7 +30,8 @@ type ReplayConfig struct {
 	RemoteBase string        // "https://github.com"; tests use a directory holding the bare repo "<owner>/<repo>.git"
 	Runner     claude.Runner // Replay adds "GH_TOKEN" and "GITHUB_TOKEN" to a copy of HideEnv
 	// PromptsDir is a directory with SKILL.md, verify.md, recheck.md and,
-	// optionally, lessons.md; "" uses the prompts built into the package.
+	// optionally, lessons.md; "" uses the prompts built into the package. The
+	// files hold text only: tools, answer shape and limits are the package's.
 	PromptsDir string
 	Models     Models // an empty field takes DefaultModels' value
 	WorkDir    string
@@ -39,7 +39,7 @@ type ReplayConfig struct {
 	MirrorDir  string // required: holds one bare mirror per repository (see Mirror)
 	Round      int    // default 1
 	Observe    bool
-	MaxTurns   int // default 200
+	MaxTurns   int // of the hunt call, default HuntMaxTurns
 	// KeepWorkspace keeps the Workspace after the Round; by default it is
 	// removed once its context files are copied (see Replay).
 	KeepWorkspace bool
@@ -288,7 +288,7 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 	}
 	maxTurns := cfg.MaxTurns
 	if maxTurns <= 0 {
-		maxTurns = defaultMaxTurns
+		maxTurns = HuntMaxTurns
 	}
 	models := cfg.Models
 	if models.Hunt == "" {
@@ -300,10 +300,6 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 	ps, err := loadPrompts(cfg.PromptsDir)
 	if err != nil {
 		return ReplayResult{}, err
-	}
-	timeout := ps.huntTimeout
-	if timeout <= 0 {
-		timeout = defaultTimeout
 	}
 
 	minFree := cfg.MinFreeBytes
@@ -353,7 +349,7 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 		return FetchBlobs(ctx, mirror, remote, cfg.Client.Token, oids)
 	}
 	r := &round{cfg: cfg, t: t, pr: pr, n: n, key: key, ws: ws, ctxOut: filepath.Join(cfg.OutDir, key+".context"),
-		maxTurns: maxTurns, models: models, timeout: timeout, prompts: ps, concurrency: concurrency, start: start}
+		maxTurns: maxTurns, models: models, prompts: ps, concurrency: concurrency, start: start}
 	out, transcript, err := r.run(ctx, mirror, fetchBlobs)
 	out.BaseRef, out.BaseSHA = pr.BaseRef, pr.BaseSHA
 	out.PriorIDs, out.WithdrawnIDs = priorIDs(cfg.Prior), settledIDs(cfg.Withdrawn)
@@ -469,7 +465,6 @@ type round struct {
 	ws, ctxOut  string
 	maxTurns    int
 	models      Models
-	timeout     time.Duration
 	prompts     promptSet
 	concurrency int       // recheck or verify calls at once
 	start       time.Time // when Replay started
@@ -518,7 +513,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// One verify or recheck call: the verify call's confinement and limits.
 	itemSpec := func(outputSchema map[string]any, systemPrompt string) claude.Spec {
 		return claude.Spec{
-			AllowedTools:       r.prompts.allowedTools,
+			AllowedTools:       AllowedToolNames,
 			OutputSchema:       outputSchema,
 			Workspace:          ws,
 			Timeout:            verifyTimeout,
@@ -570,11 +565,11 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	huntStart := time.Now()
 	huntCall := stageCall{name: "hunt", transcript: filepath.Join(cfg.OutDir, r.key+".hunt.jsonl"), spec: claude.Spec{
 		Prompt:             t.String(),
-		AllowedTools:       r.prompts.allowedTools,
-		OutputSchema:       r.prompts.huntSchema,
+		AllowedTools:       AllowedToolNames,
+		OutputSchema:       HuntSchema(),
 		Workspace:          ws,
-		Timeout:            r.timeout,
-		MaxBudgetUSD:       r.prompts.huntBudgetUSD,
+		Timeout:            HuntTimeout,
+		MaxBudgetUSD:       HuntMaxBudgetUSD,
 		MaxTurns:           r.maxTurns,
 		Model:              r.models.Hunt,
 		Restricted:         true,
@@ -912,11 +907,12 @@ func runFailure(res claude.Result) error {
 	return nil
 }
 
-// forbidden returns the tools not in AllowedToolNames, keeping the order.
+// forbidden returns the tools that are neither in AllowedToolNames nor
+// outcomeTool, keeping the order.
 func forbidden(tools []string) []string {
 	out := []string{}
 	for _, name := range tools {
-		if !slices.Contains(AllowedToolNames, name) {
+		if name != outcomeTool && !slices.Contains(AllowedToolNames, name) {
 			out = append(out, name)
 		}
 	}
