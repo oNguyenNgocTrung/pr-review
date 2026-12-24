@@ -31,7 +31,7 @@ func quote(path, word string, line int) Evidence {
 	return Evidence{Path: path, Line: line, Quote: fmt.Sprintf("%s line %d", word, line)}
 }
 
-// A hunt that gives a position in a patch file as the line of a Finding does
+// A hunt that gives a patch position as the line of a Finding does
 // not get it past the end of the source file.
 func TestReplayLineNotInFile(t *testing.T) {
 	const setup, long = "scripts/setup.sh", "lib/long.rb"
@@ -62,7 +62,7 @@ func TestReplayLineNotInFile(t *testing.T) {
 	checkLineCases(t, e, cases)
 }
 
-// The hunt reads the diff as parts, and may give a position in one of them as
+// The hunt reads the diff as parts, and may give a patch position as
 // a line. When that position is a line of the Finding's file, that is the line
 // used, unless the Finding quotes other lines of the file and not that one.
 func TestReplayLineIsPatchPosition(t *testing.T) {
@@ -85,7 +85,7 @@ func TestReplayLineIsPatchPosition(t *testing.T) {
 	moved := func(id, path string, given, lines, used int, from string) string {
 		return fmt.Sprintf("finding %q: line %d is not in %q (%d lines): using line %d, from its %s", id, given, path, lines, used, from)
 	}
-	const patch, evidence = "position in the patch", "evidence"
+	const patch, evidence = "patch position", "evidence"
 	at := func(id, path, word string, given, lines, used int, from string, quoted ...int) lineCase {
 		c := lineCase{id, path, given, nil, used, true, moved(id, path, given, lines, used, from)}
 		for _, n := range quoted {

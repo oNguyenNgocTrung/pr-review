@@ -273,7 +273,7 @@ func partPositions(ws string, parts []DiffPart) (out [][]sourceLine, err error) 
 	return out, nil
 }
 
-// atPosition returns the line of path that position n of the parts shows, or
+// atPosition returns the line of path that the parts show at patch position n, or
 // 0 when no part shows one there or two parts show different ones.
 func atPosition(parts [][]sourceLine, path string, n int) int {
 	found := 0

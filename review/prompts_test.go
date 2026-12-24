@@ -175,16 +175,16 @@ func TestPromptsLineNumbers(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"SKILL.md": {
 			"The line numbers Read shows for a part count the lines of the patch file, not of any source file",
-			"`line` is always the line's number in the source file at the commit under review, never a position in a patch file.",
+			"`line` is always the line's number in the source file at the commit under review, never a patch position (its place in a `.patch` file).",
 			"the first line after `@@ -a,b +c,d @@` is line `c`, and lines starting with `-` do not count",
 		},
 		"verify.md": {
 			"The candidate's `line` may be wrong",
-			"A line number is always the line's number in the source file, never a position in `diff.patch`",
+			"A line number is always the line's number in the source file, never a patch position (its place in `.pr-review/diff.patch`)",
 			"quote the line where the defect is first",
 		},
 		"recheck.md": {
-			"A line number is always the line's number in the source file, never a position in `diff.patch`",
+			"A line number is always the line's number in the source file, never a patch position (its place in `.pr-review/diff.patch`)",
 		},
 	} {
 		s := builtinPrompt(t, name)

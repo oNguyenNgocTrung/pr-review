@@ -192,7 +192,7 @@ func checkEvidence(ev Evidence, r *os.Root, rootErr error) string {
 // placeLines returns fs with each Line that its file under root does not have
 // replaced. The lines the Finding quotes from that file are its evidence
 // lines: a quote counts when it passes the evidence gate and its own line is
-// in the file. The model may have given a position in a patch file: the line
+// in the file. The model may have given a patch position: the line
 // of the file that parts show there (see partPositions; nil when the number
 // may come from another patch) is used when it is an evidence line, or when
 // there is none. Otherwise it is the first evidence line inside the diff, else
@@ -229,7 +229,7 @@ func placeLines(fs []Finding, root string, anchors Anchors, parts [][]sourceLine
 		switch {
 		case n >= 1 && n <= lines && (len(quoted) == 0 || slices.Contains(quoted, n)):
 			out[i].Line = n
-			warning += fmt.Sprintf("using line %d, from its position in the patch", n)
+			warning += fmt.Sprintf("using line %d, from its patch position", n)
 		case len(quoted) > 0:
 			out[i].Line = quoted[max(0, slices.IndexFunc(quoted, func(q int) bool { return anchors.Has(f.Path, q) }))]
 			warning += fmt.Sprintf("using line %d, from its evidence", out[i].Line)

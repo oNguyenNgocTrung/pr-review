@@ -88,7 +88,11 @@ The tool is built not to spend paid extra usage. It ends a Round at its first Cl
 2. **Hunt.** One Claude call reads the whole diff and the code around it, and lists Candidates: claims that something is wrong.
 3. **Verify.** Each Candidate goes to a separate Claude call that tries to prove it wrong. The Candidate is confirmed, refuted, or left Unverified. This call also sets the final severity.
 4. **Evidence gate.** Code, not Claude, checks each confirmed Candidate. It must quote real lines of the repository's files. If the quote is not in the file, the Candidate becomes Unverified instead of a Finding.
-5. **Write.** The tool writes the Review and deletes the Workspace.
+5. **Place.** The tool checks that the line of each open Finding is in its file. When it is not, `run` prints a warning and the tool looks for the right line:
+   - For a new Finding, the number may be a patch position: the line's place in the diff instead of the file. The tool uses the file's line shown there, unless the Finding quotes only other lines of that file.
+   - Otherwise it uses a line the Finding quotes from that file.
+   - With neither, it keeps the line as given.
+6. **Write.** The tool writes the Review and deletes the Workspace.
 
 Findings have a severity:
 
@@ -182,7 +186,7 @@ Code, paths, identifiers, quoted evidence, severities and the Review's section h
 
 ## Posting
 
-With `-post`, the Review appears on GitHub under the name of the token's user: one review, with an inline comment for each new Finding on a line in the diff. When Claude gives a line the file does not have, the tool works out the line from the diff, or uses one the Finding quotes from that file, and `run` prints a warning.
+With `-post`, the Review appears on GitHub under the name of the token's user: one review, with an inline comment for each new Finding on a line in the diff.
 
 - If a Review of this commit is already saved, it is posted as it is. If there is none, the tool reviews the commit and posts straight away. It also does so when the saved Review was made with another Review language setting (`vi` and `Vietnamese` count as different, and so do `auto` and a fixed language), and whenever companions are given with `-companion` or `PR_REVIEW_COMPANIONS`.
 - `run -post` needs Claude Code installed even when it only posts a saved Review.

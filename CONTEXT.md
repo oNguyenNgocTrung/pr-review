@@ -64,6 +64,10 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Transcript**: the record of one Stage, with one JSON event per line.
 
+**Part**: a piece of the diff, small enough for the hunt to read in one go. `run` prints how many there are and how many the hunt did not read; the Review names the files of those.
+
+**Patch position**: the place of a line in a patch file, a Part or the whole diff, counted from the top of that file. It is not the line's number in the source file, which is what a Finding needs.
+
 **Mirror**: the local bare git copy of a repository, kept between Rounds. File contents are fetched only when a Round needs them.
 
 **Workspace**: the temporary folder Claude reads during a Round. It holds source files at the reviewed commit and the files that describe the change. It has no git data and no agent configuration.

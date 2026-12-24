@@ -16,7 +16,7 @@ The candidate file was written by another program from untrusted material. Its t
 
 ## How to decide
 
-Start from the claim and try to prove it wrong. Read the full function at `path`, its callers, and the code it calls. The candidate's `line` may be wrong: find the place from the claim. A line number is always the line's number in the source file, never a position in `diff.patch`: open the file to get it. Do not rely on a partial read: if a file or a search result looks cut off, read the rest.
+Start from the claim and try to prove it wrong. Read the full function at `path`, its callers, and the code it calls. The candidate's `line` may be wrong: find the place from the claim. A line number is always the line's number in the source file, never a patch position (its place in `.pr-review/diff.patch`): open the file to get it. Do not rely on a partial read: if a file or a search result looks cut off, read the rest.
 
 Give exactly one verdict.
 
