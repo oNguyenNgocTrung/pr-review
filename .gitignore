@@ -1,2 +1,6 @@
 /bin/
 /data/
+*.test
+*.out
+.env
+.DS_Store
