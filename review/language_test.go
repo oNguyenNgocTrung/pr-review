@@ -3,8 +3,10 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -58,6 +60,8 @@ var configStates = []struct {
 	{name: "over the size cap", content: "language: vi\n" + strings.Repeat("#", maxCompanionConfigBytes), problem: companionConfigPath + " is over 16 KB"},
 	{name: "failed cat-file", content: "language: vi\n", kind: "lost", problem: "cannot read " + companionConfigPath},
 	{name: "failed ls-tree", stops: "git ls-tree"},
+	{name: "failed fetch", stops: "fetch refused"},
+	{name: "failed size read", stops: "git cat-file"},
 	{name: "missing blob", stops: " of " + companionConfigPath + " is missing from the mirror"},
 }
 
@@ -118,9 +122,11 @@ func readConfigStates(t *testing.T) map[string]FileLanguage {
 	return out
 }
 
-// stoppedPrepare returns a function that runs Prepare for choice on a mirror
-// that lacks one object of the base commit: the tree .github is ("failed
-// ls-tree") or the blob of .github/pr-review.yml ("missing blob").
+// stoppedPrepare returns a function that runs Prepare for choice where only a
+// read of .github/pr-review.yml at the base commit fails, in the way state
+// names: listing it ("failed ls-tree": it is a folder whose tree object is
+// gone), fetching its blob, asking for the blob's size, or finding the blob in
+// the mirror.
 func stoppedPrepare(t *testing.T, state string) func(choice LanguageChoice) error {
 	t.Helper()
 	dir := t.TempDir()
@@ -135,18 +141,62 @@ func stoppedPrepare(t *testing.T, state string) func(choice LanguageChoice) erro
 	fixGit(t, dir, "checkout", "-qb", "pull")
 	head := commit("a.rb", "puts 2\n")
 	fixGit(t, dir, "checkout", "-q", "main")
-	base := commit(companionConfigPath, "language: vi\n") // in no other commit
-	object := map[string]string{"failed ls-tree": base + ":.github", "missing blob": base + ":" + companionConfigPath}[state]
-	oid := fixGit(t, dir, "rev-parse", object)
+	at := companionConfigPath
+	if state == "failed ls-tree" {
+		at += "/x.yml"
+	}
+	base := commit(at, "# "+state+"\nlanguage: vi\n") // in no other commit
+	oid := fixGit(t, dir, "rev-parse", base+":"+companionConfigPath)
 	mirror := filepath.Join(dir, ".git")
-	if err := os.Remove(filepath.Join(mirror, "objects", oid[:2], oid[2:])); err != nil {
-		t.Fatal(err)
+	in := PrepareInput{MirrorPath: mirror, Round: 1,
+		Target: Target{Owner: "o", Repo: "r", Number: 7, SHA: head}, PR: PullRequest{BaseRef: "main", BaseSHA: base, HeadSHA: head}}
+	switch state {
+	case "failed ls-tree", "missing blob":
+		if err := os.Remove(filepath.Join(mirror, "objects", oid[:2], oid[2:])); err != nil {
+			t.Fatal(err)
+		}
+	case "failed fetch":
+		in.FetchBlobs = func(_ context.Context, oids []string) error {
+			if slices.Contains(oids, oid) {
+				return errors.New("fetch refused")
+			}
+			return nil
+		}
+	case "failed size read":
+		gitFailingSizeOf(t, oid)
+	default:
+		t.Fatalf("no fixture for %q", state)
 	}
 	return func(choice LanguageChoice) error {
-		_, err := Prepare(context.Background(), filepath.Join(t.TempDir(), "ws"), PrepareInput{MirrorPath: mirror, Round: 1, Lang: choice,
-			Target: Target{Owner: "o", Repo: "r", Number: 7, SHA: head}, PR: PullRequest{BaseRef: "main", BaseSHA: base, HeadSHA: head}})
+		in.Lang = choice
+		_, err := Prepare(context.Background(), filepath.Join(t.TempDir(), "ws"), in)
 		return err
 	}
+}
+
+// gitFailingSizeOf puts a git first on PATH that fails when it is asked for
+// the size of the object oid, and is the real one otherwise.
+func gitFailingSizeOf(t *testing.T, oid string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+*--batch-check*)
+	ids=$(cat)
+	case "$ids" in *%s*) echo "cannot read object" >&2; exit 128 ;; esac
+	printf '%%s\n' "$ids" | '%s' "$@"
+	exit ;;
+esac
+exec '%s' "$@"
+`, oid, real, real)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // TestLanguageCombinations is the Combination table of what sets the Review
@@ -183,6 +233,8 @@ func TestLanguageCombinations(t *testing.T) {
 		"empty slot / over the size cap": {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
 		"empty slot / failed cat-file":   {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
 		"empty slot / failed ls-tree":    {"stops", "stops", "stops", "error"},
+		"empty slot / failed fetch":      {"stops", "stops", "stops", "error"},
+		"empty slot / failed size read":  {"stops", "stops", "stops", "error"},
 		"empty slot / missing blob":      {"stops", "stops", "stops", "error"},
 
 		"auto / absent":            {"auto from override", "auto from override", "auto from override", "error"},
@@ -197,6 +249,8 @@ func TestLanguageCombinations(t *testing.T) {
 		"auto / over the size cap": {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
 		"auto / failed cat-file":   {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
 		"auto / failed ls-tree":    {"stops", "stops", "stops", "error"},
+		"auto / failed fetch":      {"stops", "stops", "stops", "error"},
+		"auto / failed size read":  {"stops", "stops", "stops", "error"},
 		"auto / missing blob":      {"stops", "stops", "stops", "error"},
 
 		"valid / absent":            {"vi from override", "vi from override", "vi from override", "error"},
@@ -211,6 +265,8 @@ func TestLanguageCombinations(t *testing.T) {
 		"valid / over the size cap": {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
 		"valid / failed cat-file":   {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
 		"valid / failed ls-tree":    {"stops", "stops", "stops", "error"},
+		"valid / failed fetch":      {"stops", "stops", "stops", "error"},
+		"valid / failed size read":  {"stops", "stops", "stops", "error"},
 		"valid / missing blob":      {"stops", "stops", "stops", "error"},
 
 		"invalid / absent":            {"error", "error", "error", "error"},
@@ -225,6 +281,8 @@ func TestLanguageCombinations(t *testing.T) {
 		"invalid / over the size cap": {"error", "error", "error", "error"},
 		"invalid / failed cat-file":   {"error", "error", "error", "error"},
 		"invalid / failed ls-tree":    {"error", "error", "error", "error"},
+		"invalid / failed fetch":      {"error", "error", "error", "error"},
+		"invalid / failed size read":  {"error", "error", "error", "error"},
 		"invalid / missing blob":      {"error", "error", "error", "error"},
 
 		"given but empty / absent":            {"error", "error", "error", "error"},
@@ -239,6 +297,8 @@ func TestLanguageCombinations(t *testing.T) {
 		"given but empty / over the size cap": {"error", "error", "error", "error"},
 		"given but empty / failed cat-file":   {"error", "error", "error", "error"},
 		"given but empty / failed ls-tree":    {"error", "error", "error", "error"},
+		"given but empty / failed fetch":      {"error", "error", "error", "error"},
+		"given but empty / failed size read":  {"error", "error", "error", "error"},
 		"given but empty / missing blob":      {"error", "error", "error", "error"},
 	}
 	for _, o := range overrides {

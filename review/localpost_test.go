@@ -31,7 +31,8 @@ type lpGitHub struct {
 	config            map[string]string // .github/pr-review.yml by base commit
 	folder            string            // answer the read of .github with this; default a listing with the file
 	folderStatus      int               // and with this status, when set
-	blobStatus        int               // answer the read of the file with this status, when set
+	blob              string            // answer the read of the file with this
+	blobStatus        int               // and with this status, when set
 }
 
 func newLocalPoster(t *testing.T) (*lpGitHub, LocalPoster) {
@@ -59,6 +60,10 @@ func newLocalPoster(t *testing.T) (*lpGitHub, LocalPoster) {
 		case "GET /repos/o/r/git/blobs/" + g.baseSHA:
 			if g.blobStatus != 0 {
 				w.WriteHeader(g.blobStatus)
+				return
+			}
+			if g.blob != "" {
+				io.WriteString(w, g.blob)
 				return
 			}
 			send(map[string]any{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(g.config[g.baseSHA])) + "\n"})
@@ -394,57 +399,102 @@ func TestLocalPostSavedLanguage(t *testing.T) {
 
 // TestLocalPostSavedRepositoryFile is the Combination table's second reader:
 // each answer GitHub can give for .github/pr-review.yml at a moved base
-// commit, and what it makes of a saved result whose setting was auto. As in
-// Prepare, what is not a regular file is no file. When the file cannot be
-// read, whether the result matches is not known: an error, not a new paid
-// Round.
+// commit, crossed with the override and the default, and what it makes of a
+// saved result whose setting was auto. As in Prepare, what is not a regular
+// file is no file. When the file cannot be read, whether the result matches is
+// not known: an error, not a new paid Round.
+//
+// An invalid or empty value has no column: ParseLanguage refuses it before
+// Saved can run (see TestLanguageCombinations).
 func TestLocalPostSavedRepositoryFile(t *testing.T) {
 	entry := func(name, typ string) string {
 		return fmt.Sprintf(`{"name":%q,"path":".github/%s","type":%q,"sha":%q}`, name, name, typ, lpSHA1)
 	}
 	const posted, again, stops = "the saved result is posted", "the Round is run again", "the command stops"
+	defaults := [3]string{"", "auto", "vi"}
+	// With an override the file is not read and no default is looked at, so
+	// neither can change the outcome: the override alone decides, for every
+	// answer and every default.
+	overrides := map[string]string{"auto": posted, "vi": again}
 	for _, c := range []struct {
-		name    string
-		answer  func(g *lpGitHub)
-		want    string
-		problem string // of the file, when the result is posted
+		name   string
+		answer func(g *lpGitHub)
+		want   [3]string    // without an override, for each of defaults
+		file   FileLanguage // what the posted result records, when the file is read
 	}{
-		{name: "file with a language", answer: func(g *lpGitHub) { g.config[lpSHA1] = "language: vi\n" }, want: again},
-		{name: "file without a language", answer: func(g *lpGitHub) { g.config[lpSHA1] = "companions: []\n" }, want: posted},
-		{name: "file over the size cap", answer: func(g *lpGitHub) {
-			g.config[lpSHA1] = "language: vi\n" + strings.Repeat("#", maxCompanionConfigBytes)
-		}, want: posted, problem: companionConfigPath + " is over 16 KB"},
-		{name: "listing without the file", answer: func(g *lpGitHub) { g.folder = "[" + entry("other.yml", "file") + "]" }, want: posted},
-		{name: "file is a symbolic link", answer: func(g *lpGitHub) { g.folder = "[" + entry("pr-review.yml", "symlink") + "]" }, want: posted},
-		{name: "file is a folder", answer: func(g *lpGitHub) { g.folder = "[" + entry("pr-review.yml", "dir") + "]" }, want: posted},
-		{name: "no .github", answer: func(g *lpGitHub) { g.folderStatus = http.StatusNotFound }, want: posted},
-		{name: ".github is a file", answer: func(g *lpGitHub) { g.folder = entry("", "file") }, want: posted},
-		{name: ".github is a symbolic link", answer: func(g *lpGitHub) { g.folder = "\n " + entry("", "symlink") }, want: posted},
-		{name: ".github is a submodule", answer: func(g *lpGitHub) { g.folder = entry("", "submodule") }, want: posted},
-		{name: "listing is not JSON", answer: func(g *lpGitHub) { g.folder = "<html>" }, want: stops},
-		{name: "server error for the listing", answer: func(g *lpGitHub) { g.folderStatus = http.StatusBadGateway }, want: stops},
-		{name: "server error for the file", answer: func(g *lpGitHub) { g.blobStatus = http.StatusBadGateway }, want: stops},
+		{name: "file with another language", answer: func(g *lpGitHub) { g.config[lpSHA1] = "language: vi\n" },
+			want: [3]string{again, again, again}},
+		{name: "file with the same setting", answer: func(g *lpGitHub) { g.config[lpSHA1] = "language: auto\n" },
+			want: [3]string{posted, posted, posted}, file: FileLanguage{Value: "auto"}},
+		{name: "file without a language", answer: func(g *lpGitHub) { g.config[lpSHA1] = "companions: []\n" },
+			want: [3]string{posted, posted, again}},
+		{name: "file with a bad language", answer: func(g *lpGitHub) { g.config[lpSHA1] = "language: v1\n" },
+			want: [3]string{posted, posted, again}, file: FileLanguage{Value: "v1"}},
+		{name: "file that is not YAML", answer: func(g *lpGitHub) { g.config[lpSHA1] = "language: [\n" },
+			want: [3]string{posted, posted, again}, file: FileLanguage{Problem: companionConfigPath + " is not valid YAML"}},
+		{name: "file over the size cap", answer: func(g *lpGitHub) { g.config[lpSHA1] = "language: vi\n" + strings.Repeat("#", maxCompanionConfigBytes) },
+			want: [3]string{posted, posted, again}, file: FileLanguage{Problem: companionConfigPath + " is over 16 KB"}},
+		{name: "listing without the file", answer: func(g *lpGitHub) { g.folder = "[" + entry("other.yml", "file") + "]" },
+			want: [3]string{posted, posted, again}},
+		{name: "file is a symbolic link", answer: func(g *lpGitHub) { g.folder = "[" + entry("pr-review.yml", "symlink") + "]" },
+			want: [3]string{posted, posted, again}},
+		{name: "file is a folder", answer: func(g *lpGitHub) { g.folder = "[" + entry("pr-review.yml", "dir") + "]" },
+			want: [3]string{posted, posted, again}},
+		{name: "no .github", answer: func(g *lpGitHub) { g.folderStatus = http.StatusNotFound },
+			want: [3]string{posted, posted, again}},
+		{name: ".github is a file", answer: func(g *lpGitHub) { g.folder = entry("", "file") },
+			want: [3]string{posted, posted, again}},
+		{name: ".github is a symbolic link", answer: func(g *lpGitHub) { g.folder = "\n " + entry("", "symlink") },
+			want: [3]string{posted, posted, again}},
+		{name: ".github is a submodule", answer: func(g *lpGitHub) { g.folder = entry("", "submodule") },
+			want: [3]string{posted, posted, again}},
+		{name: "listing is not JSON", answer: func(g *lpGitHub) { g.folder = "<html>" },
+			want: [3]string{stops, stops, stops}},
+		{name: "server error for the listing", answer: func(g *lpGitHub) { g.folderStatus = http.StatusBadGateway },
+			want: [3]string{stops, stops, stops}},
+		{name: "listed file is not base64", answer: func(g *lpGitHub) { g.blob = `{"content":"%%%"}` },
+			want: [3]string{stops, stops, stops}},
+		{name: "listed file is not JSON", answer: func(g *lpGitHub) { g.blob = "<html>" },
+			want: [3]string{stops, stops, stops}},
+		{name: "listed file is not found", answer: func(g *lpGitHub) { g.blobStatus = http.StatusNotFound },
+			want: [3]string{stops, stops, stops}},
+		{name: "server error for the file", answer: func(g *lpGitHub) { g.blobStatus = http.StatusBadGateway },
+			want: [3]string{stops, stops, stops}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			g, p := newLocalPoster(t)
-			lpResult(t, p, lpSHA1, 1, "one")
-			g.baseSHA, g.config = lpSHA1, map[string]string{}
-			c.answer(g)
-			saved, err := p.Saved(lpPlan(t, p, lpSHA1), false)
-			got := again
-			switch {
-			case err != nil && saved == nil && strings.Contains(err.Error(), "read "+companionConfigPath):
-				got = stops
-			case err != nil:
-				t.Fatalf("Saved = %v, %v", saved, err)
-			case saved != nil:
-				got = posted
-				wantEq(t, "problem", saved.Language.File.Problem, c.problem)
+		check := func(override, def, want string, file FileLanguage) {
+			t.Run(fmt.Sprintf("%s/override %q/default %q", c.name, override, def), func(t *testing.T) {
+				g, p := newLocalPoster(t)
+				lpResult(t, p, lpSHA1, 1, "one")
+				g.baseSHA, g.config = lpSHA1, map[string]string{}
+				c.answer(g)
+				if override != "" {
+					p.Lang.Override = language(override)
+				}
+				if def != "" {
+					p.Lang.Default = language(def)
+				}
+				saved, err := p.Saved(lpPlan(t, p, lpSHA1), false)
+				got := again
+				switch {
+				case err != nil && saved == nil && strings.Contains(err.Error(), "read "+companionConfigPath):
+					got = stops
+				case err != nil:
+					t.Fatalf("Saved = %v, %v", saved, err)
+				case saved != nil:
+					got = posted
+					wantEq(t, "file", saved.Language.File, file)
+				}
+				if got != want {
+					t.Errorf("%s (%v), want: %s", got, err, want)
+				}
+			})
+		}
+		for i, def := range defaults {
+			check("", def, c.want[i], c.file)
+			for override, want := range overrides {
+				check(override, def, want, FileLanguage{})
 			}
-			if got != c.want {
-				t.Errorf("%s (%v), want: %s", got, err, c.want)
-			}
-		})
+		}
 	}
 }
 
