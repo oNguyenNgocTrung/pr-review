@@ -21,6 +21,9 @@ const (
 	githubTimeout  = 15 * time.Second
 )
 
+// ghTimeout is how long doctor waits for gh; tests replace it.
+var ghTimeout = programTimeout
+
 // doctor prints the checks and remembers whether one found a gap.
 type doctor struct {
 	out      io.Writer
@@ -130,20 +133,29 @@ func usableClaude(ctx context.Context, claudeBin string) (claude.Runner, error) 
 
 func (d *doctor) github(ctx context.Context) {
 	const check = "GitHub token"
-	ctx, cancel := context.WithTimeout(ctx, githubTimeout)
+	ghCtx, cancel := context.WithTimeout(ctx, ghTimeout)
 	defer cancel()
-	token, source, err := githubToken(ctx)
+	token, source, err := githubToken(ghCtx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = &gap{what: fmt.Sprintf("gh did not answer within %s: a keychain or login prompt may be waiting", ghTimeout),
+			hint: "run gh auth status in this terminal and answer what it asks, or set GH_TOKEN"}
+	}
 	if err != nil {
 		d.gap(check, err)
 		return
 	}
+	ctx, cancel = context.WithTimeout(ctx, githubTimeout)
+	defer cancel()
 	login, err := review.Publisher{BaseURL: githubAPI,
 		TokenFunc: func(context.Context) (string, error) { return token, nil }}.Login(ctx)
 	switch {
 	case errors.Is(err, review.ErrUnauthorized):
 		g := &gap{what: "GitHub refuses the token of " + source, need: needGHLogin}
-		if source == "GH_TOKEN" {
+		switch source {
+		case fromGHToken:
 			g.need, g.hint = needHint, "set GH_TOKEN to a valid token, or unset it to use the gh login"
+		case fromGitHubToken: // gh auth login refuses to run while it is set
+			g.need, g.hint = needHint, "unset GITHUB_TOKEN and run gh auth login, or set GH_TOKEN to a valid token"
 		}
 		d.gap(check, g)
 	case err != nil:
@@ -155,15 +167,19 @@ func (d *doctor) github(ctx context.Context) {
 
 func (d *doctor) disk() {
 	const check = "disk space"
-	minFree := d.settings.minFreeBytes
-	if minFree == 0 {
-		d.note(check, "not checked: PR_REVIEW_MIN_FREE_MB is wrong")
-		return
-	}
 	var dirs storage
 	root, err := dirs.placeDefaults()
 	if err != nil {
 		d.gap(check, err)
+		return
+	}
+	writable := dirs.checkWritable()
+	if writable != nil {
+		d.gap(check, writable)
+	}
+	minFree := d.settings.minFreeBytes
+	if minFree == 0 {
+		d.note(check, "not checked: PR_REVIEW_MIN_FREE_MB is wrong")
 		return
 	}
 	if err := review.CheckRoundSpace(minFree, dirs.work, dirs.mirror); err != nil {
@@ -171,7 +187,9 @@ func (d *doctor) disk() {
 			hint: "free some disk space, or set PR_REVIEW_MIN_FREE_MB to a lower number of megabytes"})
 		return
 	}
-	d.ok(check, fmt.Sprintf("at least %d MB free for %s", (minFree+review.RoundReserveBytes)>>20, root))
+	if writable == nil {
+		d.ok(check, fmt.Sprintf("at least %d MB free for %s", (minFree+review.RoundReserveBytes)>>20, root))
+	}
 }
 
 // environment prints wrong, what readSettings refuses.

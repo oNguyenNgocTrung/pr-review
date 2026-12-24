@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/oNguyenNgocTrung/pr-review/review"
 )
@@ -48,11 +50,18 @@ func client(ctx context.Context) (review.Client, error) {
 	return review.Client{Token: token, BaseURL: githubAPI}, nil
 }
 
-// githubToken is GH_TOKEN, or without one the token of the gh login. source
-// says which of the two.
+// Where githubToken finds the token.
+const (
+	fromGHToken     = "GH_TOKEN"
+	fromGitHubToken = "GITHUB_TOKEN (read by gh)"
+	fromGHLogin     = "the gh login"
+)
+
+// githubToken is GH_TOKEN, or without one the token gh gives: GITHUB_TOKEN when
+// it is set, else that of its login. source says which.
 func githubToken(ctx context.Context) (token, source string, err error) {
 	if v := env("GH_TOKEN", ""); v != "" {
-		return v, "GH_TOKEN", nil
+		return v, fromGHToken, nil
 	}
 	// Another host's token must not be sent to github.com.
 	cmd := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
@@ -62,9 +71,13 @@ func githubToken(ctx context.Context) (token, source string, err error) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	cmd.WaitDelay = time.Second // what gh started may hold its output open
 	out, err := cmd.Output()
 	if token := strings.TrimSpace(string(out)); err == nil && token != "" {
-		return token, "the gh login", nil
+		if token == env("GITHUB_TOKEN", "") {
+			return token, fromGitHubToken, nil
+		}
+		return token, fromGHLogin, nil
 	}
 	if ctx.Err() != nil {
 		return "", "", ctx.Err()
@@ -124,6 +137,34 @@ func (s *storage) placeDefaults() (root string, err error) {
 		}
 	}
 	return root, nil
+}
+
+// checkWritable fails when run could not keep its files in s: a part, or the
+// nearest folder above it when it is not made yet, is no folder the user may
+// write to. It makes nothing. The parts must be placed.
+func (s *storage) checkWritable() error {
+	for _, part := range []string{s.out, s.work, s.mirror} {
+		at := part
+		for {
+			// Lstat: a link to nowhere is in the way too.
+			if _, err := os.Lstat(at); err == nil || filepath.Dir(at) == at {
+				break
+			}
+			at = filepath.Dir(at)
+		}
+		const writeAndSearch = 0x2 | 0x1
+		fi, err := os.Stat(at)
+		if err == nil && fi.IsDir() && syscall.Access(at, writeAndSearch) == nil {
+			continue
+		}
+		g := &gap{what: fmt.Sprintf("cannot keep files in %s: %s is not a folder you can write to", part, at),
+			hint: "make " + at + " a folder that belongs to you, or set HOME to one"}
+		if err != nil || !fi.IsDir() {
+			g.hint = "move " + at + " away: a file or a broken link is in the place of a folder"
+		}
+		return g
+	}
+	return nil
 }
 
 // findClaude is the absolute path of the claude binary: bin, the value of

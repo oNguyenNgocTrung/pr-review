@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
 )
@@ -286,50 +287,222 @@ func TestDoctorNotes(t *testing.T) {
 	}
 }
 
-// The fixes are those of the operating system, whatever the test runs on.
-func TestDoctorFixesPerSystem(t *testing.T) {
-	ppa := []string{"sudo add-apt-repository ppa:git-core/ppa", "sudo apt update", "sudo apt install git"}
-	for name, c := range map[string]struct {
-		goos, release string
-		want          []string
-		not           []string
+// The whole table of fixes: what to type, or where to read on, for each need
+// on each system. Two versions of Ubuntu are there to show that they do not
+// differ.
+func TestDoctorFixTable(t *testing.T) {
+	const (
+		aptUpdate  = "sudo apt update"
+		claudeCurl = "curl -fsSL https://claude.ai/install.sh | bash"
+		claudeDocs = "see https://code.claude.com/docs/en/setup"
+		ghDocs     = "see https://github.com/cli/cli#installation"
+	)
+	// The commands of https://github.com/cli/cli/blob/trunk/docs/install_linux.md.
+	aptGH := []string{
+		"sudo mkdir -p -m 755 /etc/apt/keyrings",
+		"curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null",
+		"sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg",
+		`echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null`,
+		aptUpdate, "sudo apt install gh"}
+	ubuntuGit := []string{"sudo add-apt-repository ppa:git-core/ppa", aptUpdate, "sudo apt install git"}
+	then := func(commands []string, last string) []string { return append(slices.Clone(commands), last) }
+
+	systems := []struct{ name, goos, release string }{
+		{"macOS", "darwin", ""}, {"Ubuntu 22.04", "linux", ubuntu2204}, {"Ubuntu 24.04", "linux", ubuntu2404},
+		{"Debian 12", "linux", debian12}, {"Fedora", "linux", fedora}, {"no os-release", "linux", ""},
+	}
+	// The columns are those of systems; no os-release is as Fedora.
+	needs := []struct {
+		name  string
+		lack  func(t *testing.T)
+		check string
+		macOS []string
+		u2204 []string
+		u2404 []string
+		deb   []string // the PPA is built for Ubuntu only
+		other []string
 	}{
-		"macOS": {"darwin", "", []string{"brew install git", "brew install --cask claude-code", "brew install gh", "gh auth login"},
-			[]string{"apt", "sudo"}},
-		"Ubuntu 24.04": {"linux", ubuntu2404, append(ppa, "curl -fsSL https://claude.ai/install.sh | bash", "sudo apt install gh", "gh auth login"),
-			[]string{"brew", "cli.github.com/packages"}},
-		// Its own gh has no gh auth token.
-		"Ubuntu 22.04": {"linux", ubuntu2204, append(ppa, "https://cli.github.com/packages stable main", "sudo apt install gh"), []string{"brew"}},
-		// The PPA is built for Ubuntu only.
-		"Debian": {"linux", debian12, []string{"sudo apt install git", "https://git-scm.com/downloads/linux", "sudo apt install gh"},
-			[]string{"brew", "ppa:"}},
-		"other Linux": {"linux", fedora, []string{"https://git-scm.com/downloads/linux", "https://code.claude.com/docs/en/setup",
-			"https://github.com/cli/cli#installation", "gh auth login"}, []string{"brew", "apt"}},
-		"no os-release": {"linux", "", []string{"https://git-scm.com/downloads/linux"}, []string{"brew", "apt"}},
+		{"git", func(t *testing.T) { without(t, "git") }, "git",
+			[]string{"brew install git"}, ubuntuGit, ubuntuGit,
+			[]string{aptUpdate, "sudo apt install git", "if that git is older than 2.45, see https://git-scm.com/downloads/linux"},
+			[]string{"see https://git-scm.com/downloads/linux"}},
+		{"Claude Code", func(t *testing.T) { without(t, "claude") }, "Claude Code",
+			[]string{"brew install --cask claude-code", "claude auth login"},
+			[]string{claudeCurl, "claude auth login"}, []string{claudeCurl, "claude auth login"}, []string{claudeCurl, "claude auth login"},
+			[]string{claudeDocs, "claude auth login"}},
+		{"newer Claude Code", func(t *testing.T) { t.Setenv("FAKECLAUDE_HELP_WITHOUT", "--restricted") }, "Claude Code",
+			[]string{"claude update"}, []string{"claude update"}, []string{"claude update"}, []string{"claude update"}, []string{claudeDocs}},
+		{"Claude login", func(t *testing.T) { t.Setenv("FAKECLAUDE_AUTH", `{"loggedIn": false}`) }, "Claude login",
+			[]string{"claude auth login"}, []string{"claude auth login"}, []string{"claude auth login"}, []string{"claude auth login"},
+			[]string{"claude auth login"}},
+		{"gh", func(t *testing.T) { t.Setenv("GH_TOKEN", ""); without(t, "gh") }, "GitHub token",
+			[]string{"brew install gh", "gh auth login"},
+			then(aptGH, "gh auth login"), then(aptGH, "gh auth login"), then(aptGH, "gh auth login"),
+			[]string{ghDocs, "gh auth login"}},
+		{"newer gh", func(t *testing.T) {
+			t.Setenv("GH_TOKEN", "")
+			first(t, "gh", "echo 'unknown command \"token\" for \"gh auth\"' >&2; exit 1")
+		}, "GitHub token",
+			[]string{"brew upgrade gh"}, aptGH, aptGH, aptGH, []string{ghDocs}},
+		{"gh login", func(t *testing.T) { t.Setenv("GH_TOKEN", "") }, "GitHub token",
+			[]string{"gh auth login"}, []string{"gh auth login"}, []string{"gh auth login"}, []string{"gh auth login"},
+			[]string{"gh auth login"}},
+	}
+	for _, n := range needs {
+		for i, want := range [][]string{n.macOS, n.u2204, n.u2404, n.deb, n.other, n.other} {
+			sys := systems[i]
+			t.Run(n.name+"/"+sys.name, func(t *testing.T) {
+				ready(t)
+				onSystem(t, sys.goos, sys.release)
+				n.lack(t)
+				_, out := command("doctor")
+				if got := fixOf(out, n.check); !slices.Equal(got, want) {
+					t.Errorf("fix\n%q, want\n%q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// The commands name the Claude Code that CLAUDE_BIN does.
+func TestDoctorFixNamesClaudeBin(t *testing.T) {
+	ready(t)
+	bin := testutil.FakeClaude(t)
+	t.Setenv("CLAUDE_BIN", bin)
+	t.Setenv("FAKECLAUDE_AUTH", `{"loggedIn": false}`)
+	_, out := command("doctor")
+	if got := fixOf(out, "Claude login"); !slices.Equal(got, []string{bin + " auth login"}) {
+		t.Errorf("fix %q", got)
+	}
+}
+
+// fixOf is the lines doctor printed under a check that is MISSING.
+func fixOf(out, check string) (fix []string) {
+	under := false
+	for _, l := range strings.Split(out, "\n") {
+		if text, ok := strings.CutPrefix(l, "         "); ok {
+			if under {
+				fix = append(fix, text)
+			}
+			continue
+		}
+		under = strings.HasPrefix(l, "MISSING  "+check+" ")
+	}
+	return fix
+}
+
+// gh hands out GITHUB_TOKEN before its login, and refuses to log in while it
+// is set.
+func TestDoctorTokenGhReadsFromTheEnvironment(t *testing.T) {
+	ready(t)
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "from-actions")
+	first(t, "gh", `echo "$GITHUB_TOKEN"`)
+	code, out := command("doctor")
+	if code != 0 {
+		t.Errorf("code %d, want 0", code)
+	}
+	wantLine(t, out, "ok GitHub token", "from GITHUB_TOKEN (read by gh)", "octocat")
+
+	account(t, 401, `{"message":"Bad credentials"}`)
+	if code, out = command("doctor"); code != 1 {
+		t.Errorf("refused: code %d, want 1", code)
+	}
+	wantLine(t, out, "MISSING GitHub token", "GitHub refuses the token of GITHUB_TOKEN (read by gh)")
+	if fix := strings.Join(fixOf(out, "GitHub token"), "\n"); !strings.Contains(fix, "unset GITHUB_TOKEN") {
+		t.Errorf("fix %q, want it to unset GITHUB_TOKEN", fix)
+	}
+}
+
+// A keychain or a login prompt can keep gh waiting for ever.
+func TestDoctorGhDoesNotAnswer(t *testing.T) {
+	sleep := pathWith(t, "sleep")
+	ready(t)
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+sleep)
+	first(t, "gh", "sleep 20; echo late")
+	old := ghTimeout
+	ghTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { ghTimeout = old })
+	start := time.Now()
+	code, out := command("doctor")
+	if code != 1 || time.Since(start) > 10*time.Second {
+		t.Errorf("code %d after %s, want 1 and no wait for gh", code, time.Since(start))
+	}
+	wantLine(t, out, "MISSING GitHub token", "gh did not answer", "keychain")
+	if fix := strings.Join(fixOf(out, "GitHub token"), "\n"); !strings.Contains(fix, "gh auth status") || !strings.Contains(fix, "GH_TOKEN") {
+		t.Errorf("fix %q", fix)
+	}
+}
+
+// run cannot start when it cannot make the folder it keeps its files in, or
+// write there. doctor says so, and makes nothing.
+func TestDoctorFolderCannotBeMade(t *testing.T) {
+	root := func() string { return filepath.Join(os.Getenv("HOME"), ".pr-review") }
+	readOnly := func(t *testing.T, dir string) {
+		t.Helper()
+		if os.Getuid() == 0 {
+			t.Skip("root may write anywhere")
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	}
+	file := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, spoil := range map[string]func(t *testing.T){
+		"a file is there":    func(t *testing.T) { file(t, root()) },
+		"home not writable":  func(t *testing.T) { readOnly(t, os.Getenv("HOME")) },
+		"home not there":     func(t *testing.T) { readOnly(t, os.Getenv("HOME")); t.Setenv("HOME", os.Getenv("HOME")+"/me") },
+		"home is a file":     func(t *testing.T) { file(t, os.Getenv("HOME")+"/me"); t.Setenv("HOME", os.Getenv("HOME")+"/me") },
+		"folder read-only":   func(t *testing.T) { readOnly(t, root()) },
+		"a file for a part":  func(t *testing.T) { file(t, filepath.Join(root(), "work")) },
+		"a link to nowhere":  func(t *testing.T) { os.Symlink("nowhere", root()) },
+		"mirrors read-only":  func(t *testing.T) { readOnly(t, filepath.Join(root(), "mirrors")) },
+		"out is a dead link": func(t *testing.T) { os.Mkdir(root(), 0o755); os.Symlink("nowhere", filepath.Join(root(), "out")) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			ready(t)
-			onSystem(t, c.goos, c.release)
-			for _, p := range []string{"git", "claude", "gh"} {
-				without(t, p)
-			}
-			t.Setenv("GH_TOKEN", "")
+			home := os.Getenv("HOME")
+			spoil(t)
+			before := tree(t, home)
 			code, out := command("doctor")
-			if code != 1 {
-				t.Errorf("code %d, want 1", code)
+			if code != 1 || strings.Contains(out, "A Round can start") {
+				t.Errorf("code %d, want 1:\n%s", code, out)
 			}
-			for _, w := range c.want {
-				if !strings.Contains(out, w) {
-					t.Errorf("lacks %q:\n%s", w, out)
-				}
+			wantLine(t, out, "MISSING disk space", ".pr-review")
+			if len(fixOf(out, "disk space")) == 0 {
+				t.Errorf("no fix:\n%s", out)
 			}
-			for _, n := range c.not {
-				if strings.Contains(out, n) {
-					t.Errorf("holds %q:\n%s", n, out)
-				}
+			if after := tree(t, home); !slices.Equal(after, before) {
+				t.Errorf("the home folder holds %q, before %q", after, before)
 			}
 		})
 	}
+}
+
+// tree lists all that is under dir.
+func tree(t *testing.T, dir string) (paths []string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+		paths = append(paths, p)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
 }
 
 func TestDoctorTakesNoArguments(t *testing.T) {

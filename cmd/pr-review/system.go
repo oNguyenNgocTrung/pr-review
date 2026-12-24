@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 	"runtime"
-	"strconv"
+	"slices"
 	"strings"
 )
 
@@ -14,7 +14,6 @@ var systemOS, osReleaseFile = runtime.GOOS, "/etc/os-release"
 type system struct {
 	os     string // runtime.GOOS
 	distro string // the ID of os-release: "ubuntu", "debian"
-	major  int    // the first number of its version
 }
 
 func thisSystem() system {
@@ -26,12 +25,8 @@ func thisSystem() system {
 	for _, l := range strings.Split(string(b), "\n") {
 		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
 		v = strings.Trim(v, `"'`)
-		switch k {
-		case "ID":
+		if k == "ID" {
 			s.distro = v
-		case "VERSION_ID":
-			v, _, _ = strings.Cut(v, ".")
-			s.major, _ = strconv.Atoi(v)
 		}
 	}
 	return s
@@ -75,7 +70,7 @@ func (s system) fix(n need, claude string) []string {
 		case needClaudeUpdate:
 			return []string{claude + " update"}
 		case needGH:
-			return append(s.aptGH(), "gh auth login")
+			return append(slices.Clone(ghRepository), "gh auth login")
 		case needGHUpdate:
 			return ghRepository
 		}
@@ -96,15 +91,8 @@ func (s system) fix(n need, claude string) []string {
 	return nil
 }
 
-// aptGH installs gh from the distribution, when its gh has gh auth token.
-func (s system) aptGH() []string {
-	if (s.distro == "ubuntu" && s.major >= 24) || (s.distro == "debian" && s.major >= 12) {
-		return []string{"sudo apt update", "sudo apt install gh"}
-	}
-	return ghRepository
-}
-
-// ghRepository installs or updates gh from GitHub's own apt repository.
+// ghRepository installs or updates gh from GitHub's own apt repository. The gh
+// that Ubuntu and Debian package themselves is not one GitHub CLI supports.
 var ghRepository = []string{
 	"sudo mkdir -p -m 755 /etc/apt/keyrings",
 	"curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null",
