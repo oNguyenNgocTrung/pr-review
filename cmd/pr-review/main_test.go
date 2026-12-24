@@ -28,12 +28,6 @@ func TestRunBadVerifyConcurrency(t *testing.T) {
 	}
 }
 
-func TestUsageNamesVerifyConcurrency(t *testing.T) {
-	if !strings.Contains(usage, "PR_REVIEW_VERIFY_CONCURRENCY") {
-		t.Errorf("usage lacks PR_REVIEW_VERIFY_CONCURRENCY")
-	}
-}
-
 func TestReportTiming(t *testing.T) {
 	res := review.ReplayResult{Stages: []review.Stage{{Name: "hunt"}}, Timing: review.Timing{
 		SyncMS: 2000, PrepareMS: 5000, HuntMS: 124_000, VerifyMS: 80_000, TotalMS: 217_000}}

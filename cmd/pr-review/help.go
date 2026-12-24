@@ -1,0 +1,190 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+)
+
+// subcommand is one command of pr-review. Its flags are described where it defines
+// them, and nowhere else: its help prints them from there.
+type subcommand struct {
+	name    string
+	summary string   // its line in the list of commands
+	usage   []string // what follows the name; one entry for each form
+	about   string
+	example string // what follows "pr-review "
+	run     func(ctx context.Context, args []string, stdout, stderr io.Writer) int
+}
+
+func commands() []subcommand {
+	return []subcommand{
+		{"run", "review a pull request", []string{"[flags] <pull request URL>", "[flags] -repo <owner>/<repo> -pr <n>"},
+			`Reviews the pull request at one commit, with your own Claude Code and GitHub
+login, and prints the path of the Review. It posts nothing without -post.`,
+			"run https://github.com/acme/app/pull/12", runCmd},
+		{"cases", "list the inline comments of another review bot", []string{"-repo <owner>/<repo> -bot <login> [flags]"},
+			"Prints one comment a line: pull request, commit, path, line, title and URL,\nseparated by tabs.",
+			"cases -repo acme/app -bot 'review-bot[bot]' -since 2026-09-01", casesCmd},
+		{"maintain", "clean up after killed runs and repack the mirrors", []string{"[flags]"},
+			"Needs no token and no network.", "maintain -older-than 24h", maintainCmd},
+		{"doctor", "check that this machine has all a Round needs", nil,
+			"Prints how to get what is missing. It changes nothing and costs nothing. Exits\nwith 0 when a Round can start.", "doctor", doctorCmd},
+		{"version", "print the version", nil, "Prints the release, or dev for a build that is not one.", "version", versionCmd},
+		{"help", "print this list, or the help of one command", []string{"[<command>]"}, "", "help run", helpCmd},
+	}
+}
+
+func findCommand(name string) (subcommand, bool) {
+	for _, c := range commands() {
+		if c.name == name {
+			return c, true
+		}
+	}
+	return subcommand{}, false
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printCommands(stderr)
+		return 1
+	}
+	name := args[0]
+	switch name {
+	case "-h", "-help", "--help":
+		name = "help"
+	case "-version", "--version":
+		name = "version"
+	}
+	c, ok := findCommand(name)
+	if !ok {
+		return unknownCommand(stderr, name)
+	}
+	return c.run(ctx, args[1:], stdout, stderr)
+}
+
+func unknownCommand(stderr io.Writer, name string) int {
+	fmt.Fprintf(stderr, "unknown command %q\nRun pr-review help for the list of commands.\n", name)
+	return 1
+}
+
+func helpCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 1 {
+		return fail(stderr, errors.New("help takes one command, such as pr-review help run"))
+	}
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
+		printCommands(stdout)
+		return 0
+	}
+	c, ok := findCommand(args[0])
+	if !ok {
+		return unknownCommand(stderr, args[0])
+	}
+	return c.run(ctx, []string{"-h"}, stdout, stderr)
+}
+
+func printCommands(w io.Writer) {
+	fmt.Fprint(w, "usage: pr-review <command> [flags]\n\ncommands:\n")
+	for _, c := range commands() {
+		fmt.Fprintf(w, "  %-10s %s\n", c.name, c.summary)
+	}
+	fmt.Fprint(w, "\nRun pr-review help <command> for its flags and an example.\n")
+}
+
+// flags are the flags of one command, and where that command prints.
+type flags struct {
+	*flag.FlagSet
+	stdout, stderr io.Writer
+}
+
+func newFlags(name string, stdout, stderr io.Writer) flags {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // parse prints the errors
+	return flags{fs, stdout, stderr}
+}
+
+// parse returns the arguments that are not flags; flags may come before or
+// after them. When ok is false the command ends with code: its help was asked
+// for, or a flag is wrong.
+func (f flags) parse(args []string) (rest []string, code int, ok bool) {
+	rest, err := parseMixed(f.FlagSet, args)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		f.printHelp(f.stdout)
+		return nil, 0, false
+	case err != nil:
+		return nil, f.bad(err.Error()), false
+	}
+	return rest, 0, true
+}
+
+// parseNoArguments is parse for a command that takes flags only.
+func (f flags) parseNoArguments(args []string) (code int, ok bool) {
+	rest, code, ok := f.parse(args)
+	if ok && len(rest) > 0 {
+		return f.bad(f.Name() + " takes no arguments"), false
+	}
+	return code, ok
+}
+
+// bad reports a wrong flag, argument or setting, with the command's help.
+func (f flags) bad(msg string) int {
+	fmt.Fprintf(f.stderr, "error: %s\n\n", msg)
+	f.printHelp(f.stderr)
+	return 1
+}
+
+func (f flags) printHelp(w io.Writer) {
+	c, _ := findCommand(f.Name())
+	forms := c.usage
+	if forms == nil {
+		forms = []string{""}
+	}
+	for i, form := range forms {
+		lead := "usage:"
+		if i > 0 {
+			lead = "      "
+		}
+		fmt.Fprintln(w, strings.TrimRight(lead+" pr-review "+c.name+" "+form, " "))
+	}
+	fmt.Fprintf(w, "\n%s\n", c.about)
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	first := true
+	f.VisitAll(func(fl *flag.Flag) {
+		if first {
+			fmt.Fprint(tw, "\nflags:\n")
+			first = false
+		}
+		value, text := flag.UnquoteUsage(fl)
+		if !strings.Contains(text, "(default") && fl.DefValue != "" && fl.DefValue != "0" && fl.DefValue != "false" {
+			text += " (default " + fl.DefValue + ")"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\n", strings.TrimRight("-"+fl.Name+" "+value, " "), text)
+	})
+	tw.Flush()
+	if c.name == "run" {
+		fmt.Fprint(w, runSettings)
+	}
+	fmt.Fprintf(w, "\nexample:\n  pr-review %s\n", c.example)
+}
+
+// runSettings is the part of run's help about the environment.
+const runSettings = `
+environment:
+  GH_TOKEN                      GitHub token (default: that of the gh login)
+  CLAUDE_BIN                    the Claude Code to run (default claude)
+  PR_REVIEW_REPOS               other repositories that may be fetched: <owner>/<repo> or
+                                <owner>/*, separated by commas
+  PR_REVIEW_COMPANIONS          companions, as -companion takes them, separated by commas
+  PR_REVIEW_LANG                Review language when neither -lang nor the repository sets it
+  PR_REVIEW_MODEL_HUNT          model of the hunt
+  PR_REVIEW_MODEL_VERIFY        model of the verify and recheck calls
+  PR_REVIEW_VERIFY_CONCURRENCY  verify calls at once, 1 to 12 (default 6)
+  PR_REVIEW_MIN_FREE_MB         free disk space a Round needs (default 2048)
+  PR_REVIEW_PROMPTS_DIR         prompts to use instead of the built-in ones
+  USAGE_PAUSE_PERCENT           stop at this much of a Claude usage limit (default 95, 0 never)
+`

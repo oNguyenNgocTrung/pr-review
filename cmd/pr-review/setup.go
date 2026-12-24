@@ -100,9 +100,9 @@ type storage struct{ out, work, mirror string }
 // storageFlags adds -out, -work and -mirror to fs.
 func storageFlags(fs *flag.FlagSet) *storage {
 	s := &storage{}
-	fs.StringVar(&s.out, "out", "", "output directory (default ~/.pr-review/out)")
-	fs.StringVar(&s.work, "work", "", "work directory for Workspaces (default ~/.pr-review/work)")
-	fs.StringVar(&s.mirror, "mirror", "", "directory of the repositories' bare mirrors (default ~/.pr-review/mirrors)")
+	fs.StringVar(&s.out, "out", "", "`<folder>` for Reviews and other results (default ~/.pr-review/out)")
+	fs.StringVar(&s.work, "work", "", "`<folder>` for Workspaces (default ~/.pr-review/work)")
+	fs.StringVar(&s.mirror, "mirror", "", "`<folder>` for the mirrors of repositories (default ~/.pr-review/mirrors)")
 	return s
 }
 

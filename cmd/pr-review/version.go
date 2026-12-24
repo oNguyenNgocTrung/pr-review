@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"runtime/debug"
@@ -10,13 +11,9 @@ import (
 // version is the tag of a released binary. scripts/build-release.sh sets it.
 var version string
 
-func versionCmd(args []string, stdout, stderr io.Writer) int {
-	fs := newFlags("version", stderr)
-	if err := fs.Parse(args); err != nil {
-		return 1
-	}
-	if fs.NArg() > 0 {
-		return bad(stderr, "version takes no arguments")
+func versionCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
+	if code, ok := newFlags("version", stdout, stderr).parseNoArguments(args); !ok {
+		return code
 	}
 	fmt.Fprintln(stdout, versionText())
 	return 0

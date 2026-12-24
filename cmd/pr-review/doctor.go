@@ -33,12 +33,8 @@ type doctor struct {
 }
 
 func doctorCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := newFlags("doctor", stderr)
-	if err := fs.Parse(args); err != nil {
-		return 1
-	}
-	if fs.NArg() > 0 {
-		return bad(stderr, "doctor takes no arguments")
+	if code, ok := newFlags("doctor", stdout, stderr).parseNoArguments(args); !ok {
+		return code
 	}
 	st, wrong := readSettings()
 	d := &doctor{out: stdout, system: thisSystem(), settings: st}
