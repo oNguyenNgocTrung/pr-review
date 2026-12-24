@@ -9,6 +9,9 @@
 // https://github.com/acme/app/pull/12, or -repo <owner>/<repo> -pr <n>. Flags
 // may come before or after the URL.
 //
+// run needs Claude Code and git 2.45 or later, and stops before it reaches the
+// network when one is missing.
+//
 // run and maintain keep everything under ~/.pr-review: Reviews, Transcripts
 // and the records of posted Rounds in out, Workspaces in work, the
 // repositories' bare mirrors in mirrors. -out, -work and -mirror each move
@@ -68,7 +71,8 @@ const usage = `usage:
   pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
   pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 
-run also takes -repo <owner>/<repo> -pr <n> instead of the URL.
+run also takes -repo <owner>/<repo> -pr <n> instead of the URL. It needs Claude
+Code and git 2.45 or later.
 Everything is kept under ~/.pr-review: Reviews in out (-out), Workspaces in work
 (-work), repositories in mirrors (-mirror).
 
@@ -178,6 +182,13 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := dirs.fillDefaults(); err != nil {
 		return fail(stderr, err)
 	}
+	claudeBin, err := findClaude()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := checkGit(ctx); err != nil {
+		return fail(stderr, err)
+	}
 	c, err := client(ctx)
 	if err != nil {
 		return fail(stderr, err)
@@ -247,7 +258,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Client:     c,
 		Allow:      tn.allowed(t.Owner, t.Repo),
 		RemoteBase: remoteBase,
-		Runner:     claude.Runner{Bin: env("CLAUDE_BIN", "claude"), PausePercent: pausePercent},
+		Runner:     claude.Runner{Bin: claudeBin, PausePercent: pausePercent},
 		PromptsDir: env("PR_REVIEW_PROMPTS_DIR", ""),
 		Models:     tn.models,
 		WorkDir:    dirs.work,

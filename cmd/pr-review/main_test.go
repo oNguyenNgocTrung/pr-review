@@ -262,7 +262,8 @@ func TestRunPostRounds(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("GH_TOKEN", "tok")
 	t.Setenv("PR_REVIEW_MIN_FREE_MB", "1")
-	t.Setenv("CLAUDE_BIN", "/nonexistent/claude")
+	called := filepath.Join(t.TempDir(), "called")
+	t.Setenv("CLAUDE_BIN", script(t, "claude", "touch '"+called+"'"))
 
 	dir := t.TempDir()
 	target := review.Target{Owner: "o", Repo: "r", Number: 7, SHA: sha1}
@@ -292,5 +293,8 @@ func TestRunPostRounds(t *testing.T) {
 	}
 	if code, out := cmd("-post"); code != 1 || posts != 1 || !strings.Contains(out, "no saved result, reviewing now and posting") {
 		t.Errorf("new commit: code %d, %d posts:\n%s", code, posts, out)
+	}
+	if _, err := os.Stat(called); err == nil {
+		t.Error("claude was called")
 	}
 }

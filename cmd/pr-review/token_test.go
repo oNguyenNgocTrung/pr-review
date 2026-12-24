@@ -30,7 +30,7 @@ func TestTokenSources(t *testing.T) {
 	const loggedIn = `[ "$1 $2" = "auth token" ] || exit 9
 [ -n "${GH_TOKEN+set}" ] && { echo "$GH_TOKEN"; exit 0; }
 printf '  from-gh\n\n'`
-	commands := [][]string{{"run", "https://github.com/acme/app/pull/12"}, {"cases", "-repo", "acme/app"}}
+	commands := [][]string{{"run", prURL}, {"cases", "-repo", "acme/app"}}
 	for _, c := range []struct{ env, gh, want string }{
 		{"from-env", loggedIn, "from-env"},
 		{" from-env\n", "exit 1", "from-env"},
@@ -63,7 +63,7 @@ func TestNoToken(t *testing.T) {
 		} else {
 			t.Setenv("PATH", pathWith(t, "git"))
 		}
-		for _, args := range [][]string{{"run", "https://github.com/acme/app/pull/12"}, {"cases", "-repo", "acme/app"}} {
+		for _, args := range [][]string{{"run", prURL}, {"cases", "-repo", "acme/app"}} {
 			code, out := command(args...)
 			if code != 1 || strings.Count(out, "error:") != 1 || !strings.Contains(out, "GH_TOKEN") || !strings.Contains(out, "gh auth login") {
 				t.Errorf("%s, %s: code %d, want one error naming GH_TOKEN and gh auth login:\n%s", name, args[0], code, out)

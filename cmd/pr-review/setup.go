@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/oNguyenNgocTrung/pr-review/review"
@@ -75,6 +77,46 @@ func (s *storage) fillDefaults() error {
 		if *part == "" {
 			*part = filepath.Join(home, ".pr-review", name)
 		}
+	}
+	return nil
+}
+
+// findClaude is the absolute path of the claude binary: CLAUDE_BIN, or claude
+// on PATH. Absolute, since Claude runs in the Workspace.
+func findClaude() (string, error) {
+	name := env("CLAUDE_BIN", "claude")
+	bin, err := exec.LookPath(name)
+	if err == nil {
+		bin, err = filepath.Abs(bin)
+	}
+	if err != nil {
+		return "", fmt.Errorf("cannot run %q (%w): install Claude Code (https://claude.com/claude-code), or set CLAUDE_BIN to its path", name, err)
+	}
+	return bin, nil
+}
+
+var gitVersionRe = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
+
+// checkGit fails unless git is 2.45 or later, which review.Mirror needs. The
+// review package checks it too, but only after its first request to GitHub.
+func checkGit(ctx context.Context) error {
+	const install = "install git 2.45 or later (https://git-scm.com/downloads)"
+	b, err := exec.CommandContext(ctx, "git", "version").Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return errors.New("git is not installed: " + install)
+	}
+	if err != nil {
+		return fmt.Errorf("git version failed (%w): %s", err, install)
+	}
+	out := strings.TrimSpace(string(b))
+	m := gitVersionRe.FindStringSubmatch(out)
+	if m == nil {
+		return fmt.Errorf("git version printed %q: %s", out, install)
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	if major < 2 || (major == 2 && minor < 45) {
+		return fmt.Errorf("git %d.%d is too old: %s", major, minor, install)
 	}
 	return nil
 }

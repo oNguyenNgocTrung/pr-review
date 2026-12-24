@@ -10,6 +10,8 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
 )
 
+const prURL = "https://github.com/acme/app/pull/12"
+
 func TestRunNamesThePullRequest(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("GH_TOKEN", "tok")
@@ -19,20 +21,19 @@ func TestRunNamesThePullRequest(t *testing.T) {
 		asked = append(asked, r.URL.Path)
 		http.NotFound(w, r)
 	})
-	const url = "https://github.com/acme/app/pull/12"
 	for _, args := range [][]string{
-		{url},
-		{url + "/"},
-		{url + "/files"},
-		{url + "/files?diff=split#discussion_r1"},
-		{url + "?diff=split"},
-		{url + "#discussion_r1"},
-		{url, "-observe"},
-		{"-observe", url},
-		{"-observe", url, "-keep"},
+		{prURL},
+		{prURL + "/"},
+		{prURL + "/files"},
+		{prURL + "/files?diff=split#discussion_r1"},
+		{prURL + "?diff=split"},
+		{prURL + "#discussion_r1"},
+		{prURL, "-observe"},
+		{"-observe", prURL},
+		{"-observe", prURL, "-keep"},
 		{"-repo", "acme/app", "-pr", "12"},
-		{url, "-repo", "acme/app", "-pr", "12"},
-		{"-repo", "Acme/App", url},
+		{prURL, "-repo", "acme/app", "-pr", "12"},
+		{"-repo", "Acme/App", prURL},
 	} {
 		asked = nil
 		code, out := command(append([]string{"run"}, args...)...)
@@ -54,7 +55,7 @@ func TestRunReadsFlagsAfterTheURL(t *testing.T) {
 		{[]string{"-post", "-round", "2"}, "leave out -round"},
 		{[]string{"-nonsense"}, "flag provided but not defined: -nonsense"},
 	} {
-		code, out := command(append([]string{"run", "https://github.com/acme/app/pull/12"}, c.args...)...)
+		code, out := command(append([]string{"run", prURL}, c.args...)...)
 		if code != 1 || !strings.Contains(out, c.msg) {
 			t.Errorf("%q: code %d, want 1 and %q:\n%s", c.args, code, c.msg, out)
 		}
@@ -64,7 +65,7 @@ func TestRunReadsFlagsAfterTheURL(t *testing.T) {
 func TestRunRefusesABadPullRequest(t *testing.T) {
 	clearEnv(t)
 	noGitHub(t)
-	const url, notPR = "https://github.com/acme/app/pull/12", "is not a pull request URL"
+	const prURL, notPR = prURL, "is not a pull request URL"
 	for _, c := range []struct {
 		args []string
 		msg  string
@@ -84,10 +85,10 @@ func TestRunRefusesABadPullRequest(t *testing.T) {
 		{[]string{"ftp://github.com/acme/app/pull/12"}, notPR},
 		{[]string{"acme/app"}, notPR},
 		{[]string{"-repo", "acme/app", "-pr", "12", "extra"}, notPR},
-		{[]string{url, url}, "one pull request"},
-		{[]string{url, "-repo", "acme/api"}, "-repo acme/api"},
-		{[]string{"-pr", "13", url}, "-pr 13"},
-		{[]string{"-pr", "0", url}, "-pr 0"},
+		{[]string{prURL, prURL}, "one pull request"},
+		{[]string{prURL, "-repo", "acme/api"}, "-repo acme/api"},
+		{[]string{"-pr", "13", prURL}, "-pr 13"},
+		{[]string{"-pr", "0", prURL}, "-pr 0"},
 		{[]string{"-repo", "acme/app"}, "-pr and -round must be positive"},
 	} {
 		code, out := command(append([]string{"run"}, c.args...)...)

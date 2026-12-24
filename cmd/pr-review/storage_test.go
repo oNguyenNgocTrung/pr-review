@@ -149,8 +149,8 @@ func TestNoHomeDirectory(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("GH_TOKEN", "tok")
 	for _, args := range [][]string{
-		{"run", "https://github.com/acme/app/pull/12"},
-		{"run", "https://github.com/acme/app/pull/12", "-out", t.TempDir()},
+		{"run", prURL},
+		{"run", prURL, "-out", t.TempDir()},
 		{"maintain"},
 	} {
 		code, out := command(args...)
