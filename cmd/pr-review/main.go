@@ -450,7 +450,7 @@ func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return bad(stderr, "maintain takes no arguments")
 	}
 	if *olderThan < review.MinSweepAge {
-		return bad(stderr, fmt.Sprintf("-older-than must be at least %s: a running Round's Workspace stops changing once it is written", review.MinSweepAge))
+		return bad(stderr, fmt.Sprintf("-older-than must be at least %s: a running Round may leave its Workspace unchanged for up to %s", review.MinSweepAge, review.HuntTimeout))
 	}
 	if err := dirs.fillDefaults(); err != nil {
 		return fail(stderr, err)

@@ -424,6 +424,7 @@ func (s *contextSet) materialize(ctx context.Context, mount string, open func(co
 			}
 		}
 	}()
+	touchWorkspace(s.ws)
 	src, err = open(ctx)
 	if errors.Is(err, ErrNoCommitBefore) {
 		return 0, src, err

@@ -30,10 +30,16 @@ var (
 )
 
 // MinSweepAge is the smallest age SweepWorkspaces, SweepTempFiles and
-// Mirror.RemoveFetchLeftovers accept: a Workspace's modification time stops
-// changing once Prepare has written it, so a smaller age could take a
-// running Round's Workspace.
+// Mirror.RemoveFetchLeftovers accept. It is above HuntTimeout, the longest a
+// running Round goes without touchWorkspace, so its Workspace is never taken.
 const MinSweepAge = time.Hour
+
+// touchWorkspace marks the Workspace ws as in use now, for SweepWorkspaces.
+// Best effort: when it fails, what is about to use ws finds out why.
+func touchWorkspace(ws string) {
+	now := time.Now()
+	_ = os.Chtimes(ws, now, now)
+}
 
 // freeBytes returns the bytes an unprivileged process may still write on the
 // file system holding dir, which must exist.
@@ -236,9 +242,10 @@ func copyCapped(src, dst string) (copied bool, err error) {
 // "-", 19 digits or more) and whose modification time is before
 // now - olderThan. Nothing else is touched: no other name, no regular file,
 // no symlink (never followed), never workDir itself. olderThan must be at
-// least MinSweepAge and exceed the longest Round, so a running Round's
-// Workspace is never taken. It
-// returns the paths removed; a missing workDir is not an error.
+// least MinSweepAge: a running Round touches its Workspace before each Claude
+// call and each load of a companion or submodule (see touchWorkspace), so its
+// Workspace is never taken. It returns the paths removed; a missing workDir is
+// not an error.
 func SweepWorkspaces(workDir string, olderThan time.Duration, now time.Time) (removed []string, err error) {
 	if olderThan < MinSweepAge {
 		return nil, fmt.Errorf("review: sweep: age %s is under %s", olderThan, MinSweepAge)

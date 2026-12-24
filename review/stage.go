@@ -51,7 +51,8 @@ type stageCall struct {
 // runStage makes the call c through r and writes every stream event to
 // c.transcript, one JSON object per line, even when the call fails. err says
 // why the Result is not a usable Outcome (see runFailure), or that the
-// Transcript could not be written; Stage.Err holds the same text.
+// Transcript could not be written; Stage.Err holds the same text. The
+// Workspace is marked as in use first (see touchWorkspace).
 func runStage(ctx context.Context, r claude.Runner, c stageCall) (Stage, claude.Result, error) {
 	st := Stage{Name: c.name, Model: c.spec.Model, Transcript: c.transcript, Tools: []string{}}
 	fail := func(err error) error {
@@ -65,6 +66,7 @@ func runStage(ctx context.Context, r claude.Runner, c stageCall) (Stage, claude.
 	}
 	seen := map[string]bool{}
 	var writeErr error
+	touchWorkspace(c.spec.Workspace)
 	res := r.Run(ctx, c.spec, func(line json.RawMessage) {
 		if _, err := tf.Write(append(line, '\n')); err != nil && writeErr == nil {
 			writeErr = err
