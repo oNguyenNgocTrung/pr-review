@@ -250,8 +250,8 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 // when it can be posted as it is: same commit, base branch and mode, run with
 // the same previous and withdrawn Findings, no forbidden tool used, and the
 // setting of the Review language it was made with is what p.Lang and the
-// reviewed repository's file give now. A
-// Reply written since does not count: what was read is what is posted. nil
+// reviewed repository's file give now; Language.Source of the returned result
+// says what decides it now. A Reply written since does not count: what was read is what is posted. nil
 // means the Round must be run.
 func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 	key := plan.Target.Key(plan.Round)
@@ -275,27 +275,27 @@ func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 		!slices.Equal(res.WithdrawnIDs, settledIDs(plan.Withdrawn)) {
 		return nil, nil
 	}
-	same, err := p.sameLanguage(plan, res)
-	if err != nil || !same {
+	set, file, err := p.languageNow(plan, res)
+	if err != nil || !strings.EqualFold(set.Value.String(), res.Language.Setting) {
 		return nil, err
 	}
+	res.Language.Source, res.Language.File = set.Source, file
 	return &res, nil
 }
 
-// sameLanguage says whether the setting of the Review language now is the one
-// res was made with. The repository's file is read again only when it can
-// matter: no Override, and another base commit than res's. A result saved before
-// the setting was recorded never matches.
-func (p LocalPoster) sameLanguage(plan PostPlan, res ReplayResult) (bool, error) {
-	file := res.Language.File
+// languageNow is the setting of the Review language a Round run now would
+// have, and what the repository's file says. The file is read again only when
+// it can matter: no Override, and another base commit than that of res, a
+// result whose setting is recorded.
+func (p LocalPoster) languageNow(plan PostPlan, res ReplayResult) (set LanguageSetting, file FileLanguage, err error) {
+	file = res.Language.File
 	if p.Lang.Override == (Language{}) && res.BaseSHA != plan.baseSHA && plan.fileLanguage != nil && res.Language.Setting != "" {
-		var err error
 		if file, err = plan.fileLanguage(); err != nil {
-			return false, fmt.Errorf("review: post: read %s: %w", companionConfigPath, err)
+			return set, file, fmt.Errorf("review: post: read %s: %w", companionConfigPath, err)
 		}
 	}
-	set, _ := ResolveLanguage(p.Lang, file)
-	return strings.EqualFold(set.Value.String(), res.Language.Setting), nil
+	set, _ = ResolveLanguage(p.Lang, file)
+	return set, file, nil
 }
 
 func priorIDs(ps []PriorFinding) []string {

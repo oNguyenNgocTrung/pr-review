@@ -90,10 +90,12 @@ func TestPostTheSavedLanguageOnly(t *testing.T) {
 		calls       int // to claude, over both runs
 		line        string
 	}{
-		"other flag":     {"", nil, []string{"-lang", "vi"}, 2, "vi (from -lang)"},
-		"other variable": {"vi", nil, nil, 2, "vi (from PR_REVIEW_LANG)"},
-		"same flag":      {"", []string{"-lang", "vi"}, []string{"-lang", "vi"}, 1, "vi (from -lang)"},
-		"no setting":     {"", nil, nil, 1, "Vietnamese (auto: from the pull request)"},
+		"other flag":       {"", nil, []string{"-lang", "vi"}, 2, "vi (from -lang)"},
+		"other variable":   {"vi", nil, nil, 2, "vi (from PR_REVIEW_LANG)"},
+		"same flag":        {"", []string{"-lang", "vi"}, []string{"-lang", "vi"}, 1, "vi (from -lang)"},
+		"same by variable": {"vi", []string{"-lang", "vi"}, nil, 1, "vi (from PR_REVIEW_LANG)"},
+		"auto by flag":     {"", nil, []string{"-lang", "auto"}, 1, "Vietnamese (auto, set by -lang: from the pull request)"},
+		"no setting":       {"", nil, nil, 1, "Vietnamese (auto: from the pull request)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := reviewable(t)
