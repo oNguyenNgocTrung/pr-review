@@ -26,7 +26,7 @@ You do not have to check this list by hand: [`pr-review doctor`](#check) says wh
 | You need | Why | macOS ([Homebrew](https://brew.sh)) | Ubuntu |
 |---|---|---|---|
 | git 2.45 or later | Fetches the code under review | `brew install git` | 22.04 and 24.04 ship an older one: [install git from its PPA](#git-on-ubuntu) |
-| [Claude Code](https://code.claude.com/docs/en/setup), with the `--restricted`, `--tools` and `--json-schema` flags. Tested with 2.1.354 | Does the review | `brew install --cask claude-code`. To update: `brew upgrade claude-code` (or `claude-code@latest`, if that is your cask), or `claude update` for a native install | `curl -fsSL https://claude.ai/install.sh \| bash`. To update: `claude update` |
+| [Claude Code](https://code.claude.com/docs/en/setup) 2.1.354 or later, which the default model needs, with the `--restricted`, `--tools` and `--json-schema` flags. `doctor` checks the flags, not the version | Does the review | `brew install --cask claude-code`. To update: `brew upgrade claude-code` (or `claude-code@latest`, if that is your cask), or `claude update` for a native install | `curl -fsSL https://claude.ai/install.sh \| bash`. To update: `claude update` |
 | A GitHub token: the login of the [GitHub CLI](https://cli.github.com), or `GH_TOKEN` | Reads the pull request, and posts the Review if you ask | `brew install gh` | [Install gh from GitHub's own repository](#github-cli-on-ubuntu); the one Ubuntu packages is old or broken |
 | 2.5 GB of free disk space | Holds the code during a Round | | |
 | `curl`, `tar`, and `sha256sum` or `shasum`, only to install | Download and check the binary | Part of macOS | `sudo apt install curl`; the others are part of Ubuntu |
@@ -224,7 +224,9 @@ A Round makes several Claude calls, each with its own limits:
 
 So the limits add up to 34 USD for a first Round, and 58 USD for a later one with 12 Findings to recheck. These are ceilings, not typical costs.
 
-Both models are `claude-opus-5-5` by default. You can choose others in the [settings](#settings).
+Both models are `claude-opus-5-6` by default. You can choose others in the [settings](#settings).
+
+Opus 5.6 is not available to every organisation with zero data retention. Claude Code's message for this is `In order to access this model, your organization or workspace must have data retention enabled.` If your organisation cannot use it, set both `PR_REVIEW_MODEL_HUNT` and `PR_REVIEW_MODEL_VERIFY` to `claude-opus-5-5`.
 
 The tool is built not to spend paid extra usage. It ends a Round at its first Claude calls when a usage limit is already 95% used, and it stops any call as soon as Claude Code reports that extra usage is paying for it. A Round stopped this way writes no Review. Change the threshold with `USAGE_PAUSE_PERCENT`; `0` turns both checks off.
 
@@ -320,8 +322,8 @@ All settings are environment variables, and all are optional.
 | `PR_REVIEW_REPOS` | the repository under review | Companion and submodule repositories the tool may also fetch, separated by commas: `acme/api`, or `acme/*` for every repository of an owner |
 | `PR_REVIEW_COMPANIONS` | | Companions to load, separated by commas, in the form of `-companion`. Each must also be in `PR_REVIEW_REPOS` |
 | `PR_REVIEW_LANG` | `auto` | Review language when neither `-lang` nor the reviewed repository sets it |
-| `PR_REVIEW_MODEL_HUNT` | `claude-opus-5-5` | Model of the hunt |
-| `PR_REVIEW_MODEL_VERIFY` | `claude-opus-5-5` | Model of the verify and recheck calls |
+| `PR_REVIEW_MODEL_HUNT` | `claude-opus-5-6` | Model of the hunt |
+| `PR_REVIEW_MODEL_VERIFY` | `claude-opus-5-6` | Model of the verify and recheck calls |
 | `PR_REVIEW_VERIFY_CONCURRENCY` | `6` | Verify or recheck calls running at once, 1 to 12 |
 | `USAGE_PAUSE_PERCENT` | `95` | Usage level, 0 to 100, at which the tool stops. `0` turns the usage checks off |
 | `PR_REVIEW_MIN_FREE_MB` | `2048` | Free disk space needed to start, on top of 512 MB for the Round |
