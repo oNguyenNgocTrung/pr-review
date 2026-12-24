@@ -1,0 +1,314 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
+	"github.com/oNguyenNgocTrung/pr-review/review"
+)
+
+// bareRepo makes <base>/<name>.git with two commits, the second changing
+// app/a.rb, and returns both commits. files are more files of both, as path
+// then content.
+func bareRepo(t *testing.T, base, name string, files ...string) (first, second string) {
+	t.Helper()
+	src := t.TempDir()
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", src, "-c", "user.name=t", "-c", "user.email=t@example.com",
+			"-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+			// One date for all: a companion is read as of the reviewed commit's.
+			"GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(content string) string {
+		if err := os.MkdirAll(filepath.Join(src, "app"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "app", "a.rb"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "app/a.rb")
+		git("commit", "-qm", "change")
+		return git("rev-parse", "HEAD")
+	}
+	git("init", "-q", "-b", "main")
+	for i := 0; i+1 < len(files); i += 2 {
+		p := filepath.Join(src, files[i])
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(files[i+1]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", files[i])
+	}
+	first, second = commit("puts 'page 1'\n"), commit("puts 'page 2'\n")
+	bare := filepath.Join(base, name+".git")
+	git("clone", "-q", "--bare", src, bare)
+	for _, k := range []string{"uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"} {
+		if out, err := exec.Command("git", "-C", bare, "config", k, "true").CombinedOutput(); err != nil {
+			t.Fatalf("git config: %v: %s", err, out)
+		}
+	}
+	return first, second
+}
+
+// TestRunWithBuiltinPrompts runs a whole Round through the command, with a
+// fake GitHub, local repositories and a fake claude, from a directory that
+// holds no prompts. PR_REVIEW_REPOS unset, a companion is refused; listed, it
+// is loaded. PR_REVIEW_PROMPTS_DIR replaces the built-in prompts.
+func TestRunWithBuiltinPrompts(t *testing.T) {
+	record := reviewable(t).record
+	t.Setenv("GH_TOKEN", "tok-under-test")
+
+	// runs the command and returns its output and the call it made to claude.
+	round := func() (string, testutil.Call) {
+		t.Helper()
+		if err := os.RemoveAll(record + ".calls"); err != nil {
+			t.Fatal(err)
+		}
+		code, out := command("run", "-repo", "acme/app", "-pr", "7", "-companion", "acme/api:api")
+		if code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		calls := testutil.ReadCalls(t, record)
+		if len(calls) != 1 {
+			t.Fatalf("%d calls to claude, want the hunt only", len(calls))
+		}
+		return out, calls[0]
+	}
+	systemPrompt := func(c testutil.Call) string {
+		return c.Args[slices.Index(c.Args, "--append-system-prompt")+1]
+	}
+
+	out, call := round()
+	if sys := systemPrompt(call); !strings.HasPrefix(sys, "You are the first stage of a pull request review.") ||
+		!strings.Contains(sys, "Lessons from past misses") {
+		t.Errorf("system prompt is not the built-in one: %.200q", sys)
+	}
+	if strings.Contains(strings.Join(append(call.Args, call.Env...), "\n"), "tok-under-test") {
+		t.Error("the token reached the claude process")
+	}
+	if !strings.Contains(out, `companion "api" not loaded: "repository not allowed"`) {
+		t.Errorf("a companion outside PR_REVIEW_REPOS was not refused:\n%s", out)
+	}
+
+	t.Setenv("PR_REVIEW_REPOS", "acme/api")
+	dir := t.TempDir()
+	for name, text := range map[string]string{"SKILL.md": "---\nmax-budget: 1\n---\nMy hunt.\n", "verify.md": "v", "recheck.md": "r"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PR_REVIEW_PROMPTS_DIR", dir)
+	out, call = round()
+	if sys := systemPrompt(call); sys != "My hunt.\n" {
+		t.Errorf("system prompt = %.200q, want the one of PR_REVIEW_PROMPTS_DIR", sys)
+	}
+	if !strings.Contains(out, `companion "api" acme/api@`) {
+		t.Errorf("the companion on PR_REVIEW_REPOS was not loaded:\n%s", out)
+	}
+}
+
+// pullRequest7 is what reviewable sets up.
+type pullRequest7 struct {
+	record  string   // of the calls to claude, see testutil.ReadCalls
+	mayPost bool     // else a request that only -post makes fails the test
+	posted  []string // the bodies
+	inline  []string // the bodies of all inline comments posted
+	base    string   // the base commit GitHub gives
+	head    string   // the head commit GitHub gives; see push
+	repo    string   // the bare repository of acme/app
+	// configStatus is the answer to a read of the base commit's .github; 0:
+	// the read fails the test.
+	configStatus int
+}
+
+// push adds a commit that appends to app/a.rb and makes it the head.
+func (f *pullRequest7) push(t *testing.T) {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "src")
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("clone", "-q", f.repo, src)
+	if err := os.WriteFile(filepath.Join(src, "app", "a.rb"), []byte("puts 'page 2'\nputs 'page 3'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("-C", src, "commit", "-qam", "more")
+	git("-C", src, "push", "-q", "origin", "main")
+	f.head = git("-C", src, "rev-parse", "HEAD")
+}
+
+// answers makes claude answer the hunt with data and the verify call of
+// candidates/<n>.json with verdicts[n-1]. A recheck call then has no answer
+// until one is added (see recheckAnswers).
+func (f *pullRequest7) answers(t *testing.T, data map[string]any, verdicts ...review.Verdict) {
+	t.Helper()
+	dir := t.TempDir()
+	writeAnswer(t, dir, "hunt.json", data)
+	for i, v := range verdicts {
+		writeAnswer(t, dir, fmt.Sprintf("verify-%d.json", i+1), v)
+	}
+	t.Setenv("FAKECLAUDE_OUTCOME_DIR", dir)
+}
+
+// recheckAnswers makes claude answer the recheck call of prior/<n>.json with
+// rechecks[n]. Call it after answers.
+func (f *pullRequest7) recheckAnswers(t *testing.T, rechecks ...review.Recheck) {
+	t.Helper()
+	for i, r := range rechecks {
+		writeAnswer(t, os.Getenv("FAKECLAUDE_OUTCOME_DIR"), fmt.Sprintf("recheck-%d.json", i), r)
+	}
+}
+
+// writeAnswer writes a success Outcome with data as dir/name.
+func writeAnswer(t *testing.T, dir, name string, data any) {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"status": "success", "summary": "done", "data": data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reviewable makes pull request 7 of acme/app ready to review: a fake GitHub,
+// local remotes of acme/app and acme/api, a fake claude whose hunt finds
+// nothing and writes in Vietnamese, a HOME of its own and an empty working
+// directory. files are more files of acme/app (see bareRepo).
+func reviewable(t *testing.T, files ...string) *pullRequest7 {
+	t.Helper()
+	clearEnv(t)
+	f := &pullRequest7{}
+	remotes := t.TempDir()
+	base, head := bareRepo(t, remotes, "acme/app", files...)
+	f.base, f.head, f.repo = base, head, filepath.Join(remotes, "acme/app.git")
+	bareRepo(t, remotes, "acme/api")
+	fakeGitHub(t, remotes, func(w http.ResponseWriter, r *http.Request) {
+		const pull = "/repos/acme/app/pulls/7"
+		var v any
+		switch what := r.Method + " " + r.URL.Path; {
+		case what == "GET "+pull:
+			v = map[string]any{"number": 7, "state": "open", "title": "T",
+				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": f.head}}
+		case f.configStatus != 0 && what == "GET /repos/acme/app/contents/.github":
+			w.WriteHeader(f.configStatus)
+			return
+		case f.mayPost && what == "GET /user":
+			v = map[string]any{"login": "me"}
+		case f.mayPost && what == "GET "+pull+"/reviews":
+			reviews := []any{}
+			for i, body := range f.posted {
+				reviews = append(reviews, map[string]any{"id": 5 + i, "body": body, "user": map[string]any{"login": "me", "type": "User"}})
+			}
+			v = reviews
+		case f.mayPost && what == "GET "+pull+"/comments":
+			v = []any{}
+		case f.mayPost && what == "POST "+pull+"/reviews":
+			var b struct {
+				Body     string
+				Comments []struct{ Body string }
+			}
+			json.NewDecoder(r.Body).Decode(&b)
+			f.posted = append(f.posted, b.Body)
+			for _, c := range b.Comments {
+				f.inline = append(f.inline, c.Body)
+			}
+			v = map[string]any{"id": 4 + len(f.posted), "html_url": "https://github.com/acme/app/pull/7#r5"}
+		default:
+			t.Errorf("unexpected request %s", what)
+		}
+		json.NewEncoder(w).Encode(v)
+	})
+
+	outcome := filepath.Join(t.TempDir(), "outcome.json")
+	if err := os.WriteFile(outcome, []byte(`{"status":"success","summary":"done","data":
+		{"language":"Vietnamese","summary":"Prints 2.","diagram":"","candidates":[],"pre_existing":[]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var bin string
+	bin, f.record = testutil.FakeClaudeRecording(t)
+	t.Setenv("FAKECLAUDE_OUTCOME_FILE", outcome)
+	t.Setenv("CLAUDE_BIN", bin)
+	t.Setenv("PR_REVIEW_MIN_FREE_MB", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	return f
+}
+
+// A later Round prints its recheck calls as their own count, and names the
+// Transcripts of all three kinds of call.
+func TestRunPrintsTheStagesOfALaterRound(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	f.mayPost = true
+	quote := func(line int, text string) []review.Evidence {
+		return []review.Evidence{{Path: "app/a.rb", Line: line, Quote: text}}
+	}
+	confirmed := review.Verdict{Verdict: "confirmed", Severity: "P1", Reason: "r", Problem: "p", Breaks: "b", Fix: "f", Reach: "GET /",
+		Evidence: quote(1, "puts 'page 2'")}
+	f.answers(t, huntAnswer("English", "s", [2]string{"Wrong page", "No newline"}), confirmed, confirmed)
+	code, out := command("run", pr7URL, "-post")
+	if code != 0 || len(f.posted) != 1 || !strings.Contains(out, "\nstages    3 (1 hunt, 0 recheck, 2 verify), 0 failed\n") {
+		t.Fatalf("round 1: code %d, %d Reviews:\n%s", code, len(f.posted), out)
+	}
+
+	f.push(t)
+	hunt := huntAnswer("English", "s", [2]string{"", ""})
+	hunt["candidates"] = []review.Candidate{{ID: "three", Severity: "P1", Kind: "bug", Title: "Skips page 4", Path: "app/a.rb", Line: 2, Claim: "c"}}
+	f.answers(t, hunt, review.Verdict{Verdict: "refuted", Reason: "r", Severity: "none"})
+	open := review.Recheck{Status: "open", Reason: "r", Path: "app/a.rb", Line: 1, Evidence: quote(1, "puts 'page 2'")}
+	f.recheckAnswers(t, open, open)
+	code, out = command("run", pr7URL)
+	if code != 0 || !strings.Contains(out, "\nstages    4 (1 hunt, 2 recheck, 1 verify), 0 failed\n") {
+		t.Fatalf("round 2: code %d:\n%s", code, out)
+	}
+	_, names, _ := strings.Cut(out, "\ntranscripts ")
+	names, _, _ = strings.Cut(names, "\n")
+	prefix, ok := strings.CutSuffix(names, ".{hunt,recheck-<n>,verify-<n>}.jsonl")
+	if !ok {
+		t.Fatalf("transcripts %s", names)
+	}
+	for _, n := range []string{"hunt", "recheck-0", "recheck-1", "verify-1"} {
+		if _, err := os.Stat(prefix + "." + n + ".jsonl"); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestRunRefusesImpossibleRepo(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("GH_TOKEN", "")
+	for _, repo := range []string{"", "app", "acme/", "/app", "acme/app/x", "acme/*", "acme/..", "a_b/app", "acme/app#1"} {
+		for _, args := range [][]string{{"run", "-pr", "1"}, {"cases"}} {
+			var out bytes.Buffer
+			code := run(context.Background(), append(args, "-repo", repo), &out, &out)
+			if code != 1 || !strings.Contains(out.String(), "-repo must be owner/repo") {
+				t.Errorf("%v -repo %q: code %d, %s", args, repo, code, out.String())
+			}
+		}
+	}
+}

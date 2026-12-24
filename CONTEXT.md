@@ -1,0 +1,75 @@
+# Glossary
+
+The words this tool uses in its output, documentation and code. Each has one meaning.
+
+## Reviewing
+
+**Round**: one review of one pull request at one commit. A pull request can have many Rounds, numbered from 1.
+
+**Review**: the result of a Round: a score, the Findings and a summary. It is written to a file, and posted on the pull request only when asked. A posted Review is never edited.
+
+**Candidate**: a claim that something is wrong, made by the hunt and not yet checked. It is not a Finding.
+
+**Finding**: a problem that was confirmed and passed the evidence gate. It has a place in the code and says what breaks. It stays open until it is fixed or withdrawn.
+
+**Rejected**: a Candidate that is not reported: refuted with a reason, confirmed but rated not worth reporting when the hunt called it P2, or about a Finding already open or withdrawn. `run` prints how many there are as `rejected`; the Review does not list them.
+
+**Unverified**: a claim a person should check, because the tool could not settle it. The Review lists it under "Needs a human check". It does not affect the score. A claim becomes Unverified when:
+
+- its verify call could neither confirm nor refute it, failed, gave an unknown verdict, or refuted it without a reason;
+- it was not checked, because the hunt found more Candidates than a Round verifies;
+- the verify call confirmed it but rated it not worth reporting, although the hunt called it P0 or P1;
+- its evidence did not pass the evidence gate;
+- it is a Finding whose place is inside a loaded Companion or submodule, which is not part of the change.
+
+**Pre-existing**: a problem that was there before the pull request and is not caused by it. It is not a Finding.
+
+**Evidence gate**: the check, done by code and not by Claude, that a Finding quotes text really present in a file of the Workspace. Only differences in white space are ignored.
+
+**Recheck**: a check, in a later Round, of a Finding that is still open. The answer is `open`, `fixed` or `withdrawn`. When in doubt it is `open`.
+
+**Reply**: a comment in the thread of a Finding's inline comment on GitHub. A recheck reads it as a claim to check; it settles nothing alone.
+
+**Reviewer**: this tool, as the reader of a change and the author of a Review. It is never a person.
+
+**Bot**: a GitHub account that belongs to a GitHub App, not to a person. A posted Review counts as the Reviewer's when it carries the hidden marker and was written by the token's user or by a Bot. The bot that `cases -bot` names is another review tool.
+
+**Review language**: the human language the text of a Review is written in. Code, paths, quotes, severities and section headings are not translated.
+
+**Observe**: a mode in which the Review says that its Findings should not hold back a merge. The Findings and the score are the same as without it.
+
+## Results
+
+**P0**, **P1**, **P2**: the severity of a Finding. P0 breaks production, loses or corrupts data, or opens a security hole. P1 is a real bug on a path that can be reached. P2 is real but small.
+
+**Confidence Score**: how safe the pull request is to merge, from 1 to 5, computed from the open Findings. It does not say how sure the tool is of each Finding.
+
+**Merge Gate**: closed while a P0 or P1 Finding is open, otherwise open. The tool only reports it; it does not stop anyone from merging.
+
+**Escalated**: a pull request whose Merge Gate is still closed at the end of Round 3 or later. A person should decide what to do next.
+
+## What the change is compared with
+
+**Checklist**: the reviewed repository's own list of things to check, in `.github/pr-review.md`.
+
+**Spec**: a requirements document in the repository that the pull request's description points to. It says what must be achieved, not how.
+
+**Deviation**: a place where the author says, in the pull request's description, that the change differs from the Spec on purpose. It is a claim to check against the code.
+
+## How a Round runs
+
+**Stage**: one Claude call of a Round: the hunt, one verify call or one recheck call.
+
+**Outcome**: the structured answer a Stage must end with: `success` with its data, or `failure` with an error. A Stage that ends without one has failed; its error says `no Outcome` when nothing else explains it.
+
+**Transcript**: the record of one Stage, with one JSON event per line.
+
+**Part**: a piece of the diff, small enough for the hunt to read in one go. `run` prints how many there are and how many the hunt did not read; the Review names the files of those.
+
+**Patch position**: the place of a line in a patch file, a Part or the whole diff, counted from the top of that file. It is not the line's number in the source file, which is what a Finding needs.
+
+**Mirror**: the local bare git copy of a repository, kept between Rounds. File contents are fetched only when a Round needs them.
+
+**Workspace**: the temporary folder Claude reads during a Round. It holds source files at the reviewed commit and the files that describe the change. It has no git data and no agent configuration.
+
+**Companion**: another repository the reviewed one works with, such as the server a client calls. Its code is put in the Workspace as context and is not reviewed.
