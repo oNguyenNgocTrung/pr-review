@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,21 +24,33 @@ type lpGitHub struct {
 	reviews           []map[string]any
 	comments          []map[string]any
 	posts             []map[string]any
-	refuseInline      bool // 422 for a Review with inline comments
-	failPost          bool // 500 for every Review
+	refuseInline      bool              // 422 for a Review with inline comments
+	failPost          bool              // 500 for every Review
+	baseSHA           string            // default lpSHA2
+	config            map[string]string // .github/pr-review.yml by base commit
+	configStatus      int               // answer reading it with this status, when set
 }
 
 func newLocalPoster(t *testing.T) (*lpGitHub, LocalPoster) {
 	t.Helper()
-	g := &lpGitHub{head: lpSHA1, base: "main", state: "open"}
+	g := &lpGitHub{head: lpSHA1, base: "main", state: "open", baseSHA: lpSHA2}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		send := func(v any) { json.NewEncoder(w).Encode(v) }
 		switch r.Method + " " + r.URL.Path {
 		case "GET /user":
 			send(map[string]any{"login": "me"})
 		case "GET /repos/o/r/pulls/7":
-			send(map[string]any{"number": 7, "state": g.state, "base": map[string]any{"ref": g.base, "sha": lpSHA2},
+			send(map[string]any{"number": 7, "state": g.state, "base": map[string]any{"ref": g.base, "sha": g.baseSHA},
 				"head": map[string]any{"sha": g.head}})
+		case "GET /repos/o/r/contents/.github":
+			if g.configStatus != 0 {
+				w.WriteHeader(g.configStatus)
+				return
+			}
+			send([]map[string]any{{"name": "pr-review.md", "type": "file", "sha": "other"},
+				{"name": "pr-review.yml", "type": "file", "sha": r.URL.Query().Get("ref")}})
+		case "GET /repos/o/r/git/blobs/" + g.baseSHA:
+			send(map[string]any{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(g.config[g.baseSHA])) + "\n"})
 		case "GET /repos/o/r/pulls/7/reviews":
 			send(g.reviews)
 		case "GET /repos/o/r/pulls/7/comments":
@@ -77,7 +90,8 @@ func lpTarget(sha string) Target { return Target{Owner: "o", Repo: "r", Number: 
 func lpResult(t *testing.T, p LocalPoster, sha string, n int, id string) ReplayResult {
 	t.Helper()
 	f := Finding{ID: id, Severity: "P2", Title: "Title " + id, Path: "a.go", Line: 3, Problem: "problem text"}
-	res := ReplayResult{Target: lpTarget(sha), BaseRef: "main", Open: []Finding{f}, Score: 4, GateOpen: true}
+	res := ReplayResult{Target: lpTarget(sha), BaseRef: "main", Open: []Finding{f}, Score: 4, GateOpen: true, BaseSHA: lpSHA2,
+		Language: ReviewLanguage{Used: "English", Setting: AutoLanguage, Source: LanguageFromDefault}}
 	res.Review = Render(RenderInput{Target: res.Target, Round: n, Open: res.Open, Anchors: Anchors{"a.go": {3: true}}})
 	if err := writeReview(p.OutDir, res.Target.Key(n), &res); err != nil {
 		t.Fatal(err)
@@ -314,5 +328,105 @@ func TestLocalPostSavedMustMatch(t *testing.T) {
 	g.base = "release"
 	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved != nil {
 		t.Errorf("other base: Saved = %v, %v; want nil", saved, err)
+	}
+}
+
+// A saved result is posted only for the setting it was made with, whatever
+// source gives it.
+func TestLocalPostSavedLanguage(t *testing.T) {
+	const moved = "3333333333333333333333333333333333333333"
+	auto := ReviewLanguage{Used: "Vietnamese", Setting: AutoLanguage, Source: LanguageFromDefault}
+	fixed := ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromFlag}
+	fromFile := ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromRepository, File: FileLanguage{Value: "vi"}}
+	for _, c := range []struct {
+		name   string
+		made   ReviewLanguage
+		now    LanguageInput
+		base   string // the base commit now; "" for the result's
+		config string // the file there
+		want   bool
+	}{
+		{name: "auto both times", made: auto, want: true},
+		{name: "auto, then auto by flag", made: auto, now: LanguageInput{Flag: "AUTO"}, want: true},
+		{name: "auto, then the language it gave", made: auto, now: LanguageInput{Flag: "Vietnamese"}},
+		{name: "auto, then a variable", made: auto, now: LanguageInput{Variable: "vi"}},
+		{name: "fixed, then the same", made: fixed, now: LanguageInput{Flag: "VI"}, want: true},
+		{name: "fixed by flag, then by variable", made: fixed, now: LanguageInput{Variable: "vi"}, want: true},
+		{name: "fixed, then another", made: fixed, now: LanguageInput{Flag: "en"}},
+		{name: "fixed, then nothing", made: fixed},
+		{name: "file both times", made: fromFile, want: true},
+		{name: "file, then a flag", made: fromFile, now: LanguageInput{Flag: "auto"}},
+		{name: "base moved, file added", made: auto, base: moved, config: "language: vi\n"},
+		{name: "base moved, file the same", made: fromFile, base: moved, config: "language: vi\n", want: true},
+		{name: "base moved, file dropped the key", made: fromFile, base: moved, config: "companions: []\n"},
+		{name: "base moved, bad file, auto", made: auto, base: moved, config: "language: v1\n", want: true},
+		{name: "saved before languages were recorded", made: ReviewLanguage{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, p := newLocalPoster(t)
+			res := lpResult(t, p, lpSHA1, 1, "one")
+			res.Language = c.made
+			if err := writeReview(p.OutDir, res.Target.Key(1), &res); err != nil {
+				t.Fatal(err)
+			}
+			if c.base != "" {
+				g.baseSHA, g.config = c.base, map[string]string{c.base: c.config}
+			}
+			p.Lang = c.now
+			saved, err := p.Saved(lpPlan(t, p, lpSHA1), false)
+			if err != nil || (saved != nil) != c.want {
+				t.Errorf("Saved = %v, %v; want a result: %v", saved != nil, err, c.want)
+			}
+		})
+	}
+}
+
+// When the file cannot be read, whether the result matches is not known: an
+// error, not a new paid Round.
+func TestLocalPostSavedLanguageUnknown(t *testing.T) {
+	g, p := newLocalPoster(t)
+	lpResult(t, p, lpSHA1, 1, "one")
+	g.baseSHA, g.configStatus = lpSHA1, http.StatusBadGateway
+	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err == nil || saved != nil {
+		t.Errorf("Saved = %v, %v; want an error", saved, err)
+	}
+	g.configStatus = http.StatusNotFound // no .github directory
+	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved == nil {
+		t.Errorf("no file: Saved = %v, %v; want the result", saved, err)
+	}
+}
+
+// A Round posted in another language is recognised by its hidden markers.
+func TestLocalPostEarlierRoundInAnotherLanguage(t *testing.T) {
+	g, p := newLocalPoster(t)
+	f := Finding{ID: "nil-user", Severity: "P1", Title: "Người dùng rỗng làm hỏng trang", Path: "a.go", Line: 3,
+		Problem: "Không kiểm tra giá trị rỗng", Breaks: "Trang báo lỗi", Fix: "Thêm kiểm tra", Reach: "GET /"}
+	res := ReplayResult{Target: lpTarget(lpSHA1), BaseRef: "main", Open: []Finding{f}, Score: 3}
+	res.Review = Render(RenderInput{Target: res.Target, Round: 1, Data: Data{Summary: "Thêm trang mới."}, Open: res.Open,
+		Anchors: Anchors{"a.go": {3: true}}})
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
+		t.Fatal(err)
+	}
+	inline := res.Review.Comments[0].Body
+	for _, s := range []string{res.Review.Body, inline} {
+		if !strings.Contains(s, "Người dùng rỗng") {
+			t.Fatalf("the earlier Review is not in Vietnamese:\n%s", s)
+		}
+	}
+	if again := lpPlan(t, p, lpSHA1); again.Posted == nil {
+		t.Error("the same commit is not seen as reviewed")
+	}
+	g.comments = []map[string]any{
+		{"id": 10, "pull_request_review_id": 1, "user": map[string]any{"login": "me"}, "body": inline},
+		{"id": 11, "in_reply_to_id": 10, "user": map[string]any{"login": "dev"}, "body": "đã sửa"},
+	}
+	g.head = lpSHA2
+	p.Lang = LanguageInput{Flag: "en"}
+	plan := lpPlan(t, p, lpSHA2)
+	wantEq(t, "round", plan.Round, 2)
+	wantEq(t, "warnings", len(plan.Warnings), 0)
+	if len(plan.Prior) != 1 || plan.Prior[0].Title != f.Title || len(plan.Prior[0].Replies) != 1 ||
+		plan.Prior[0].Replies[0].Body != "đã sửa" {
+		t.Errorf("Prior = %+v", plan.Prior)
 	}
 }
