@@ -281,14 +281,22 @@ func TestFolderOnPathWithATrailingSlash(t *testing.T) {
 	}
 }
 
-// A download that is intact but cannot run here leaves the old one in place.
-func TestDownloadThatDoesNotRun(t *testing.T) {
+// A download that is intact but cannot run here, or runs and is another
+// program, leaves the old one in place.
+func TestDownloadThatIsNoWorkingPrReview(t *testing.T) {
+	for body, want := range map[string]string{"exit 126": "does not run on this machine", "echo v1.2.0": "is not pr-review"} {
+		t.Run(want, func(t *testing.T) { refusesDownload(t, body, want) })
+	}
+}
+
+// refusesDownload installs an archive whose pr-review is a script with this body.
+func refusesDownload(t *testing.T, body, want string) {
 	m := newMachine(t)
 	if code, out := m.install(t); code != 0 {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 	files, dir := t.TempDir(), filepath.Join(t.TempDir(), "latest", "download")
-	write(t, filepath.Join(files, "pr-review"), "#!/bin/sh\nexit 126\n", 0o755)
+	write(t, filepath.Join(files, "pr-review"), "#!/bin/sh\n"+body+"\n", 0o755)
 	archive := archiveName
 	write(t, filepath.Join(dir, "checksums.txt"), "", 0o644)
 	if out, err := exec.Command("tar", "-czf", filepath.Join(dir, archive), "-C", files, "pr-review").CombinedOutput(); err != nil {
@@ -304,7 +312,7 @@ func TestDownloadThatDoesNotRun(t *testing.T) {
 	if code != 1 {
 		t.Errorf("code %d, want 1", code)
 	}
-	wantText(t, out, "does not run on this machine")
+	wantText(t, out, want)
 	wantVersion(t, m.target(), "v1.1.0")
 	m.wantFiles(t, installed)
 }

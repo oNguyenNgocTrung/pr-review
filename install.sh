@@ -52,7 +52,8 @@ is_pr_review() {
   [ -f "$1" ] && LC_ALL=C grep -aqF $'path\tgithub.com/oNguyenNgocTrung/pr-review/cmd/pr-review' "$1"
 }
 
-# fetch <address> <file>: returns 1 when nothing is at the address.
+# fetch <address> <file>: returns 1 when nothing is at the address. It gives up
+# on a server that does not answer or stalls, not on a slow download.
 fetch() {
   local status code=0
   status=$(curl -fsSL --proto-redir '=https' -o "$2" -w '%{http_code}' "$1" 2>"$tmp/curl.err") || code=$?
@@ -190,8 +191,8 @@ path_help() {
   say "  export PATH=\"$dir:\$PATH\""
 }
 
-# put <target> moves $tmp/pr-review to the target, once it has shown that it runs,
-# and sets version, a variable of main, to what it printed.
+# put <target> moves $tmp/pr-review to the target, once it has shown that it runs
+# and is pr-review, and sets version, a variable of main, to what it printed.
 put() {
   local target=$1 dir
   dir=$(dirname "$target")
@@ -200,6 +201,7 @@ put() {
   cp "$tmp/pr-review" "$staged"
   chmod 755 "$staged"
   version=$("$staged" version </dev/null) || die "the new pr-review does not run on this machine: $dir was left as it is"
+  is_pr_review "$staged" || die "the new file is not pr-review: $dir was left as it is"
   mv -f "$staged" "$target"
   say "Installed pr-review $version in $dir"
 }
