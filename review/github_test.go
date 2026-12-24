@@ -129,17 +129,17 @@ func TestBotCommentsPagination(t *testing.T) {
 		case "":
 			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/pulls/comments?per_page=100&sort=created&direction=desc&since=2026-11-01T00%%3A00%%3A00Z&page=2>; rel="next", <%s/last>; rel="last"`, base, base))
 			fmt.Fprint(w, `[
-			 {"user":{"login":"cursor[bot]"},"pull_request_url":"https://api.github.com/repos/o/r/pulls/12",
+			 {"user":{"login":"review-bot[bot]"},"pull_request_url":"https://api.github.com/repos/o/r/pulls/12",
 			  "original_commit_id":"c1","path":"a.go","original_line":10,
 			  "body":"## Cap check ignores assignee narrowing\n\nlong text","html_url":"https://github.com/o/r/pull/12#discussion_r1"},
 			 {"user":{"login":"alice"},"pull_request_url":"https://api.github.com/repos/o/r/pulls/12",
 			  "original_commit_id":"c1","path":"a.go","original_line":11,"body":"human","html_url":"u"},
-			 {"user":{"login":"cursor[bot]x"},"pull_request_url":"https://api.github.com/repos/o/r/pulls/12",
+			 {"user":{"login":"review-bot[bot]x"},"pull_request_url":"https://api.github.com/repos/o/r/pulls/12",
 			  "original_commit_id":"c1","path":"a.go","original_line":12,"body":"lookalike","html_url":"u"}
 			]`)
 		case "2":
 			fmt.Fprint(w, `[
-			 {"user":{"login":"cursor[bot]"},"pull_request_url":"https://api.github.com/repos/o/r/pulls/9",
+			 {"user":{"login":"review-bot[bot]"},"pull_request_url":"https://api.github.com/repos/o/r/pulls/9",
 			  "original_commit_id":"c2","path":"b/c.go","original_line":null,
 			  "body":"\n  # Second finding \nmore","html_url":"https://github.com/o/r/pull/9#discussion_r2"},
 			 {"user":{"login":"bob"},"pull_request_url":"https://api.github.com/repos/o/r/pulls/9",
@@ -154,7 +154,7 @@ func TestBotCommentsPagination(t *testing.T) {
 
 	c := Client{BaseURL: srv.URL, Token: testToken}
 	since := time.Date(2026, 11, 1, 7, 0, 0, 0, time.FixedZone("x", 7*3600))
-	got, err := c.BotComments(context.Background(), "o", "r", "cursor[bot]", since)
+	got, err := c.BotComments(context.Background(), "o", "r", "review-bot[bot]", since)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestBotCommentsZeroSinceOmitted(t *testing.T) {
 	defer srv.Close()
 
 	c := Client{BaseURL: srv.URL, Token: testToken}
-	got, err := c.BotComments(context.Background(), "o", "r", "cursor[bot]", time.Time{})
+	got, err := c.BotComments(context.Background(), "o", "r", "review-bot[bot]", time.Time{})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("got %v, %v", got, err)
 	}
@@ -206,7 +206,7 @@ func TestBotCommentsRefusesForeignNextLink(t *testing.T) {
 	defer srv.Close()
 
 	c := Client{BaseURL: srv.URL, Token: testToken}
-	_, err := c.BotComments(context.Background(), "o", "r", "cursor[bot]", time.Time{})
+	_, err := c.BotComments(context.Background(), "o", "r", "review-bot[bot]", time.Time{})
 	if err == nil {
 		t.Fatal("want error for foreign next link")
 	}
@@ -230,7 +230,7 @@ func TestBotCommentsPageCap(t *testing.T) {
 	base = srv.URL
 
 	c := Client{BaseURL: srv.URL, Token: testToken}
-	_, err := c.BotComments(context.Background(), "o", "r", "cursor[bot]", time.Time{})
+	_, err := c.BotComments(context.Background(), "o", "r", "review-bot[bot]", time.Time{})
 	if err == nil {
 		t.Fatal("want error at page cap")
 	}

@@ -2,7 +2,7 @@
 // Review to local files. It posts to GitHub only with run -post.
 //
 //	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
-//	pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
+//	pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //
 // run takes the URL of the pull request, such as
@@ -78,7 +78,7 @@ import (
 
 const usage = `usage:
   pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
-  pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
+  pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
   pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 
 run also takes -repo <owner>/<repo> -pr <n> instead of the URL. It needs Claude
@@ -406,7 +406,7 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("cases", stderr)
 	repoFlag := fs.String("repo", "", "owner/repo")
-	bot := fs.String("bot", "cursor[bot]", "login of the review bot")
+	bot := fs.String("bot", "", "login of the review bot whose comments to list (required)")
 	sinceFlag := fs.String("since", "", "only comments created on or after this date (YYYY-MM-DD)")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -414,6 +414,9 @@ func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	owner, repo, ok := splitRepo(*repoFlag)
 	if !ok || fs.NArg() > 0 {
 		return bad(stderr, "-repo must be owner/repo")
+	}
+	if strings.TrimSpace(*bot) == "" {
+		return bad(stderr, "-bot is required: give the login of the review bot whose comments to list, such as 'review-bot[bot]'")
 	}
 	var since time.Time
 	if *sinceFlag != "" {

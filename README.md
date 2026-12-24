@@ -113,7 +113,7 @@ The tool works out the Round number itself. It needs the `*.posted.json` files i
 ```text
 pr-review run [flags] <pull request URL>
 pr-review run [flags] -repo acme/app -pr 12
-pr-review cases -repo acme/app [-bot 'cursor[bot]'] [-since 2026-09-01]
+pr-review cases -repo acme/app -bot 'review-bot[bot]' [-since 2026-09-01]
 pr-review maintain [-older-than 6h] [-work DIR] [-mirror DIR] [-out DIR]
 ```
 
@@ -133,7 +133,7 @@ Flags of `run`, given before or after the URL:
 | `-work` | `~/.pr-review/work` | Folder for Workspaces |
 | `-mirror` | `~/.pr-review/mirrors` | Folder for mirrors |
 
-`cases` lists the inline comments another review bot left on a repository, one per line, separated by tabs. Use it to find past bugs to compare with.
+`cases` lists the inline comments another review bot left on a repository, one per line. `-bot` is required: it is the login of that bot. Use it to find past bugs to compare with.
 
 `maintain` cleans up after runs that were killed and repacks the mirrors. It needs no token and no network. `-older-than` must be at least `1h`.
 
