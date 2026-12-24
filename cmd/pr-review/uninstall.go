@@ -11,8 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
-	"unsafe"
 )
 
 // stdin and stdinIsTerminal are replaced by tests.
@@ -20,14 +18,6 @@ var (
 	stdin           io.Reader = os.Stdin
 	stdinIsTerminal           = func() bool { return isTerminal(os.Stdin) }
 )
-
-// isTerminal asks for the size of the window, which only a terminal has: the
-// mode of the file would not do, since /dev/null is a device too.
-func isTerminal(f *os.File) bool {
-	var size [4]uint16
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&size)))
-	return errno == 0
-}
 
 // otherFolders is what uninstall cannot know.
 const otherFolders = "Folders that run was given with -out, -work or -mirror are not known here: they stay."
