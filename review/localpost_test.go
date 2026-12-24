@@ -1,11 +1,11 @@
 package review
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,8 +29,9 @@ type lpGitHub struct {
 	failPost          bool              // 500 for every Review
 	baseSHA           string            // default lpSHA2
 	config            map[string]string // .github/pr-review.yml by base commit
-	configType        string            // its type in a listing; default "file"
-	configStatus      int               // answer reading it with this status, when set
+	folder            string            // answer the read of .github with this; default a listing with the file
+	folderStatus      int               // and with this status, when set
+	blobStatus        int               // answer the read of the file with this status, when set
 }
 
 func newLocalPoster(t *testing.T) (*lpGitHub, LocalPoster) {
@@ -45,13 +46,21 @@ func newLocalPoster(t *testing.T) (*lpGitHub, LocalPoster) {
 			send(map[string]any{"number": 7, "state": g.state, "base": map[string]any{"ref": g.base, "sha": g.baseSHA},
 				"head": map[string]any{"sha": g.head}})
 		case "GET /repos/o/r/contents/.github":
-			if g.configStatus != 0 {
-				w.WriteHeader(g.configStatus)
+			if g.folderStatus != 0 {
+				w.WriteHeader(g.folderStatus)
+				return
+			}
+			if g.folder != "" {
+				io.WriteString(w, g.folder)
 				return
 			}
 			send([]map[string]any{{"name": "pr-review.md", "type": "file", "sha": "other"},
-				{"name": "pr-review.yml", "type": cmp.Or(g.configType, "file"), "sha": r.URL.Query().Get("ref")}})
+				{"name": "pr-review.yml", "type": "file", "sha": r.URL.Query().Get("ref")}})
 		case "GET /repos/o/r/git/blobs/" + g.baseSHA:
+			if g.blobStatus != 0 {
+				w.WriteHeader(g.blobStatus)
+				return
+			}
 			send(map[string]any{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(g.config[g.baseSHA])) + "\n"})
 		case "GET /repos/o/r/pulls/7/reviews":
 			send(g.reviews)
@@ -383,25 +392,59 @@ func TestLocalPostSavedLanguage(t *testing.T) {
 	}
 }
 
-// When the file cannot be read, whether the result matches is not known: an
-// error, not a new paid Round.
-func TestLocalPostSavedLanguageUnknown(t *testing.T) {
-	g, p := newLocalPoster(t)
-	lpResult(t, p, lpSHA1, 1, "one")
-	g.baseSHA, g.configStatus = lpSHA1, http.StatusBadGateway
-	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err == nil || saved != nil {
-		t.Errorf("Saved = %v, %v; want an error", saved, err)
+// TestLocalPostSavedRepositoryFile is the Combination table's second reader:
+// each answer GitHub can give for .github/pr-review.yml at a moved base
+// commit, and what it makes of a saved result whose setting was auto. As in
+// Prepare, what is not a regular file is no file. When the file cannot be
+// read, whether the result matches is not known: an error, not a new paid
+// Round.
+func TestLocalPostSavedRepositoryFile(t *testing.T) {
+	entry := func(name, typ string) string {
+		return fmt.Sprintf(`{"name":%q,"path":".github/%s","type":%q,"sha":%q}`, name, name, typ, lpSHA1)
 	}
-	g.configStatus = 0
-	for _, typ := range []string{"symlink", "dir"} { // as in Prepare, no file
-		g.configType = typ
-		if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved == nil {
-			t.Errorf("%s: Saved = %v, %v; want the result", typ, saved, err)
-		}
-	}
-	g.configStatus = http.StatusNotFound // no .github directory
-	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved == nil {
-		t.Errorf("no file: Saved = %v, %v; want the result", saved, err)
+	const posted, again, stops = "the saved result is posted", "the Round is run again", "the command stops"
+	for _, c := range []struct {
+		name    string
+		answer  func(g *lpGitHub)
+		want    string
+		problem string // of the file, when the result is posted
+	}{
+		{name: "file with a language", answer: func(g *lpGitHub) { g.config[lpSHA1] = "language: vi\n" }, want: again},
+		{name: "file without a language", answer: func(g *lpGitHub) { g.config[lpSHA1] = "companions: []\n" }, want: posted},
+		{name: "file over the size cap", answer: func(g *lpGitHub) {
+			g.config[lpSHA1] = "language: vi\n" + strings.Repeat("#", maxCompanionConfigBytes)
+		}, want: posted, problem: companionConfigPath + " is over 16 KB"},
+		{name: "listing without the file", answer: func(g *lpGitHub) { g.folder = "[" + entry("other.yml", "file") + "]" }, want: posted},
+		{name: "file is a symbolic link", answer: func(g *lpGitHub) { g.folder = "[" + entry("pr-review.yml", "symlink") + "]" }, want: posted},
+		{name: "file is a folder", answer: func(g *lpGitHub) { g.folder = "[" + entry("pr-review.yml", "dir") + "]" }, want: posted},
+		{name: "no .github", answer: func(g *lpGitHub) { g.folderStatus = http.StatusNotFound }, want: posted},
+		{name: ".github is a file", answer: func(g *lpGitHub) { g.folder = entry("", "file") }, want: posted},
+		{name: ".github is a symbolic link", answer: func(g *lpGitHub) { g.folder = "\n " + entry("", "symlink") }, want: posted},
+		{name: ".github is a submodule", answer: func(g *lpGitHub) { g.folder = entry("", "submodule") }, want: posted},
+		{name: "listing is not JSON", answer: func(g *lpGitHub) { g.folder = "<html>" }, want: stops},
+		{name: "server error for the listing", answer: func(g *lpGitHub) { g.folderStatus = http.StatusBadGateway }, want: stops},
+		{name: "server error for the file", answer: func(g *lpGitHub) { g.blobStatus = http.StatusBadGateway }, want: stops},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, p := newLocalPoster(t)
+			lpResult(t, p, lpSHA1, 1, "one")
+			g.baseSHA, g.config = lpSHA1, map[string]string{}
+			c.answer(g)
+			saved, err := p.Saved(lpPlan(t, p, lpSHA1), false)
+			got := again
+			switch {
+			case err != nil && saved == nil && strings.Contains(err.Error(), "read "+companionConfigPath):
+				got = stops
+			case err != nil:
+				t.Fatalf("Saved = %v, %v", saved, err)
+			case saved != nil:
+				got = posted
+				wantEq(t, "problem", saved.Language.File.Problem, c.problem)
+			}
+			if got != c.want {
+				t.Errorf("%s (%v), want: %s", got, err, c.want)
+			}
+		})
 	}
 }
 

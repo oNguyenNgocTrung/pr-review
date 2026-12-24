@@ -231,7 +231,8 @@ func (c Client) PullRequest(ctx context.Context, t Target) (PullRequest, error) 
 }
 
 // file returns the content of the regular file dir/name at the commit sha, or
-// nil when there is none (a symbolic link does not count, as in Prepare).
+// nil when there is none (a symbolic link does not count, and dir may be
+// something else than a directory, as in Prepare).
 func (c Client) file(ctx context.Context, t Target, sha, dir, name string) ([]byte, error) {
 	repo := fmt.Sprintf("%s/repos/%s/%s", c.base(), url.PathEscape(t.Owner), url.PathEscape(t.Repo))
 	raw, _, err := c.get(ctx, fmt.Sprintf("%s/contents/%s?ref=%s", repo, url.PathEscape(dir), url.QueryEscape(sha)))
@@ -247,6 +248,9 @@ func (c Client) file(ctx context.Context, t Target, sha, dir, name string) ([]by
 		Name string `json:"name"`
 		Type string `json:"type"`
 		SHA  string `json:"sha"`
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		return nil, nil // one object, not a listing: dir is not a directory
 	}
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil, fmt.Errorf("review: github: decode directory: %w", err)
