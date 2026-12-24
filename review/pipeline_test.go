@@ -174,6 +174,39 @@ func TestAssembleFixesIDs(t *testing.T) {
 	}
 }
 
+func TestHuntSchemaMatchesHunt(t *testing.T) {
+	top, keys := schemaProps(t, HuntSchema(), "hunt")
+	candidates := child(t, child(t, top, "candidates"), "items")
+	_, candidateKeys := schemaProps(t, candidates, "candidates.items")
+	preExisting := child(t, child(t, top, "pre_existing"), "items")
+	_, preExistingKeys := schemaProps(t, preExisting, "pre_existing.items")
+	for _, c := range []struct {
+		name   string
+		schema map[string]any
+		keys   []string
+		of     any
+	}{
+		{"hunt", HuntSchema(), keys, Hunt{}},
+		{"candidate", candidates, candidateKeys, Candidate{}},
+		{"pre_existing", preExisting, preExistingKeys, PreExisting{}},
+	} {
+		want := jsonKeys(reflect.TypeOf(c.of))
+		if !slices.Equal(c.keys, want) {
+			t.Errorf("%s keys = %v, want %v", c.name, c.keys, want)
+		}
+		required, _ := c.schema["required"].([]any)
+		for _, k := range want {
+			if !slices.Contains(required, any(k)) {
+				t.Errorf("%s: %s is not required", c.name, k)
+			}
+		}
+	}
+	// The schema goes into argv as JSON: it must marshal.
+	if _, err := json.Marshal(HuntSchema()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestVerifySchemaMatchesVerdict(t *testing.T) {
 	top, keys := schemaProps(t, VerifySchema(), "verify")
 	if want := jsonKeys(reflect.TypeOf(Verdict{})); !slices.Equal(keys, want) {

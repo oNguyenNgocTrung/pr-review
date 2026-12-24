@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 )
 
 // huntSchemaArg is the hunt call's --json-schema.
@@ -45,6 +46,9 @@ func TestHuntCallArguments(t *testing.T) {
 	want := huntCallArgs(e.target.String(), builtinPrompt(t, "SKILL.md")+"\n\n"+builtinPrompt(t, "lessons.md"))
 	if !slices.Equal(got, want) {
 		t.Errorf("arguments = %q\nwant %q", got, want)
+	}
+	if HuntTimeout != 30*time.Minute || HuntMaxTurns != 200 || HuntMaxBudgetUSD != 10 {
+		t.Errorf("HuntTimeout, HuntMaxTurns, HuntMaxBudgetUSD = %s, %d, %v", HuntTimeout, HuntMaxTurns, HuntMaxBudgetUSD)
 	}
 }
 
