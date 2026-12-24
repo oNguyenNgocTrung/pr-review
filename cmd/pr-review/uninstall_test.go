@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -184,6 +185,38 @@ func TestUninstallDataBehindALink(t *testing.T) {
 		removing, _, _ := strings.Cut(out, "\n")
 		if want := real + " itself if nothing else is in it"; !strings.HasPrefix(removing, "removing  ") || !strings.Contains(removing, want) {
 			t.Errorf("the first line lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The command plain uninstall prints removes what -data would.
+func TestUninstallCommandForDataBehindALink(t *testing.T) {
+	for _, foreign := range []bool{true, false} {
+		_, root := installedTool(t)
+		real := filepath.Join(filepath.Dir(root), "disk", "it's shared")
+		put(t, filepath.Join(real, "out", "r.md"))
+		put(t, filepath.Join(real, "mirrors", "x"))
+		theirs := filepath.Join(real, "photos", "cat.jpg")
+		if foreign {
+			put(t, theirs)
+		}
+		if err := os.Symlink(real, root); err != nil {
+			t.Fatal(err)
+		}
+		_, out := command("uninstall")
+		_, rest, _ := strings.Cut(out, "To remove them too:\n")
+		line, _, _ := strings.Cut(rest, "\n")
+		if !strings.Contains(line, "rm -rf ") {
+			t.Fatalf("no command:\n%s", out)
+		}
+		if said, err := exec.Command("/bin/sh", "-c", line).CombinedOutput(); err != nil || len(said) > 0 {
+			t.Errorf("foreign file %v: %v, %q from\n%s", foreign, err, said, line)
+		}
+		if there(root) || there(filepath.Join(real, "out")) || there(filepath.Join(real, "mirrors")) {
+			t.Errorf("foreign file %v: the link or the tool's folders are still there after\n%s", foreign, line)
+		}
+		if there(theirs) != foreign || there(real) != foreign || !there(filepath.Dir(real)) {
+			t.Errorf("foreign file %v: it is there %v, its folder %v after\n%s", foreign, there(theirs), there(real), line)
 		}
 	}
 }

@@ -193,7 +193,8 @@ func (d storedData) remove() (kept string, err error) {
 // command is what to type to remove the same by hand.
 func (d storedData) command() string {
 	if d.isLink() {
-		return "rm -rf " + shellWords(d.parts()...) + " && rm " + shellWords(d.root)
+		// rmdir removes the folder behind the link only when that left it empty.
+		return "rm -rf " + shellWords(d.parts()...) + " && { rmdir " + shellWords(d.real) + " 2>/dev/null || true; } && rm " + shellWords(d.root)
 	}
 	return "rm -rf " + shellWords(d.root)
 }
