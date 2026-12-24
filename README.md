@@ -58,7 +58,7 @@ A review uses your Claude plan. Read [what a Round costs](#what-a-round-costs) f
 
 2. Read the Review. `run` prints the path of the file on its `markdown` line.
 
-3. If you want it on the pull request, run the same command with `-post`. The saved Review is posted, and Claude is not called again.
+3. If you want it on the pull request, run the same command with `-post`, and the same `-lang` if you gave one. The saved Review is posted, and Claude is not called again.
 
    ```bash
    pr-review run -post https://github.com/acme/app/pull/12
@@ -106,7 +106,7 @@ After you post a Review and new commits arrive, run the tool again. It is the ne
 - A Finding is marked fixed or withdrawn only when a quote from the code shows it. Otherwise it stays open.
 - The whole diff is hunted again, not only the new commits.
 
-The tool works out the Round number itself. It needs the `*.posted.json` files in its output folder to know the earlier Findings. If they are lost, or the earlier Round was posted from another machine, it prints a warning and does not recheck those Findings.
+The tool works out the Round number itself. It needs the `*.posted.json` files in its output folder to know the earlier Findings. If they are lost, or the earlier Round was posted from another machine, it does not recheck those Findings. With `-post` it prints a warning; without `-post`, and with no such file for the pull request, it reviews as Round 1.
 
 ## Commands and flags
 
@@ -117,7 +117,7 @@ pr-review cases -repo acme/app [-bot 'cursor[bot]'] [-since 2026-09-01]
 pr-review maintain [-older-than 6h] [-work DIR] [-mirror DIR] [-out DIR]
 ```
 
-Flags of `run`, given before the URL:
+Flags of `run`, given before or after the URL:
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -125,9 +125,9 @@ Flags of `run`, given before the URL:
 | `-sha` | the pull request's head | Commit to review, as a full 40-character SHA |
 | `-post` | off | Post the Review on the pull request |
 | `-lang` | see [Review language](#review-language) | Language of the Review |
-| `-round` | worked out by the tool | Round number. Cannot be used with `-post` |
+| `-round` | the next Round after one you posted, otherwise 1 | Round number. Cannot be used with `-post` |
 | `-observe` | off | Say in the Review that its Findings should not hold back a merge |
-| `-companion` | | Load another repository as context: `acme/api:api`. Can be repeated |
+| `-companion` | | Load another repository as context: `acme/api:api`. The repository must also be in `PR_REVIEW_REPOS`. Can be repeated |
 | `-keep` | off | Keep the Workspace after the Round |
 | `-out` | `~/.pr-review/out` | Folder for Reviews and other results |
 | `-work` | `~/.pr-review/work` | Folder for Workspaces |
@@ -155,14 +155,14 @@ All settings are environment variables, and all are optional.
 |---|---|---|
 | `GH_TOKEN` | output of `gh auth token` | GitHub token |
 | `PR_REVIEW_REPOS` | the repository under review | Companion and submodule repositories the tool may also fetch, separated by commas: `acme/api`, or `acme/*` for every repository of an owner |
-| `PR_REVIEW_COMPANIONS` | | Companions to load, separated by commas, in the form of `-companion` |
-| `PR_REVIEW_LANG` | `auto` | Review language when nothing else sets it |
+| `PR_REVIEW_COMPANIONS` | | Companions to load, separated by commas, in the form of `-companion`. Each must also be in `PR_REVIEW_REPOS` |
+| `PR_REVIEW_LANG` | `auto` | Review language when neither `-lang` nor the reviewed repository sets it |
 | `PR_REVIEW_MODEL_HUNT` | `claude-opus-5-5` | Model of the hunt |
 | `PR_REVIEW_MODEL_VERIFY` | `claude-opus-5-5` | Model of the verify and recheck calls |
 | `PR_REVIEW_VERIFY_CONCURRENCY` | `6` | Verify or recheck calls running at once, 1 to 12 |
 | `USAGE_PAUSE_PERCENT` | `95` | Usage level, 0 to 100, at which the tool stops. `0` turns the usage checks off |
 | `PR_REVIEW_MIN_FREE_MB` | `2048` | Free disk space needed to start, on top of 512 MB for the Round |
-| `PR_REVIEW_PROMPTS_DIR` | prompts built into the binary | Folder to read the prompts from instead |
+| `PR_REVIEW_PROMPTS_DIR` | prompts built into the binary | Folder that holds the prompt files itself, used instead: `SKILL.md`, `verify.md`, `recheck.md` and, optionally, `lessons.md` |
 | `CLAUDE_BIN` | `claude` | The Claude Code command to run |
 
 ## Review language
@@ -176,13 +176,16 @@ The Review can be written in any language. Give it as a name or a code, such as 
 
 `auto` means the language of the pull request's title and description. If they are empty, mixed or unclear, the Review is in English. When an earlier Finding is rechecked under `auto`, the answer is in that Finding's language.
 
-Code, paths, identifiers, quoted evidence, severities and the Review's section headings are never translated. `run` prints the language it used and where it came from.
+Any other setting is used as you gave it: the tool does not check that it names a real language. A value may hold only letters, spaces and hyphens, at most 40 characters. A bad `-lang` or `PR_REVIEW_LANG` stops the run before it starts. A bad `language:` in the repository's file is ignored, `run` reports it on its `config` line, and the next source decides.
+
+Code, paths, identifiers, quoted evidence, severities and the Review's section headings are never translated. `run` prints the language it used and where it came from on its `language` line.
 
 ## Posting
 
 With `-post`, the Review appears on GitHub under the name of the token's user: one review, with an inline comment for each new Finding on a line in the diff.
 
-- If a Review of this commit is already saved, it is posted as it is. If there is none, the tool reviews the commit and posts straight away. It also does so whenever companions are given with `-companion` or `PR_REVIEW_COMPANIONS`.
+- If a Review of this commit is already saved, it is posted as it is. If there is none, the tool reviews the commit and posts straight away. It also does so when the saved Review was made with another Review language setting (`vi` and `Vietnamese` count as different, and so do `auto` and a fixed language), and whenever companions are given with `-companion` or `PR_REVIEW_COMPANIONS`.
+- `run -post` needs Claude Code installed even when it only posts a saved Review.
 - To be sure you post the commit you read, give its SHA with `-sha`.
 - The tool does not post when the pull request is closed, the commit is no longer its head, or the commit already has a Review from you or from a bot running this tool.
 
@@ -201,7 +204,7 @@ companions:
 
 A companion is another repository the code works with, such as the server a client calls. Its default branch is written into the Workspace under `path`, as context to read. It is not reviewed. `path` must not exist in the reviewed repository.
 
-A companion is loaded only when the person running the tool allows it:
+A companion is loaded only when the person running the tool allows its repository, also when it is given with `-companion`:
 
 ```bash
 PR_REVIEW_REPOS=acme/api pr-review run https://github.com/acme/app/pull/12
@@ -216,7 +219,7 @@ Submodules follow the same rule, and are read at the commit the repository pins.
 - A migration never locks a large table.
 ```
 
-**Spec.** If the pull request's description contains the path of a Markdown file in a `specs` folder, such as `docs/specs/login.md`, the change is compared with it. List intended differences in the description under "Decisions and deviations".
+**Spec.** If the pull request's description contains the path of a Markdown file in a `specs` folder that is itself inside another folder, such as `docs/specs/login.md`, the change is compared with it. List intended differences in the description under "Decisions and deviations".
 
 ## What is sent where
 
@@ -236,7 +239,7 @@ How access is limited:
 
 ## Limits
 
-- Not reviewed: binary files, files over 1 MB, symbolic links, changes inside submodules, and agent configuration. The Review names the changed files it left out.
+- Not reviewed: binary files, files over 1 MB, symbolic links, changes inside submodules, and agent configuration. The Review names the changed files it left out, at most 10 of each kind.
 - A pull request that changes only documentation (`.md` files, or files under `docs/`) is skipped without calling Claude.
 - Claude reads code but never runs it. A bug that shows only at run time can be missed.
 - At most 12 Candidates are verified in a Round, the most severe first. The rest are listed as Unverified.
