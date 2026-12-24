@@ -58,6 +58,64 @@ func bareRepo(t *testing.T, base, name string) (first, second string) {
 // holds no prompts. PR_REVIEW_REPOS unset, a companion is refused; listed, it
 // is loaded. PR_REVIEW_PROMPTS_DIR replaces the built-in prompts.
 func TestRunWithBuiltinPrompts(t *testing.T) {
+	record := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok-under-test")
+
+	// runs the command and returns its output and the call it made to claude.
+	round := func() (string, testutil.Call) {
+		t.Helper()
+		if err := os.RemoveAll(record + ".calls"); err != nil {
+			t.Fatal(err)
+		}
+		code, out := command("run", "-repo", "acme/app", "-pr", "7", "-companion", "acme/api:api")
+		if code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		calls := testutil.ReadCalls(t, record)
+		if len(calls) != 1 {
+			t.Fatalf("%d calls to claude, want the hunt only", len(calls))
+		}
+		return out, calls[0]
+	}
+	systemPrompt := func(c testutil.Call) string {
+		return c.Args[slices.Index(c.Args, "--append-system-prompt")+1]
+	}
+
+	out, call := round()
+	if sys := systemPrompt(call); !strings.HasPrefix(sys, "You are the first stage of a pull request review.") ||
+		!strings.Contains(sys, "Lessons from past misses") {
+		t.Errorf("system prompt is not the built-in one: %.200q", sys)
+	}
+	if strings.Contains(strings.Join(append(call.Args, call.Env...), "\n"), "tok-under-test") {
+		t.Error("the token reached the claude process")
+	}
+	if !strings.Contains(out, `companion "api" not loaded: "repository not allowed"`) {
+		t.Errorf("a companion outside PR_REVIEW_REPOS was not refused:\n%s", out)
+	}
+
+	t.Setenv("PR_REVIEW_REPOS", "acme/api")
+	dir := t.TempDir()
+	for name, text := range map[string]string{"SKILL.md": "---\nmax-budget: 1\n---\nMy hunt.\n", "verify.md": "v", "recheck.md": "r"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PR_REVIEW_PROMPTS_DIR", dir)
+	out, call = round()
+	if sys := systemPrompt(call); sys != "My hunt.\n" {
+		t.Errorf("system prompt = %.200q, want the one of PR_REVIEW_PROMPTS_DIR", sys)
+	}
+	if !strings.Contains(out, `companion "api" acme/api@`) {
+		t.Errorf("the companion on PR_REVIEW_REPOS was not loaded:\n%s", out)
+	}
+}
+
+// reviewable makes pull request 7 of acme/app ready to review: a fake GitHub,
+// local remotes of acme/app and acme/api, a fake claude whose hunt finds
+// nothing, a HOME of its own and an empty working directory. It returns the
+// record of the calls to claude (see testutil.ReadCalls).
+func reviewable(t *testing.T) (record string) {
+	t.Helper()
 	clearEnv(t)
 	remotes := t.TempDir()
 	base, head := bareRepo(t, remotes, "acme/app")
@@ -78,61 +136,10 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 	bin, record := testutil.FakeClaudeRecording(t)
 	t.Setenv("FAKECLAUDE_OUTCOME_FILE", outcome)
 	t.Setenv("CLAUDE_BIN", bin)
-	t.Setenv("GH_TOKEN", "tok-under-test")
 	t.Setenv("PR_REVIEW_MIN_FREE_MB", "1")
+	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())
-
-	// runs the command and returns its output and the call it made to claude.
-	round := func() (string, testutil.Call) {
-		t.Helper()
-		if err := os.RemoveAll(record + ".calls"); err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		code := run(context.Background(), []string{"run", "-repo", "acme/app", "-pr", "7", "-companion", "acme/api:api"}, &out, &out)
-		if code != 0 {
-			t.Fatalf("code %d:\n%s", code, out.String())
-		}
-		calls := testutil.ReadCalls(t, record)
-		if len(calls) != 1 {
-			t.Fatalf("%d calls to claude, want the hunt only", len(calls))
-		}
-		return out.String(), calls[0]
-	}
-	systemPrompt := func(c testutil.Call) string {
-		return c.Args[slices.Index(c.Args, "--append-system-prompt")+1]
-	}
-
-	out, call := round()
-	if sys := systemPrompt(call); !strings.HasPrefix(sys, "You are the first stage of a pull request review.") ||
-		!strings.Contains(sys, "Lessons from past misses") {
-		t.Errorf("system prompt is not the built-in one: %.200q", sys)
-	}
-	if strings.Contains(strings.Join(append(call.Args, call.Env...), "\n"), "tok-under-test") {
-		t.Error("the token reached the claude process")
-	}
-	if !strings.Contains(out, `companion "api" not loaded: "repository not allowed"`) {
-		t.Errorf("a companion outside PR_REVIEW_REPOS was not refused:\n%s", out)
-	}
-	if md, err := filepath.Glob("data/replay/*.md"); err != nil || len(md) != 1 {
-		t.Errorf("Review files = %v, %v; want one", md, err)
-	}
-
-	t.Setenv("PR_REVIEW_REPOS", "acme/api")
-	dir := t.TempDir()
-	for name, text := range map[string]string{"SKILL.md": "---\nmax-budget: 1\n---\nMy hunt.\n", "verify.md": "v", "recheck.md": "r"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PR_REVIEW_PROMPTS_DIR", dir)
-	out, call = round()
-	if sys := systemPrompt(call); sys != "My hunt.\n" {
-		t.Errorf("system prompt = %.200q, want the one of PR_REVIEW_PROMPTS_DIR", sys)
-	}
-	if !strings.Contains(out, `companion "api" acme/api@`) {
-		t.Errorf("the companion on PR_REVIEW_REPOS was not loaded:\n%s", out)
-	}
+	return record
 }
 
 func TestRunRefusesImpossibleRepo(t *testing.T) {

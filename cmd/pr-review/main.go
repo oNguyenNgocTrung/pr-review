@@ -1,13 +1,18 @@
 // pr-review reviews a pull request at one commit with Claude and writes the
 // Review to local files. It posts to GitHub only with run -post.
 //
-//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out ./data/replay] [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
+//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
-//	pr-review maintain [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-out ./data/replay] [-older-than 6h]
+//	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //
 // run takes the URL of the pull request, such as
 // https://github.com/acme/app/pull/12, or -repo <owner>/<repo> -pr <n>. Flags
 // may come before or after the URL.
+//
+// run and maintain keep everything under ~/.pr-review: Reviews, Transcripts
+// and the records of posted Rounds in out, Workspaces in work, the
+// repositories' bare mirrors in mirrors. -out, -work and -mirror each move
+// one part. run prints the path of the Review file it wrote.
 //
 // run -post posts the Review on the pull request as the token's user (see
 // review.LocalPoster). It picks the Round itself, so it excludes -round, and a
@@ -59,11 +64,13 @@ import (
 )
 
 const usage = `usage:
-  pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out ./data/replay] [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
+  pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
   pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
-  pr-review maintain [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-out ./data/replay] [-older-than 6h]
+  pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 
 run also takes -repo <owner>/<repo> -pr <n> instead of the URL.
+Everything is kept under ~/.pr-review: Reviews in out (-out), Workspaces in work
+(-work), repositories in mirrors (-mirror).
 
 environment: GH_TOKEN (for run and cases; not set, they use the token of the gh
 login), CLAUDE_BIN (default claude),
@@ -135,9 +142,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	sha := fs.String("sha", "", "commit to review (default: the pull request's head)")
 	round := fs.Int("round", 1, "Round number")
 	observe := fs.Bool("observe", false, "Observe mode")
-	out := fs.String("out", "./data/replay", "output directory")
-	work := fs.String("work", "./data/replay/work", "work directory for Workspaces")
-	mirror := fs.String("mirror", "./data/replay/mirrors", "directory of the repositories' bare mirrors")
+	dirs := storageFlags(fs)
 	keep := fs.Bool("keep", false, "keep the Workspace after the Round")
 	post := fs.Bool("post", false, "post the Review on the pull request as the token's user")
 	var companions []review.CompanionSpec
@@ -170,6 +175,9 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *post && roundSet {
 		return bad(stderr, "-post picks the Round itself; leave out -round")
 	}
+	if err := dirs.fillDefaults(); err != nil {
+		return fail(stderr, err)
+	}
 	c, err := client(ctx)
 	if err != nil {
 		return fail(stderr, err)
@@ -187,7 +195,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return bad(stderr, "-sha must be a full 40-character lowercase commit sha")
 	}
 
-	poster := review.LocalPoster{OutDir: *out, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
+	poster := review.LocalPoster{OutDir: dirs.out, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
 		BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}}
 	var plan review.PostPlan
 	if *post {
@@ -242,9 +250,9 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Runner:     claude.Runner{Bin: env("CLAUDE_BIN", "claude"), PausePercent: pausePercent},
 		PromptsDir: env("PR_REVIEW_PROMPTS_DIR", ""),
 		Models:     tn.models,
-		WorkDir:    *work,
-		OutDir:     *out,
-		MirrorDir:  *mirror,
+		WorkDir:    dirs.work,
+		OutDir:     dirs.out,
+		MirrorDir:  dirs.mirror,
 		Round:      *round,
 		Observe:    *observe,
 
@@ -400,9 +408,7 @@ func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 // failed.
 func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("maintain", stderr)
-	work := fs.String("work", "./data/replay/work", "work directory for Workspaces")
-	mirror := fs.String("mirror", "./data/replay/mirrors", "directory of the repositories' bare mirrors")
-	out := fs.String("out", "./data/replay", "output directory")
+	dirs := storageFlags(fs)
 	olderThan := fs.Duration("older-than", 6*time.Hour, "remove what was not modified for this long (at least 1h)")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -412,6 +418,9 @@ func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 	if *olderThan < review.MinSweepAge {
 		return bad(stderr, fmt.Sprintf("-older-than must be at least %s: a running Round's Workspace stops changing once it is written", review.MinSweepAge))
+	}
+	if err := dirs.fillDefaults(); err != nil {
+		return fail(stderr, err)
 	}
 	code := 0
 	now := time.Now()
@@ -423,14 +432,14 @@ func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			code = fail(stderr, err)
 		}
 	}
-	printRemoved(review.SweepWorkspaces(*work, *olderThan, now))
-	printRemoved(review.SweepTempFiles(*out, *olderThan, now))
-	targets, err := review.Mirror{Dir: *mirror}.Targets()
+	printRemoved(review.SweepWorkspaces(dirs.work, *olderThan, now))
+	printRemoved(review.SweepTempFiles(dirs.out, *olderThan, now))
+	targets, err := review.Mirror{Dir: dirs.mirror}.Targets()
 	if err != nil {
 		code = fail(stderr, err)
 	}
 	for _, t := range targets {
-		m := review.Mirror{Dir: *mirror}
+		m := review.Mirror{Dir: dirs.mirror}
 		printRemoved(m.RemoveFetchLeftovers(ctx, t, *olderThan, now))
 		if err := m.Repack(ctx, t); err != nil {
 			code = fail(stderr, err)

@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/oNguyenNgocTrung/pr-review/review"
@@ -45,4 +48,33 @@ func githubToken(ctx context.Context) (string, error) {
 	}
 	return "", errors.New("no GitHub token: GH_TOKEN is not set and " + why +
 		"; set GH_TOKEN, or install the GitHub CLI (https://cli.github.com) and run gh auth login")
+}
+
+// storage is where run and maintain keep their files.
+type storage struct{ out, work, mirror string }
+
+// storageFlags adds -out, -work and -mirror to fs.
+func storageFlags(fs *flag.FlagSet) *storage {
+	s := &storage{}
+	fs.StringVar(&s.out, "out", "", "output directory (default ~/.pr-review/out)")
+	fs.StringVar(&s.work, "work", "", "work directory for Workspaces (default ~/.pr-review/work)")
+	fs.StringVar(&s.mirror, "mirror", "", "directory of the repositories' bare mirrors (default ~/.pr-review/mirrors)")
+	return s
+}
+
+// fillDefaults puts each part no flag placed under ~/.pr-review.
+func (s *storage) fillDefaults() error {
+	if s.out != "" && s.work != "" && s.mirror != "" {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("no home directory to keep files in (%w); set HOME, or all of -out, -work and -mirror", err)
+	}
+	for part, name := range map[*string]string{&s.out: "out", &s.work: "work", &s.mirror: "mirrors"} {
+		if *part == "" {
+			*part = filepath.Join(home, ".pr-review", name)
+		}
+	}
+	return nil
 }
