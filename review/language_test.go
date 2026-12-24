@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,12 +42,14 @@ func TestParseLanguage(t *testing.T) {
 var configStates = []struct {
 	name    string
 	content string // of a regular file, when neither below says otherwise
-	kind    string // "absent", "symlink", "directory" or "lost" (its blob cannot be read)
+	kind    string // "absent", "symlink", "directory", "no folder" (.github is a file) or "lost" (its blob cannot be read)
 	problem string
+	stops   string // Prepare fails with this in its error: see stoppedPrepare
 }{
 	{name: "absent", kind: "absent"},
 	{name: "symlink", kind: "symlink"},     // as if absent, its target unread
 	{name: "directory", kind: "directory"}, // as if absent
+	{name: "no folder", kind: "no folder"}, // as if absent
 	{name: "no key", content: "companions: []\n"},
 	{name: "auto", content: "language: auto\n"},
 	{name: "valid", content: "language: Japanese\n"},
@@ -54,6 +57,8 @@ var configStates = []struct {
 	{name: "not YAML", content: "language: [\n", problem: companionConfigPath + " is not valid YAML"},
 	{name: "over the size cap", content: "language: vi\n" + strings.Repeat("#", maxCompanionConfigBytes), problem: companionConfigPath + " is over 16 KB"},
 	{name: "failed cat-file", content: "language: vi\n", kind: "lost", problem: "cannot read " + companionConfigPath},
+	{name: "failed ls-tree", stops: "git ls-tree"},
+	{name: "missing blob", stops: " of " + companionConfigPath + " is missing from the mirror"},
 }
 
 // readConfigStates commits each of configStates to a repository and returns
@@ -65,12 +70,21 @@ func readConfigStates(t *testing.T) map[string]FileLanguage {
 	writeFixtureFile(t, dir, "other.yml", "language: vi\n") // the symlink's target
 	out := map[string]FileLanguage{}
 	for _, c := range configStates {
+		if c.stops != "" {
+			continue
+		}
 		at := filepath.Join(dir, companionConfigPath)
-		if err := os.RemoveAll(at); err != nil {
+		if err := os.RemoveAll(filepath.Dir(at)); err != nil {
 			t.Fatal(err)
+		}
+		writeFixtureFile(t, dir, "state", c.name)
+		if c.kind != "no folder" {
+			writeFixtureFile(t, dir, ".github/keep", "")
 		}
 		switch c.kind {
 		case "absent":
+		case "no folder":
+			writeFixtureFile(t, dir, ".github", "language: vi\n")
 		case "symlink":
 			if err := os.Symlink("../other.yml", at); err != nil {
 				t.Fatal(err)
@@ -80,7 +94,6 @@ func readConfigStates(t *testing.T) map[string]FileLanguage {
 		default:
 			writeFixtureFile(t, dir, companionConfigPath, c.content)
 		}
-		writeFixtureFile(t, dir, ".github/keep", c.name)
 		fixGit(t, dir, "add", "-A")
 		fixGit(t, dir, "commit", "-qm", c.name)
 
@@ -105,6 +118,37 @@ func readConfigStates(t *testing.T) map[string]FileLanguage {
 	return out
 }
 
+// stoppedPrepare returns a function that runs Prepare for choice on a mirror
+// that lacks one object of the base commit: the tree .github is ("failed
+// ls-tree") or the blob of .github/pr-review.yml ("missing blob").
+func stoppedPrepare(t *testing.T, state string) func(choice LanguageChoice) error {
+	t.Helper()
+	dir := t.TempDir()
+	fixGit(t, dir, "init", "-q", "-b", "main")
+	commit := func(rel, content string) string {
+		writeFixtureFile(t, dir, rel, content)
+		fixGit(t, dir, "add", rel)
+		fixGit(t, dir, "commit", "-qm", rel)
+		return fixGit(t, dir, "rev-parse", "HEAD")
+	}
+	commit("a.rb", "puts 1\n")
+	fixGit(t, dir, "checkout", "-qb", "pull")
+	head := commit("a.rb", "puts 2\n")
+	fixGit(t, dir, "checkout", "-q", "main")
+	base := commit(companionConfigPath, "language: vi\n") // in no other commit
+	object := map[string]string{"failed ls-tree": base + ":.github", "missing blob": base + ":" + companionConfigPath}[state]
+	oid := fixGit(t, dir, "rev-parse", object)
+	mirror := filepath.Join(dir, ".git")
+	if err := os.Remove(filepath.Join(mirror, "objects", oid[:2], oid[2:])); err != nil {
+		t.Fatal(err)
+	}
+	return func(choice LanguageChoice) error {
+		_, err := Prepare(context.Background(), filepath.Join(t.TempDir(), "ws"), PrepareInput{MirrorPath: mirror, Round: 1, Lang: choice,
+			Target: Target{Owner: "o", Repo: "r", Number: 7, SHA: head}, PR: PullRequest{BaseRef: "main", BaseSHA: base, HeadSHA: head}})
+		return err
+	}
+}
+
 // TestLanguageCombinations is the Combination table of what sets the Review
 // language: every override × file × default has its outcome.
 func TestLanguageCombinations(t *testing.T) {
@@ -115,14 +159,22 @@ func TestLanguageCombinations(t *testing.T) {
 	overrides := []input{{"empty slot", "", false}, {"auto", "Auto", true}, {"valid", "vi", true}, {"invalid", "v1", true}, {"given but empty", "", true}}
 	defaults := []input{{"empty slot", "", false}, {"auto", "auto", true}, {"valid", "pt-BR", true}, {"invalid", "pt_BR", true}}
 	files := readConfigStates(t)
+	prepare := map[string]func(LanguageChoice) error{}
+	for _, f := range configStates {
+		if f.stops != "" {
+			prepare[f.name] = stoppedPrepare(t, f.name)
+		}
+	}
 
 	// "<override> / <file>": the outcome for each default, in the order above.
 	// "error", or "<setting> from <source>", with "+ problem" when what is
-	// wrong with the file is reported.
+	// wrong with the file is reported. "error" is a choice refused before the
+	// Round; "stops" is a Round ended by Prepare, whatever the choice.
 	outcomes := map[string][4]string{
 		"empty slot / absent":            {"auto from unset", "auto from default", "pt-BR from default", "error"},
 		"empty slot / symlink":           {"auto from unset", "auto from default", "pt-BR from default", "error"},
 		"empty slot / directory":         {"auto from unset", "auto from default", "pt-BR from default", "error"},
+		"empty slot / no folder":         {"auto from unset", "auto from default", "pt-BR from default", "error"},
 		"empty slot / no key":            {"auto from unset", "auto from default", "pt-BR from default", "error"},
 		"empty slot / auto":              {"auto from repository file", "auto from repository file", "auto from repository file", "error"},
 		"empty slot / valid":             {"Japanese from repository file", "Japanese from repository file", "Japanese from repository file", "error"},
@@ -130,10 +182,13 @@ func TestLanguageCombinations(t *testing.T) {
 		"empty slot / not YAML":          {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
 		"empty slot / over the size cap": {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
 		"empty slot / failed cat-file":   {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
+		"empty slot / failed ls-tree":    {"stops", "stops", "stops", "error"},
+		"empty slot / missing blob":      {"stops", "stops", "stops", "error"},
 
 		"auto / absent":            {"auto from override", "auto from override", "auto from override", "error"},
 		"auto / symlink":           {"auto from override", "auto from override", "auto from override", "error"},
 		"auto / directory":         {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / no folder":         {"auto from override", "auto from override", "auto from override", "error"},
 		"auto / no key":            {"auto from override", "auto from override", "auto from override", "error"},
 		"auto / auto":              {"auto from override", "auto from override", "auto from override", "error"},
 		"auto / valid":             {"auto from override", "auto from override", "auto from override", "error"},
@@ -141,10 +196,13 @@ func TestLanguageCombinations(t *testing.T) {
 		"auto / not YAML":          {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
 		"auto / over the size cap": {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
 		"auto / failed cat-file":   {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
+		"auto / failed ls-tree":    {"stops", "stops", "stops", "error"},
+		"auto / missing blob":      {"stops", "stops", "stops", "error"},
 
 		"valid / absent":            {"vi from override", "vi from override", "vi from override", "error"},
 		"valid / symlink":           {"vi from override", "vi from override", "vi from override", "error"},
 		"valid / directory":         {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / no folder":         {"vi from override", "vi from override", "vi from override", "error"},
 		"valid / no key":            {"vi from override", "vi from override", "vi from override", "error"},
 		"valid / auto":              {"vi from override", "vi from override", "vi from override", "error"},
 		"valid / valid":             {"vi from override", "vi from override", "vi from override", "error"},
@@ -152,10 +210,13 @@ func TestLanguageCombinations(t *testing.T) {
 		"valid / not YAML":          {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
 		"valid / over the size cap": {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
 		"valid / failed cat-file":   {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
+		"valid / failed ls-tree":    {"stops", "stops", "stops", "error"},
+		"valid / missing blob":      {"stops", "stops", "stops", "error"},
 
 		"invalid / absent":            {"error", "error", "error", "error"},
 		"invalid / symlink":           {"error", "error", "error", "error"},
 		"invalid / directory":         {"error", "error", "error", "error"},
+		"invalid / no folder":         {"error", "error", "error", "error"},
 		"invalid / no key":            {"error", "error", "error", "error"},
 		"invalid / auto":              {"error", "error", "error", "error"},
 		"invalid / valid":             {"error", "error", "error", "error"},
@@ -163,10 +224,13 @@ func TestLanguageCombinations(t *testing.T) {
 		"invalid / not YAML":          {"error", "error", "error", "error"},
 		"invalid / over the size cap": {"error", "error", "error", "error"},
 		"invalid / failed cat-file":   {"error", "error", "error", "error"},
+		"invalid / failed ls-tree":    {"error", "error", "error", "error"},
+		"invalid / missing blob":      {"error", "error", "error", "error"},
 
 		"given but empty / absent":            {"error", "error", "error", "error"},
 		"given but empty / symlink":           {"error", "error", "error", "error"},
 		"given but empty / directory":         {"error", "error", "error", "error"},
+		"given but empty / no folder":         {"error", "error", "error", "error"},
 		"given but empty / no key":            {"error", "error", "error", "error"},
 		"given but empty / auto":              {"error", "error", "error", "error"},
 		"given but empty / valid":             {"error", "error", "error", "error"},
@@ -174,6 +238,8 @@ func TestLanguageCombinations(t *testing.T) {
 		"given but empty / not YAML":          {"error", "error", "error", "error"},
 		"given but empty / over the size cap": {"error", "error", "error", "error"},
 		"given but empty / failed cat-file":   {"error", "error", "error", "error"},
+		"given but empty / failed ls-tree":    {"error", "error", "error", "error"},
+		"given but empty / missing blob":      {"error", "error", "error", "error"},
 	}
 	for _, o := range overrides {
 		for _, f := range configStates {
@@ -193,7 +259,14 @@ func TestLanguageCombinations(t *testing.T) {
 					choice.Default, errD = ParseLanguage(d.value)
 				}
 				got := "error"
-				if errO == nil && errD == nil {
+				switch {
+				case errO != nil || errD != nil:
+				case f.stops != "":
+					err := prepare[f.name](choice)
+					if got = "stops"; err == nil || !strings.Contains(err.Error(), f.stops) {
+						got = fmt.Sprintf("Prepare: %v", err)
+					}
+				default:
 					set, problem := ResolveLanguage(choice, files[f.name])
 					got = set.Value.String() + " from " + string(set.Source)
 					if problem != "" {
