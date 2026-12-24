@@ -498,6 +498,62 @@ func TestLocalPostSavedRepositoryFile(t *testing.T) {
 	}
 }
 
+// TestLocalPostSavedStateAndUnreadableFile crosses what the saved result
+// records with whether .github/pr-review.yml is read at all, GitHub answering
+// 502 for it: read only at a moved base commit, without an override, for a
+// result that records its setting.
+//
+// The other crossings cannot differ. Any answer that is no error gives a
+// setting, which is compared with the recorded one whatever the state (see
+// TestLocalPostSavedLanguage and TestLocalPostSavedRepositoryFile). An error
+// stops the command before the default is looked at. A result that records no
+// setting matches none, since a resolved setting is never empty.
+func TestLocalPostSavedStateAndUnreadableFile(t *testing.T) {
+	const posted, again, stops = "the saved result is posted", "the Round is run again", "the command stops"
+	for _, c := range []struct {
+		name                         string
+		made                         ReviewLanguage
+		moved, movedOverride, sameAt string // base moved; base moved, override vi; base not moved
+	}{
+		{"no setting recorded", ReviewLanguage{}, again, again, again},
+		{"auto", ReviewLanguage{Used: "English", Setting: AutoLanguage, Source: LanguageUnset}, stops, again, posted},
+		{"from the repository's file", ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromRepository, File: FileLanguage{Value: "vi"}},
+			stops, posted, posted},
+		{"fixed by the override", ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromOverride}, stops, posted, again},
+	} {
+		check := func(when, base, override, want string) {
+			t.Run(c.name+"/"+when, func(t *testing.T) {
+				g, p := newLocalPoster(t)
+				res := lpResult(t, p, lpSHA1, 1, "one") // made at the base commit lpSHA2
+				res.Language = c.made
+				if err := writeReview(p.OutDir, res.Target.Key(1), &res); err != nil {
+					t.Fatal(err)
+				}
+				g.baseSHA, g.folderStatus = base, http.StatusBadGateway
+				if override != "" {
+					p.Lang.Override = language(override)
+				}
+				saved, err := p.Saved(lpPlan(t, p, lpSHA1), false)
+				got := again
+				switch {
+				case err != nil && saved == nil && strings.Contains(err.Error(), "read "+companionConfigPath):
+					got = stops
+				case err != nil:
+					t.Fatalf("Saved = %v, %v", saved, err)
+				case saved != nil:
+					got = posted
+				}
+				if got != want {
+					t.Errorf("%s (%v), want: %s", got, err, want)
+				}
+			})
+		}
+		check("base moved", lpSHA1, "", c.moved)
+		check("base moved, override", lpSHA1, "vi", c.movedOverride)
+		check("base not moved", lpSHA2, "", c.sameAt)
+	}
+}
+
 // A Round posted in another language is recognised by its hidden markers.
 func TestLocalPostEarlierRoundInAnotherLanguage(t *testing.T) {
 	g, p := newLocalPoster(t)
