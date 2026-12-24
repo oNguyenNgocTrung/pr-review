@@ -323,8 +323,15 @@ func loadCompanions(ctx context.Context, s *contextSet, fromFile []companionEntr
 	return out
 }
 
+// configEntries lists .github/pr-review.yml in the tree of rev: one entry, or
+// none when it is absent or is not a regular file.
+func configEntries(ctx context.Context, m, rev string) ([]treeEntry, error) {
+	entries, err := lsTree(ctx, m, rev, companionConfigPath)
+	return slices.DeleteFunc(entries, func(e treeEntry) bool { return !e.isRegular() || e.path != companionConfigPath }), err
+}
+
 // readConfig returns the companions and the Review language of
-// .github/pr-review.yml at the base commit (cfg: its regular-file entries,
+// .github/pr-review.yml at the base commit (cfg: its configEntries,
 // whose blobs Prepare fetched). problem is what is wrong with the companions;
 // FileLanguage.Problem is the same text when the whole file is at fault.
 func (s *contextSet) readConfig(ctx context.Context, cfg []treeEntry) (entries []companionEntry, problem string, lang FileLanguage) {

@@ -53,9 +53,9 @@ type ReplayConfig struct {
 	// Companions are operator-declared companion repositories, added to
 	// those of .github/pr-review.yml (see PrepareInput.Companions).
 	Companions []CompanionSpec
-	// Lang holds the raw values that ask for a Review language. A bad one
-	// fails Replay before anything runs (see ResolveLanguage).
-	Lang LanguageInput
+	// Lang asks for a Review language (see ResolveLanguage). LocalPoster.Lang
+	// must be the same value.
+	Lang LanguageChoice
 	// Prior are the Findings open after the previous Round, Replies attached
 	// (see Threads); Withdrawn are those withdrawn in any earlier Round.
 	Prior     []PriorFinding
@@ -275,9 +275,6 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 	}
 	if _, err := ParseArgs(t.String()); err != nil {
 		return ReplayResult{}, err
-	}
-	if _, _, err := ResolveLanguage(cfg.Lang, FileLanguage{}); err != nil {
-		return ReplayResult{}, fmt.Errorf("review: replay: %w", err)
 	}
 	if cfg.MirrorDir == "" {
 		return ReplayResult{}, errors.New("review: replay: MirrorDir is not set")
@@ -499,7 +496,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 			Submodules: nonNil(prepared.Submodules), Companions: nonNil(prepared.Companions),
 			CompanionsAsOf: prepared.CompanionsAsOf, CompanionsAsOfNote: prepared.CompanionsAsOfNote,
 			ConfigProblem: prepared.ConfigProblem, Context: r.ctxOut,
-			Language: ReviewLanguage{Setting: prepared.Language.Value, Source: prepared.Language.Source, File: prepared.FileLanguage}}
+			Language: ReviewLanguage{Setting: prepared.Language.Value.String(), Source: prepared.Language.Source, File: prepared.FileLanguage}}
 		if cfg.KeepWorkspace {
 			out.Workspace = ws
 		}
@@ -529,7 +526,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	prior := slices.Clone(cfg.Prior)
 	sortPrior(prior)
 	recheck := prior[:min(len(prior), MaxRecheck)]
-	if err := writeRechecks(ws, recheck, prepared.Language.Value); err != nil {
+	if err := writeRechecks(ws, recheck, prepared.Language.Value.String()); err != nil {
 		return ReplayResult{}, "", err
 	}
 	if cfg.BeforeClaude != nil {

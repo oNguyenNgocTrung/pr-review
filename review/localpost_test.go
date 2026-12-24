@@ -1,6 +1,7 @@
 package review
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -28,6 +29,7 @@ type lpGitHub struct {
 	failPost          bool              // 500 for every Review
 	baseSHA           string            // default lpSHA2
 	config            map[string]string // .github/pr-review.yml by base commit
+	configType        string            // its type in a listing; default "file"
 	configStatus      int               // answer reading it with this status, when set
 }
 
@@ -48,7 +50,7 @@ func newLocalPoster(t *testing.T) (*lpGitHub, LocalPoster) {
 				return
 			}
 			send([]map[string]any{{"name": "pr-review.md", "type": "file", "sha": "other"},
-				{"name": "pr-review.yml", "type": "file", "sha": r.URL.Query().Get("ref")}})
+				{"name": "pr-review.yml", "type": cmp.Or(g.configType, "file"), "sha": r.URL.Query().Get("ref")}})
 		case "GET /repos/o/r/git/blobs/" + g.baseSHA:
 			send(map[string]any{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(g.config[g.baseSHA])) + "\n"})
 		case "GET /repos/o/r/pulls/7/reviews":
@@ -91,7 +93,7 @@ func lpResult(t *testing.T, p LocalPoster, sha string, n int, id string) ReplayR
 	t.Helper()
 	f := Finding{ID: id, Severity: "P2", Title: "Title " + id, Path: "a.go", Line: 3, Problem: "problem text"}
 	res := ReplayResult{Target: lpTarget(sha), BaseRef: "main", Open: []Finding{f}, Score: 4, GateOpen: true, BaseSHA: lpSHA2,
-		Language: ReviewLanguage{Used: "English", Setting: AutoLanguage, Source: LanguageFromDefault}}
+		Language: ReviewLanguage{Used: "English", Setting: AutoLanguage, Source: LanguageUnset}}
 	res.Review = Render(RenderInput{Target: res.Target, Round: n, Open: res.Open, Anchors: Anchors{"a.go": {3: true}}})
 	if err := writeReview(p.OutDir, res.Target.Key(n), &res); err != nil {
 		t.Fatal(err)
@@ -335,27 +337,27 @@ func TestLocalPostSavedMustMatch(t *testing.T) {
 // source gives it.
 func TestLocalPostSavedLanguage(t *testing.T) {
 	const moved = "3333333333333333333333333333333333333333"
-	auto := ReviewLanguage{Used: "Vietnamese", Setting: AutoLanguage, Source: LanguageFromDefault}
-	fixed := ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromFlag}
+	auto := ReviewLanguage{Used: "Vietnamese", Setting: AutoLanguage, Source: LanguageUnset}
+	fixed := ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromOverride}
 	fromFile := ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromRepository, File: FileLanguage{Value: "vi"}}
 	for _, c := range []struct {
 		name   string
 		made   ReviewLanguage
-		now    LanguageInput
+		now    LanguageChoice
 		base   string // the base commit now; "" for the result's
 		config string // the file there
 		want   bool
 	}{
 		{name: "auto both times", made: auto, want: true},
-		{name: "auto, then auto by flag", made: auto, now: LanguageInput{Flag: "AUTO"}, want: true},
-		{name: "auto, then the language it gave", made: auto, now: LanguageInput{Flag: "Vietnamese"}},
-		{name: "auto, then a variable", made: auto, now: LanguageInput{Variable: "vi"}},
-		{name: "fixed, then the same", made: fixed, now: LanguageInput{Flag: "VI"}, want: true},
-		{name: "fixed by flag, then by variable", made: fixed, now: LanguageInput{Variable: "vi"}, want: true},
-		{name: "fixed, then another", made: fixed, now: LanguageInput{Flag: "en"}},
+		{name: "auto, then auto by override", made: auto, now: LanguageChoice{Override: language("AUTO")}, want: true},
+		{name: "auto, then the language it gave", made: auto, now: LanguageChoice{Override: language("Vietnamese")}},
+		{name: "auto, then a default", made: auto, now: LanguageChoice{Default: language("vi")}},
+		{name: "fixed, then the same", made: fixed, now: LanguageChoice{Override: language("VI")}, want: true},
+		{name: "fixed by override, then by default", made: fixed, now: LanguageChoice{Default: language("vi")}, want: true},
+		{name: "fixed, then another", made: fixed, now: LanguageChoice{Override: language("en")}},
 		{name: "fixed, then nothing", made: fixed},
 		{name: "file both times", made: fromFile, want: true},
-		{name: "file, then a flag", made: fromFile, now: LanguageInput{Flag: "auto"}},
+		{name: "file, then an override", made: fromFile, now: LanguageChoice{Override: language("auto")}},
 		{name: "base moved, file added", made: auto, base: moved, config: "language: vi\n"},
 		{name: "base moved, file the same", made: fromFile, base: moved, config: "language: vi\n", want: true},
 		{name: "base moved, file dropped the key", made: fromFile, base: moved, config: "companions: []\n"},
@@ -390,6 +392,13 @@ func TestLocalPostSavedLanguageUnknown(t *testing.T) {
 	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err == nil || saved != nil {
 		t.Errorf("Saved = %v, %v; want an error", saved, err)
 	}
+	g.configStatus = 0
+	for _, typ := range []string{"symlink", "dir"} { // as in Prepare, no file
+		g.configType = typ
+		if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved == nil {
+			t.Errorf("%s: Saved = %v, %v; want the result", typ, saved, err)
+		}
+	}
 	g.configStatus = http.StatusNotFound // no .github directory
 	if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || saved == nil {
 		t.Errorf("no file: Saved = %v, %v; want the result", saved, err)
@@ -421,12 +430,40 @@ func TestLocalPostEarlierRoundInAnotherLanguage(t *testing.T) {
 		{"id": 11, "in_reply_to_id": 10, "user": map[string]any{"login": "dev"}, "body": "đã sửa"},
 	}
 	g.head = lpSHA2
-	p.Lang = LanguageInput{Flag: "en"}
+	p.Lang = LanguageChoice{Override: language("en")}
 	plan := lpPlan(t, p, lpSHA2)
 	wantEq(t, "round", plan.Round, 2)
 	wantEq(t, "warnings", len(plan.Warnings), 0)
 	if len(plan.Prior) != 1 || plan.Prior[0].Title != f.Title || len(plan.Prior[0].Replies) != 1 ||
 		plan.Prior[0].Replies[0].Body != "đã sửa" {
 		t.Errorf("Prior = %+v", plan.Prior)
+	}
+}
+
+// GitHub names have no letter case: a result saved as O/R is that of o/r, and
+// no other repository's.
+func TestLocalPostSavedIgnoresRepositoryCase(t *testing.T) {
+	for name, c := range map[string]struct {
+		made func(*Target)
+		want bool
+	}{
+		"owner and repository in other letters": {func(x *Target) { x.Owner, x.Repo = "O", "R" }, true},
+		"another owner":                         {func(x *Target) { x.Owner = "p" }, false},
+		"another repository":                    {func(x *Target) { x.Repo = "s" }, false},
+		"another number":                        {func(x *Target) { x.Number = 8 }, false},
+		"another commit":                        {func(x *Target) { x.SHA = lpSHA2 }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, p := newLocalPoster(t)
+			res := lpResult(t, p, lpSHA1, 1, "one")
+			c.made(&res.Target)
+			// Under o/r's name, so that only the content tells them apart.
+			if err := writeReview(p.OutDir, lpTarget(lpSHA1).Key(1), &res); err != nil {
+				t.Fatal(err)
+			}
+			if saved, err := p.Saved(lpPlan(t, p, lpSHA1), false); err != nil || (saved != nil) != c.want {
+				t.Errorf("Saved = %v, %v; want a result: %v", saved != nil, err, c.want)
+			}
+		})
 	}
 }
