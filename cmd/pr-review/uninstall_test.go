@@ -178,8 +178,12 @@ func TestUninstallDataBehindALink(t *testing.T) {
 		if there(theirs) != foreign || there(real) != foreign {
 			t.Errorf("foreign file %v: it is there %v, its folder %v", foreign, there(theirs), there(real))
 		}
-		if strings.Contains(out, "kept      "+real) != foreign {
+		if strings.Contains(out, "kept      "+real) != foreign || strings.Contains(out, "removed   "+real+"\n") == foreign {
 			t.Errorf("foreign file %v:\n%s", foreign, out)
+		}
+		removing, _, _ := strings.Cut(out, "\n")
+		if want := real + " itself if nothing else is in it"; !strings.HasPrefix(removing, "removing  ") || !strings.Contains(removing, want) {
+			t.Errorf("the first line lacks %q:\n%s", want, out)
 		}
 	}
 }
@@ -212,7 +216,7 @@ func TestUninstallNamesTheDataFirst(t *testing.T) {
 	answer(t, true, "n\n")
 	_, out := command("uninstall", "-data")
 	question, _, _ := strings.Cut(out, "[y/N]")
-	for _, want := range []string{root, real, "out, work and mirrors"} {
+	for _, want := range []string{root, real, "out, work and mirrors", real + " itself if nothing else is in it"} {
 		if !strings.Contains(question, want) {
 			t.Errorf("the question lacks %q:\n%s", want, out)
 		}

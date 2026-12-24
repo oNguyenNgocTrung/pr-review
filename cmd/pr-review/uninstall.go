@@ -74,6 +74,9 @@ func uninstallCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		if err != nil {
 			return fail(stderr, fmt.Errorf("%w. This pr-review is still installed", err))
 		}
+		if stored.isLink() && kept == "" {
+			fmt.Fprintf(stdout, "removed   %s\n", real)
+		}
 		fmt.Fprintf(stdout, "removed   %s\n", root)
 		if kept != "" {
 			fmt.Fprintf(stdout, "kept      %s: %s\n", real, kept)
@@ -151,7 +154,7 @@ func (d storedData) String() string {
 // toRemove names what remove removes.
 func (d storedData) toRemove() string {
 	if d.isLink() {
-		return "the folders out, work and mirrors of " + d.real + ", and " + d.root + ", the link to it"
+		return "the folders out, work and mirrors of " + d.real + ", " + d.real + " itself if nothing else is in it, and " + d.root + ", the link to it"
 	}
 	return d.root
 }
