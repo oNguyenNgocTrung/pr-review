@@ -190,12 +190,13 @@ func checkEvidence(ev Evidence, r *os.Root, rootErr error) string {
 }
 
 // placeLines returns fs with each Line that its file under root does not have
-// replaced. The model may have given a position in a patch file: when parts
-// (see partPositions; nil when the number may come from another patch) show
-// one line of the file there, it is that line. Otherwise it is a line the
-// Finding quotes from that file: the first inside the diff, else the first. A
-// quote counts when it passes the evidence gate and its own line is in the
-// file. Without one the Finding stays as it is. A warning says so for each.
+// replaced. The lines the Finding quotes from that file are its evidence
+// lines: a quote counts when it passes the evidence gate and its own line is
+// in the file. The model may have given a position in a patch file: the line
+// of the file that parts show there (see partPositions; nil when the number
+// may come from another patch) is used when it is an evidence line, or when
+// there is none. Otherwise it is the first evidence line inside the diff, else
+// the first. With neither the Finding stays as it is. A warning says which.
 func placeLines(fs []Finding, root string, anchors Anchors, parts [][]sourceLine) (out []Finding, warnings []string) {
 	r, rootErr := os.OpenRoot(root)
 	if r != nil {
@@ -217,31 +218,25 @@ func placeLines(fs []Finding, root string, anchors Anchors, parts [][]sourceLine
 			size = fmt.Sprintf("%d lines", lines)
 		}
 		warning := fmt.Sprintf("finding %q: line %d is not in %q (%s): ", f.ID, f.Line, f.Path, size)
-		if n := atPosition(parts, f.Path, f.Line); n >= 1 && n <= lines {
-			out[i].Line = n
-			warnings = append(warnings, warning+fmt.Sprintf("using line %d, from its position in the patch", n))
-			continue
-		}
-		to := 0
+		var quoted []int
 		for _, ev := range f.Evidence {
-			if filepath.Clean(ev.Path) != filepath.Clean(f.Path) || ev.Line < 1 || ev.Line > lines ||
-				checkEvidence(ev, r, rootErr) != "" {
-				continue
-			}
-			if anchors.Has(f.Path, ev.Line) {
-				to = ev.Line
-				break
-			}
-			if to == 0 {
-				to = ev.Line
+			if filepath.Clean(ev.Path) == filepath.Clean(f.Path) && ev.Line >= 1 && ev.Line <= lines &&
+				checkEvidence(ev, r, rootErr) == "" {
+				quoted = append(quoted, ev.Line)
 			}
 		}
-		if to == 0 {
-			warnings = append(warnings, warning+"kept as given, its evidence has no line there")
-			continue
+		n := atPosition(parts, f.Path, f.Line)
+		switch {
+		case n >= 1 && n <= lines && (len(quoted) == 0 || slices.Contains(quoted, n)):
+			out[i].Line = n
+			warning += fmt.Sprintf("using line %d, from its position in the patch", n)
+		case len(quoted) > 0:
+			out[i].Line = quoted[max(0, slices.IndexFunc(quoted, func(q int) bool { return anchors.Has(f.Path, q) }))]
+			warning += fmt.Sprintf("using line %d, from its evidence", out[i].Line)
+		default:
+			warning += "kept as given, its evidence has no line there"
 		}
-		out[i].Line = to
-		warnings = append(warnings, warning+fmt.Sprintf("using line %d, from its evidence", to))
+		warnings = append(warnings, warning)
 	}
 	return out, warnings
 }

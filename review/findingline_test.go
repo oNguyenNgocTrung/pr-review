@@ -46,8 +46,8 @@ func TestReplayLineNotInFile(t *testing.T) {
 		{"new-file", setup, 340, []Evidence{quote(setup, "setup", 76), quote(setup, "setup", 54)}, 76, true,
 			`finding "new-file": line 340 is not in "scripts/setup.sh" (96 lines): using line 76, from its evidence`},
 		{"last-line", setup, 96, []Evidence{quote(setup, "setup", 54)}, 96, true, ""},
-		{"one-past", setup, 97, []Evidence{quote(setup, "setup", 60)}, 45, true,
-			`finding "one-past": line 97 is not in "scripts/setup.sh" (96 lines): using line 45, from its position in the patch`},
+		{"one-past", setup, 97, []Evidence{quote(setup, "setup", 60)}, 60, true,
+			`finding "one-past": line 97 is not in "scripts/setup.sh" (96 lines): using line 60, from its evidence`},
 		{"bad-evidence-line", setup, 341, []Evidence{misplaced, quote(setup, "setup", 81)}, 81, true,
 			`finding "bad-evidence-line": line 341 is not in "scripts/setup.sh" (96 lines): using line 81, from its evidence`},
 		{"diff-first", long, 400, []Evidence{quote(long, "long", 3), quote(setup, "setup", 5), quote(long, "long", 30)}, 30, true,
@@ -64,7 +64,7 @@ func TestReplayLineNotInFile(t *testing.T) {
 
 // The hunt reads the diff as parts, and may give a position in one of them as
 // a line. When that position is a line of the Finding's file, that is the line
-// used; its evidence is only the fallback.
+// used, unless the Finding quotes other lines of the file and not that one.
 func TestReplayLineIsPatchPosition(t *testing.T) {
 	const setup, keep, replaced = "scripts/setup.sh", "src/keep.txt", "src/replaced.txt"
 	// Four removed lines before each kept one: a hunk of 1200 lines, cut into
@@ -86,20 +86,25 @@ func TestReplayLineIsPatchPosition(t *testing.T) {
 		return fmt.Sprintf("finding %q: line %d is not in %q (%d lines): using line %d, from its %s", id, given, path, lines, used, from)
 	}
 	const patch, evidence = "position in the patch", "evidence"
-	at := func(id, path, word string, given, lines, quoted, used int, from string) lineCase {
-		return lineCase{id, path, given, []Evidence{quote(path, word, quoted)}, used, true, moved(id, path, given, lines, used, from)}
+	at := func(id, path, word string, given, lines, used int, from string, quoted ...int) lineCase {
+		c := lineCase{id, path, given, nil, used, true, moved(id, path, given, lines, used, from)}
+		for _, n := range quoted {
+			c.quotes = append(c.quotes, quote(path, word, n))
+		}
+		return c
 	}
 	res := checkLineCases(t, e, []lineCase{
-		at("first-real", setup, "setup", 340, 96, 54, 76, patch),
-		at("second-real", setup, "setup", 350, 96, 60, 86, patch),
+		at("first-real", setup, "setup", 340, 96, 76, patch, 54, 55, 62, 76, 84),
+		at("second-real", setup, "setup", 350, 96, 86, patch, 60, 61, 62, 86),
 		{"no-evidence-there", setup, 341, []Evidence{quote(keep, "keep", 5)}, 77, true, moved("no-evidence-there", setup, 341, 96, 77, patch)},
-		at("hunk-header", setup, "setup", 264, 96, 55, 55, evidence),
-		at("file-header", setup, "setup", 260, 96, 56, 56, evidence),
-		at("other-section", setup, "setup", 200, 96, 57, 57, evidence),
-		at("past-every-part", setup, "setup", 5000, 96, 58, 58, evidence),
-		at("removed-line", keep, "keep", 301, 240, 7, 7, evidence),
-		at("parts-disagree", keep, "keep", 300, 240, 8, 8, evidence),
-		at("cut-hunk", replaced, "after", 550, 500, 9, 440, patch),
+		at("hunk-header", setup, "setup", 264, 96, 55, evidence, 55),
+		at("file-header", setup, "setup", 260, 96, 56, evidence, 56),
+		at("other-section", setup, "setup", 200, 96, 57, evidence, 57),
+		at("past-every-part", setup, "setup", 5000, 96, 58, evidence, 58),
+		at("not-quoted", setup, "setup", 342, 96, 61, evidence, 61, 63), // the patch shows line 78
+		at("removed-line", keep, "keep", 301, 240, 7, evidence, 7),
+		at("parts-disagree", keep, "keep", 300, 240, 8, evidence, 8),
+		at("cut-hunk", replaced, "after", 550, 500, 440, patch, 9, 440),
 	})
 
 	// The positions above are what the parts really hold.
@@ -111,7 +116,7 @@ func TestReplayLineIsPatchPosition(t *testing.T) {
 		part, n int
 		want    string
 	}{
-		{0, 259, "diff --git a/scripts/setup.sh b/scripts/setup.sh"}, {0, 264, "@@ -0,0 +1,96 @@"}, {0, 340, "+setup line 76"},
+		{0, 259, "diff --git a/scripts/setup.sh b/scripts/setup.sh"}, {0, 264, "@@ -0,0 +1,96 @@"}, {0, 340, "+setup line 76"}, {0, 342, "+setup line 78"},
 		{0, 200, "+filler line 194"}, {1, 300, " keep line 59"}, {2, 300, " keep line 178"}, {1, 301, "-gone 60 a"},
 		{2, 301, "-gone 179 a"}, {5, 550, "+after line 440"},
 	} {
