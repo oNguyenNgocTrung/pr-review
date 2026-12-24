@@ -3,6 +3,8 @@
 package scripts
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -271,6 +273,69 @@ func TestPinnedVersionThenUpdate(t *testing.T) {
 	m.wantFiles(t, installed)
 }
 
+func TestFolderOnPathWithATrailingSlash(t *testing.T) {
+	m := newMachine(t)
+	m.path = append(m.path, filepath.Dir(m.target())+"/")
+	if code, out := m.install(t); code != 0 || strings.Contains(out, "is not on your PATH") {
+		t.Errorf("code %d, want 0 and nothing about PATH:\n%s", code, out)
+	}
+}
+
+// A download that is intact but cannot run here leaves the old one in place.
+func TestDownloadThatDoesNotRun(t *testing.T) {
+	m := newMachine(t)
+	if code, out := m.install(t); code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	files, dir := t.TempDir(), filepath.Join(t.TempDir(), "latest", "download")
+	write(t, filepath.Join(files, "pr-review"), "#!/bin/sh\nexit 126\n", 0o755)
+	archive := "pr-review_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+	write(t, filepath.Join(dir, "checksums.txt"), "", 0o644)
+	if out, err := exec.Command("tar", "-czf", filepath.Join(dir, archive), "-C", files, "pr-review").CombinedOutput(); err != nil {
+		t.Fatalf("tar: %v: %s", err, out)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "checksums.txt"), fmt.Sprintf("%x  %s\n", sha256.Sum256(b), archive), 0o644)
+	m.env = append(m.env, "PR_REVIEW_DOWNLOAD_BASE=file://"+filepath.Dir(filepath.Dir(dir)))
+	code, out := m.install(t)
+	if code != 1 {
+		t.Errorf("code %d, want 1", code)
+	}
+	wantText(t, out, "does not run on this machine")
+	wantVersion(t, m.target(), "v1.1.0")
+	m.wantFiles(t, installed)
+}
+
+// On Ubuntu sh is dash, which cannot run the script.
+func TestStartedByDash(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("no dash")
+	}
+	m := newMachine(t)
+	in, err := os.Open(script(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	piped := m.command(dash)
+	piped.Stdin = in
+	for name, cmd := range map[string]*exec.Cmd{"piped": piped, "file": m.command(dash, script(t)), "check": m.command(dash, script(t), "check")} {
+		code, out := finish(t, cmd)
+		if code != 1 {
+			t.Errorf("%s: code %d, want 1", name, code)
+		}
+		wantText(t, out, "needs bash", "install.sh | bash", "./install.sh")
+		if strings.Contains(out, "Illegal") {
+			t.Errorf("%s:\n%s", name, out)
+		}
+	}
+	m.wantFiles(t)
+}
+
 // The exit code is that of doctor, and pr-review stays installed.
 func TestInstallWithGaps(t *testing.T) {
 	m := newMachine(t)
@@ -459,7 +524,9 @@ func TestFromSource(t *testing.T) {
 	wantText(t, out, "Go 1.25 or later is needed", "1.22.2")
 	m.wantFiles(t)
 
-	m.fake(t, "go", "exec '"+goBin+"' \"$@\"")
+	// Go must not download another Go, neither to say its version nor to build.
+	m.fake(t, "go", `[ "$GOTOOLCHAIN" = local ] || { echo "GOTOOLCHAIN is not local for go $1"; exit 1; }
+exec '`+goBin+`' "$@"`)
 	if code, out = m.install(t, "--from-source"); code != 0 {
 		t.Errorf("code %d, want 0", code)
 	}

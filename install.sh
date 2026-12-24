@@ -13,8 +13,8 @@
 # Environment:
 #   PR_REVIEW_VERSION        the release to install, such as v0.1.0 (default: the latest)
 #   PR_REVIEW_BIN_DIR        the folder to install in (default: ~/.local/bin)
-#   PR_REVIEW_DOWNLOAD_BASE  where the releases are, for a mirror: it must hold
-#                            latest/download/<file> and download/<version>/<file>
+#   PR_REVIEW_DOWNLOAD_BASE  where the releases are, to download from elsewhere: it
+#                            must hold latest/download/<file> and download/<version>/<file>
 #
 # It runs on bash 3.2. Everything is in functions, and the last line starts it,
 # so a download that was cut off runs nothing.
@@ -34,7 +34,8 @@ usage:
   ./install.sh check           say what the installed pr-review still needs
 
 environment: PR_REVIEW_VERSION (a release, such as v0.1.0), PR_REVIEW_BIN_DIR
-(default ~/.local/bin), PR_REVIEW_DOWNLOAD_BASE (a mirror of the releases)
+(default ~/.local/bin), PR_REVIEW_DOWNLOAD_BASE (another address
+that holds the releases)
 USAGE
 }
 
@@ -141,7 +142,7 @@ build() {
   new_enough "${have#go}" "$wanted" ||
     die "Go $wanted or later is needed to build, and this is ${have#go}: update it (https://go.dev/dl/), or run this without --from-source"
   say "Building $src"
-  (cd "$src" && go build -o "$tmp/pr-review" ./cmd/pr-review)
+  (cd "$src" && GOTOOLCHAIN=local go build -o "$tmp/pr-review" ./cmd/pr-review)
 }
 
 # new_enough <version> <wanted> compares the first two numbers.
@@ -161,8 +162,12 @@ refuse_foreign() {
 
 # path_help <folder> says how to add the folder to PATH, when it is not there.
 path_help() {
-  local dir=$1 file
-  case ":$PATH:" in *":$dir:"*) return 0 ;; esac
+  local dir=$1 file entry rest=$PATH:
+  while [ -n "$rest" ]; do
+    entry=${rest%%:*} rest=${rest#*:}
+    # -ef: the same folder, also when it is written with a slash at its end.
+    if [ -n "$entry" ] && [ "$entry" -ef "$dir" ]; then return 0; fi
+  done
   # The variable is for the shell that reads the line, not for this one.
   # shellcheck disable=SC2016
   case $dir in "$HOME"/*) dir='$HOME'${dir#"$HOME"} ;; esac
@@ -182,15 +187,15 @@ path_help() {
   say "  export PATH=\"$dir:\$PATH\""
 }
 
-# put moves $tmp/pr-review to the target and checks that it runs.
+# put moves $tmp/pr-review to the target, once it has shown that it runs.
 put() {
   local dir=$1 target=$1/pr-review version
   # Next to the target first: a rename replaces a binary that is running.
   staged=$dir/.pr-review.$$
   cp "$tmp/pr-review" "$staged"
   chmod 755 "$staged"
+  version=$("$staged" version </dev/null) || die "the new pr-review does not run on this machine: $dir was left as it is"
   mv -f "$staged" "$target"
-  version=$("$target" version </dev/null) || die "$target was installed but does not run on this machine"
   say "Installed pr-review $version in $dir"
 }
 
@@ -210,6 +215,13 @@ check() {
 }
 
 main() {
+  # Another sh, such as the dash of Ubuntu, reads the script this far.
+  if [ -z "${BASH_VERSION:-}" ]; then
+    say "error: this script needs bash, and was started by another shell. Run one of:" >&2
+    say "  curl -fsSL https://raw.githubusercontent.com/oNguyenNgocTrung/pr-review/main/install.sh | bash" >&2
+    say "  ./install.sh" >&2
+    exit 1
+  fi
   set -euo pipefail
   local mode=${1:-} dir
   [ "$#" -le 1 ] || {
