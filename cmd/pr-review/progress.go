@@ -44,7 +44,7 @@ type progress struct {
 	total      int // calls of the phase
 	done       int
 	running    map[int]*liveStage // by review.RunningStage.N
-	waiting    *waiting           // nil: the command shows no sign of life
+	waiting    *waiting           // nil: only a Stage has a sign of life
 }
 
 // liveStage is a Stage that runs.
@@ -53,8 +53,8 @@ type liveStage struct {
 	activity         review.Activity
 }
 
-// waiting is a time when no Stage runs and the command has a sign of life of
-// its own.
+// waiting is a time when no Stage runs but something else does, which has a sign
+// of life of its own: a phase without Stages, or something the command does.
 type waiting struct {
 	label string
 	text  func() string
@@ -127,7 +127,39 @@ func (p *progress) alive(label string, text func() string) (end func()) {
 func (p *progress) step(label string) (end func(error)) {
 	start := time.Now()
 	p.line(label, "started")
-	return func(err error) { p.line(label, ending(time.Since(start), err)) }
+	endLife := p.alive(label, since(start))
+	return func(err error) {
+		endLife()
+		p.line(label, ending(time.Since(start), err))
+	}
+}
+
+// since is the sign of life of what started at start and has nothing to tell but
+// for how long it runs.
+func since(start time.Time) func() string {
+	return func() string { return rounded(time.Since(start)) }
+}
+
+// beside returns w for what the command prints beside its progress, on stdout or
+// stderr, which may be the terminal the status line is on: the status line is
+// erased first.
+func (p *progress) beside(w io.Writer) io.Writer {
+	if p == nil {
+		return w
+	}
+	return besideWriter{p, w}
+}
+
+type besideWriter struct {
+	p *progress
+	w io.Writer
+}
+
+func (b besideWriter) Write(text []byte) (int, error) {
+	b.p.writing.Lock()
+	defer b.p.writing.Unlock()
+	b.p.out.clear()
+	return b.w.Write(text)
 }
 
 // observer is what a Round tells p through; nil when p is.
@@ -141,8 +173,12 @@ func (p *progress) observer() review.Progress {
 func (p *progress) PhaseStarted(phase review.Phase, stages int) {
 	p.writing.Lock()
 	defer p.writing.Unlock()
+	now := time.Now()
 	p.state.Lock()
-	p.phase, p.phaseStart, p.total, p.done = phase, time.Now(), stages, 0
+	p.phase, p.phaseStart, p.total, p.done, p.waiting = phase, now, stages, 0, nil
+	if stages == 0 {
+		p.waiting = &waiting{string(phase), since(now)}
+	}
 	p.state.Unlock()
 	p.ticker.Reset(p.every)
 	switch {
@@ -160,6 +196,9 @@ func (p *progress) PhaseEnded(phase review.Phase, took time.Duration, err error)
 	}
 	p.writing.Lock()
 	defer p.writing.Unlock()
+	p.state.Lock()
+	p.waiting = nil
+	p.state.Unlock()
 	p.write(string(phase), ending(took, err))
 }
 
@@ -212,8 +251,8 @@ func (p *progress) StageEnded(s review.RunningStage, end review.StageEnd) {
 // write writes a line that stays. p.writing is held.
 func (p *progress) write(label, text string) { p.out.line(labelled(label, text)) }
 
-// showLife shows what the Stages that run are doing, or else the sign of life of
-// the command. With neither there is nothing to show, and the status line is
+// showLife shows what the Stages that run are doing, or else what p.waiting
+// says. With neither there is nothing to show, and the status line is
 // already erased.
 func (p *progress) showLife() {
 	p.writing.Lock()

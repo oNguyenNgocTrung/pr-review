@@ -203,6 +203,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if !*quiet {
 		shown = startProgress(stderr)
 		defer shown.stop()
+		stdout, stderr = shown.beside(stdout), shown.beside(stderr)
 	}
 	poster := review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
 		BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}}

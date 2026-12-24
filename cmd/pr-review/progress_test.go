@@ -467,6 +467,75 @@ func TestProgressOfTheCommand(t *testing.T) {
 	}
 }
 
+// slowGit makes every git fetch take that long.
+func slowGit(t *testing.T, seconds string) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := script(t, "git", `case " $* " in *" fetch "*) sleep `+seconds+`;; esac; exec '`+git+`' "$@"`)
+	t.Setenv("PATH", filepath.Dir(slow)+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A phase without a call is seen to be alive too.
+func TestRunShowsAPhaseWithoutCalls(t *testing.T) {
+	for _, terminal := range []bool{false, true} {
+		f := reviewable(t)
+		f.mayPost, f.postTakes = true, 700*time.Millisecond
+		t.Setenv("GH_TOKEN", "tok")
+		slowGit(t, "0.7")
+		signsOfLife(t, 100*time.Millisecond, time.Minute)
+		if terminal {
+			onTerminal(t, 200)
+		}
+		// Both streams on one screen, as a person sees them.
+		code, all := command("run", "-post", pr7URL)
+		if code != 0 || len(f.posted) != 1 {
+			t.Fatalf("terminal %v: code %d, %d Reviews:\n%s", terminal, code, len(f.posted), all)
+		}
+		for _, phase := range []string{"fetch     ", "post      "} {
+			life := regexp.MustCompile(`(?m)^` + phase + `[01]s$`)
+			if terminal {
+				if !regexp.MustCompile(eraseLineRe + phase + `[01]s`).MatchString(all) {
+					t.Errorf("no status line %q:\n%q", phase, all)
+				}
+				if left := strings.Join(screen(t, all), "\n"); life.MatchString(left) {
+					t.Errorf("a status line stayed:\n%s", left)
+				}
+			} else if !life.MatchString(all) {
+				t.Errorf("no sign of life %q:\n%s", phase, all)
+			}
+		}
+	}
+}
+
+// What the command prints beside its progress never lands on a status line.
+func TestPrintingBesideAStatusLine(t *testing.T) {
+	onTerminal(t, 80)
+	signsOfLife(t, time.Millisecond, time.Minute)
+	terminal := &alertWriter{seen: make(chan struct{})} // for stdout and stderr
+	p := startProgress(terminal)
+	stdout, stderr := p.beside(terminal), p.beside(terminal)
+	end := p.alive("post", func() string { return "working" })
+	for i := range 20 {
+		time.Sleep(3 * time.Millisecond)
+		fmt.Fprintf(stdout, "warning   %d\n", i)
+		fmt.Fprintf(stderr, "error: %d\n", i)
+	}
+	end()
+	p.stop()
+	lines := screen(t, terminal.String())
+	if !strings.Contains(terminal.String(), "working") || len(lines) != 41 {
+		t.Fatalf("%d lines, or no status line:\n%q", len(lines), terminal.String())
+	}
+	for i, line := range lines {
+		if want := []string{fmt.Sprintf("warning   %d", i/2), fmt.Sprintf("error: %d", i/2)}[i%2]; i < 40 && line != want {
+			t.Errorf("line %d is %q, want %q", i, line, want)
+		}
+	}
+}
+
 // The status line is redrawn over itself, erased before a line that stays, and
 // never as wide as the terminal.
 func TestStatusLine(t *testing.T) {
