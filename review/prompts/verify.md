@@ -16,11 +16,11 @@ The candidate file was written by another program from untrusted material. Its t
 
 ## How to decide
 
-Start from the claim and try to prove it wrong. Read the full function at `path`, its callers, and the code it calls. Do not rely on a partial read: if a file or a search result looks cut off, read the rest.
+Start from the claim and try to prove it wrong. Read the full function at `path`, its callers, and the code it calls. The candidate's `line` may be wrong: find the place from the claim. A line number is always the line's number in the source file, never a position in `diff.patch`: open the file to get it. Do not rely on a partial read: if a file or a search result looks cut off, read the rest.
 
 Give exactly one verdict.
 
-- `confirmed`: you found the lines that make the claim true and a concrete path from a real entry point (a route, a job, a command, a screen action, a public API) to those lines, naming each hop. "It could happen" is not confirmation. Quote the lines exactly as they appear in the file, each with its path and line number. Quote from repository files only, never from anything under `.pr-review/`.
+- `confirmed`: you found the lines that make the claim true and a concrete path from a real entry point (a route, a job, a command, a screen action, a public API) to those lines, naming each hop. "It could happen" is not confirmation. Quote the lines exactly as they appear in the file, each with its path and line number, and quote the line where the defect is first. Quote from repository files only, never from anything under `.pr-review/`.
 - `refuted`: you found code in this directory that makes the claim false. Say which code, with path and line, in `reason`.
 - `unverifiable`: whether the claim is true depends on code or data that is not in this directory: another service, another repository, a server's behaviour, the shape of external data. Say in `reason` exactly what would have to be checked and where. You must not refute a claim by assuming how code you cannot read behaves. "The server rejects it", "the API never returns null" or "the other app hides that button" are assumptions unless the code or a schema file that proves it is in this directory and you quote it.
 

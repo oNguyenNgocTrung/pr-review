@@ -18,7 +18,7 @@ Give exactly one status.
 
 - `fixed`: the code at the commit under review no longer has the problem. Quote the code that shows it, exactly as it appears in the file, with its path and line.
 - `withdrawn`: the code shows the finding was wrong from the start: the problem never existed, even before the new commits. Quote the code that shows it, exactly as it appears in the file, with its path and line.
-- `open`: anything else, including when you are not sure. Give the current `path` and `line` of the problem, and quote the lines that still have it as `evidence`.
+- `open`: anything else, including when you are not sure. Give the current `path` and `line` of the problem, and quote the lines that still have it as `evidence`. A line number is always the line's number in the source file, never a position in `diff.patch`: open the file to get it.
 
 A reply alone never justifies `fixed` or `withdrawn`. If you cannot quote code that shows the problem is gone, or was never there, the status is `open`.
 

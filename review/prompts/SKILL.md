@@ -7,7 +7,7 @@ Missing a real defect is the expensive mistake here. Listing a candidate that la
 The working directory is the repository's source files at the commit under review. Read these first:
 
 - `.pr-review/pr.json`: title, body, `merge_base`, `head_sha`, `round`, `files[]`, `diff_parts[]`, `spec_paths[]`, `has_checklist`.
-- `.pr-review/diff/<nnn>.patch`: the whole change, from the merge base to the commit under review, cut into parts. `diff_parts[]` in `pr.json` lists every part in order with its `file`, the changed `paths` it covers and its number of `lines`. Each part is small enough for one Read call to return all of it. To search the change, grep the directory `.pr-review/diff/`.
+- `.pr-review/diff/<nnn>.patch`: the whole change, from the merge base to the commit under review, cut into parts. `diff_parts[]` in `pr.json` lists every part in order with its `file`, the changed `paths` it covers and its number of `lines`. Each part is small enough for one Read call to return all of it. The line numbers Read shows for a part count the lines of the patch file, not of any source file. To search the change, grep the directory `.pr-review/diff/`.
 - `.pr-review/base/<path>`: each changed or deleted file as it was at the merge base.
 - `.pr-review/checklist.md`: this repository's Checklist. Present only when `has_checklist` is true.
 - Some changed files are not in the working directory: binary files, files over 1 MB, symbolic links, submodule pointers and agent configuration files. They appear in `files[]` with a `kind`. You cannot review them; do not guess at their content.
@@ -61,7 +61,7 @@ Answer in the required structure:
 - `language`: the language you wrote in: `review_language` as given, or with `auto` the language's English name, for example `Vietnamese`.
 - `summary`: two or three sentences on what the pull request does.
 - `diagram`: a mermaid flowchart (starting with `flowchart` or `graph`) only when the change alters a flow worth drawing. Otherwise an empty string.
-- `candidates`: one object per candidate. `id` is a short kebab-case slug naming the defect, not the line. `path` and `line` point at the changed line where the defect lives, in the commit under review: `line` is the line's number in that source file (open the file to get it), never a line number inside a patch file. `claim` is one or two sentences: what goes wrong, for which input or user, and where. Write the claim so that someone with only the claim and the code can check it.
+- `candidates`: one object per candidate. `id` is a short kebab-case slug naming the defect, not the line. `path` and `line` point at the changed line where the defect lives, in the commit under review: `line` is always the line's number in the source file at the commit under review, never a position in a patch file. Open the source file to get it, or count from the hunk header: the first line after `@@ -a,b +c,d @@` is line `c`, and lines starting with `-` do not count. `claim` is one or two sentences: what goes wrong, for which input or user, and where. Write the claim so that someone with only the claim and the code can check it.
 - `pre_existing`: problems that were already there.
 
 Set `status` to `success` when you finished, with or without candidates. Set `status` to `failure` only when you could not review: use `error.code` `NO_CONTEXT` with `retryable: false` if `.pr-review/pr.json` or `.pr-review/diff.patch` is missing.

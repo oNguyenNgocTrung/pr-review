@@ -168,3 +168,30 @@ func TestPromptsDescribeSubmodules(t *testing.T) {
 		t.Errorf("lessons.md keeps the old third bullet")
 	}
 }
+
+// A line is always one of the source file: the hunt and the checks are told
+// so, and how to get it.
+func TestPromptsLineNumbers(t *testing.T) {
+	for name, wants := range map[string][]string{
+		"SKILL.md": {
+			"The line numbers Read shows for a part count the lines of the patch file, not of any source file",
+			"`line` is always the line's number in the source file at the commit under review, never a position in a patch file.",
+			"the first line after `@@ -a,b +c,d @@` is line `c`, and lines starting with `-` do not count",
+		},
+		"verify.md": {
+			"The candidate's `line` may be wrong",
+			"A line number is always the line's number in the source file, never a position in `diff.patch`",
+			"quote the line where the defect is first",
+		},
+		"recheck.md": {
+			"A line number is always the line's number in the source file, never a position in `diff.patch`",
+		},
+	} {
+		s := builtinPrompt(t, name)
+		for _, want := range wants {
+			if !strings.Contains(s, want) {
+				t.Errorf("%s lacks %q", name, want)
+			}
+		}
+	}
+}
