@@ -12,13 +12,27 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Finding**: a problem that was confirmed and passed the evidence gate. It has a place in the code and says what breaks. It stays open until it is fixed or withdrawn.
 
-**Unverified**: a Candidate that could be neither confirmed nor refuted from the code in the Workspace, that was not checked, or whose evidence did not pass the evidence gate. The Review lists it under "Needs a human check". It does not affect the score.
+**Rejected**: a Candidate that is not reported: refuted with a reason, confirmed but rated not worth reporting when the hunt called it P2, or about a Finding already open or withdrawn. `run` prints how many there are as `rejected`; the Review does not list them.
+
+**Unverified**: a claim a person should check, because the tool could not settle it. The Review lists it under "Needs a human check". It does not affect the score. A claim becomes Unverified when:
+
+- its verify call could neither confirm nor refute it, failed, gave an unknown verdict, or refuted it without a reason;
+- it was not checked, because the hunt found more Candidates than a Round verifies;
+- the verify call confirmed it but rated it not worth reporting, although the hunt called it P0 or P1;
+- its evidence did not pass the evidence gate;
+- it is a Finding whose place is inside a loaded Companion or submodule, which is not part of the change.
 
 **Pre-existing**: a problem that was there before the pull request and is not caused by it. It is not a Finding.
 
 **Evidence gate**: the check, done by code and not by Claude, that a Finding quotes text really present in a file of the Workspace. Only differences in white space are ignored.
 
 **Recheck**: a check, in a later Round, of a Finding that is still open. The answer is `open`, `fixed` or `withdrawn`. When in doubt it is `open`.
+
+**Reply**: a comment in the thread of a Finding's inline comment on GitHub. A recheck reads it as a claim to check; it settles nothing alone.
+
+**Reviewer**: this tool, as the reader of a change and the author of a Review. It is never a person.
+
+**Bot**: a GitHub account that belongs to a GitHub App, not to a person. A posted Review counts as the Reviewer's when it carries the hidden marker and was written by the token's user or by a Bot. The bot that `cases -bot` names is another review tool.
 
 **Review language**: the human language the text of a Review is written in. Code, paths, quotes, severities and section headings are not translated.
 
@@ -45,6 +59,8 @@ The words this tool uses in its output, documentation and code. Each has one mea
 ## How a Round runs
 
 **Stage**: one Claude call of a Round: the hunt, one verify call or one recheck call.
+
+**Outcome**: the structured answer a Stage must end with: `success` with its data, or `failure` with an error. A Stage that ends without one has failed; its error says `no Outcome` when nothing else explains it.
 
 **Transcript**: the record of one Stage, with one JSON event per line.
 
