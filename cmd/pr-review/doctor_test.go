@@ -332,7 +332,11 @@ func TestDoctorFixTable(t *testing.T) {
 			[]string{claudeCurl, "claude auth login"}, []string{claudeCurl, "claude auth login"}, []string{claudeCurl, "claude auth login"},
 			[]string{claudeDocs, "claude auth login"}},
 		{"newer Claude Code", func(t *testing.T) { t.Setenv("FAKECLAUDE_HELP_WITHOUT", "--restricted") }, "Claude Code",
-			[]string{"claude update"}, []string{"claude update"}, []string{"claude update"}, []string{"claude update"}, []string{claudeDocs}},
+			// Of https://code.claude.com/docs/en/setup: claude update changes nothing on a Homebrew install.
+			[]string{"if it is the Homebrew cask claude-code: brew upgrade claude-code",
+				"if it is the Homebrew cask claude-code@latest: brew upgrade claude-code@latest",
+				"if it is a native install: claude update"},
+			[]string{"claude update"}, []string{"claude update"}, []string{"claude update"}, []string{claudeDocs}},
 		{"Claude login", func(t *testing.T) { t.Setenv("FAKECLAUDE_AUTH", `{"loggedIn": false}`) }, "Claude login",
 			[]string{"claude auth login"}, []string{"claude auth login"}, []string{"claude auth login"}, []string{"claude auth login"},
 			[]string{"claude auth login"}},

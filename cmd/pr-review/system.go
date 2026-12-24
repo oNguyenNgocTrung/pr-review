@@ -51,7 +51,10 @@ func (s system) fix(n need, claude string) []string {
 		case needClaude:
 			return []string{"brew install --cask claude-code", "claude auth login"}
 		case needClaudeUpdate:
-			return []string{claude + " update"}
+			// claude update changes nothing on a Homebrew install.
+			return []string{"if it is the Homebrew cask claude-code: brew upgrade claude-code",
+				"if it is the Homebrew cask claude-code@latest: brew upgrade claude-code@latest",
+				"if it is a native install: " + claude + " update"}
 		case needGH:
 			return []string{"brew install gh", "gh auth login"}
 		case needGHUpdate:

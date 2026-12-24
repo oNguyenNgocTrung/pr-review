@@ -26,7 +26,7 @@ You do not have to check this list by hand: [`pr-review doctor`](#check) says wh
 | You need | Why | macOS ([Homebrew](https://brew.sh)) | Ubuntu |
 |---|---|---|---|
 | git 2.45 or later | Fetches the code under review | `brew install git` | 22.04 and 24.04 ship an older one: [install git from its PPA](#git-on-ubuntu) |
-| [Claude Code](https://code.claude.com/docs/en/setup), with the `--restricted`, `--tools` and `--json-schema` flags. Tested with 2.1.354 | Does the review | `brew install --cask claude-code` | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| [Claude Code](https://code.claude.com/docs/en/setup), with the `--restricted`, `--tools` and `--json-schema` flags. Tested with 2.1.354 | Does the review | `brew install --cask claude-code`. To update: `brew upgrade claude-code` (or `claude-code@latest`, if that is your cask), or `claude update` for a native install | `curl -fsSL https://claude.ai/install.sh \| bash`. To update: `claude update` |
 | A GitHub token: the login of the [GitHub CLI](https://cli.github.com), or `GH_TOKEN` | Reads the pull request, and posts the Review if you ask | `brew install gh` | [Install gh from GitHub's own repository](#github-cli-on-ubuntu); the one Ubuntu packages is old or broken |
 | 2.5 GB of free disk space | Holds the code during a Round | | |
 | `curl`, `tar`, and `sha256sum` or `shasum`, only to install | Download and check the binary | Part of macOS | `sudo apt install curl`; the others are part of Ubuntu |
