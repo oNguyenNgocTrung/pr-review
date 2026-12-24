@@ -244,6 +244,7 @@ How access is limited:
 - Claude reads code but never runs it. A bug that shows only at run time can be missed.
 - At most 12 Candidates are verified in a Round, the most severe first. The rest are listed as Unverified.
 - A very long Review is shortened to fit GitHub's size limit. The JSON result keeps everything.
+- `git fetch` runs with a minimal environment: proxy variables, custom CA variables such as `GIT_SSL_CAINFO`, and your git configuration are not used. Behind a proxy the fetch can fail even though the GitHub API calls work.
 - Two Rounds of the same commit can give different results.
 
 ## Stability
