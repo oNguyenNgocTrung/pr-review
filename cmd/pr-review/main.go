@@ -4,6 +4,7 @@
 //	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
+//	pr-review version
 //
 // run takes the URL of the pull request, such as
 // https://github.com/acme/app/pull/12, or -repo <owner>/<repo> -pr <n>. Flags
@@ -45,6 +46,9 @@
 // cases lists a review bot's inline comments in the repository it is given,
 // and reads no other.
 //
+// version prints the version of the binary: its release, or dev when it was
+// built from a clone.
+//
 // Environment: GH_TOKEN, CLAUDE_BIN (default claude), PR_REVIEW_PROMPTS_DIR (a
 // folder with SKILL.md, verify.md, recheck.md and lessons.md, used instead of
 // the built-in prompts), PR_REVIEW_MODEL_HUNT, PR_REVIEW_MODEL_VERIFY, PR_REVIEW_REPOS (comma-separated <owner>/<repo> or
@@ -80,6 +84,7 @@ const usage = `usage:
   pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
   pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
   pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
+  pr-review version
 
 run also takes -repo <owner>/<repo> -pr <n> instead of the URL. It needs Claude
 Code and git 2.45 or later.
@@ -119,6 +124,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return casesCmd(ctx, args[1:], stdout, stderr)
 	case "maintain":
 		return maintainCmd(ctx, args[1:], stdout, stderr)
+	case "version":
+		return versionCmd(args[1:], stdout, stderr)
 	default:
 		fmt.Fprint(stderr, usage)
 		return 1
