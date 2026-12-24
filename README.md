@@ -19,32 +19,178 @@ Words with a capital letter, such as Round and Finding, are defined in [CONTEXT.
 
 ## Requirements
 
-- macOS or Linux. On Windows, use WSL.
-- Go 1.25 or later, to build it.
-- git 2.45 or later.
-- [Claude Code](https://code.claude.com/docs) 2.1.354 or later, logged in. The default model needs that version. The tool also uses the `--restricted`, `--tools` and `--json-schema` flags (see `claude --help`).
-- A GitHub login: either `GH_TOKEN`, or the [GitHub CLI](https://cli.github.com) logged in with `gh auth login`.
-- 2.5 GB of free disk space (see `PR_REVIEW_MIN_FREE_MB`).
+macOS or Linux, on amd64 or arm64. On Windows, use [WSL](https://learn.microsoft.com/windows/wsl/install) with Ubuntu and follow the Ubuntu column inside it.
 
-The token must be able to read the repository's code and pull requests. To post, it must also be able to write to pull requests. Only repositories on github.com are supported.
+You do not have to check this list by hand: [`pr-review doctor`](#check) says which of these your machine lacks, and how to get it.
+
+| You need | Why | macOS ([Homebrew](https://brew.sh)) | Ubuntu |
+|---|---|---|---|
+| git 2.45 or later | Fetches the code under review | `brew install git` | 22.04 and 24.04 ship an older one: [install git from its PPA](#git-on-ubuntu) |
+| [Claude Code](https://code.claude.com/docs/en/setup) 2.1.354 or later, which the default model needs, with the `--restricted`, `--tools` and `--json-schema` flags. `doctor` checks the flags, not the version | Does the review | `brew install --cask claude-code`. To update: `brew upgrade claude-code` (or `claude-code@latest`, if that is your cask), or `claude update` for a native install | `curl -fsSL https://claude.ai/install.sh \| bash`. To update: `claude update` |
+| A GitHub token: the login of the [GitHub CLI](https://cli.github.com), or `GH_TOKEN` | Reads the pull request, and posts the Review if you ask | `brew install gh` | [Install gh from GitHub's own repository](#github-cli-on-ubuntu); the one Ubuntu packages is old or broken |
+| 2.5 GB of free disk space | Holds the code during a Round | | |
+| `curl`, `tar`, and `sha256sum` or `shasum`, only to install | Download and check the binary | Part of macOS | `sudo apt install curl`; the others are part of Ubuntu |
+| Go 1.25 or later, **only to [build from source](#from-source)** | Builds the tool | `brew install go` | [go.dev/dl](https://go.dev/dl/); 22.04 and 24.04 ship an older one |
+
+On another Linux, follow the links of each tool. The disk space needed can be changed with `PR_REVIEW_MIN_FREE_MB` (see [Settings](#settings)).
+
+### git on Ubuntu
+
+```bash
+sudo add-apt-repository ppa:git-core/ppa
+sudo apt update
+sudo apt install git
+```
+
+If `add-apt-repository` is not found, run `sudo apt install software-properties-common` first.
+
+### GitHub CLI on Ubuntu
+
+```bash
+sudo mkdir -p -m 755 /etc/apt/keyrings
+curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null
+sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+sudo apt update
+sudo apt install gh
+```
+
+## Steps only you can do
+
+No script logs in for you. Do this once on each machine:
+
+1. Log in to Claude Code, with the plan or the API account that is to pay for the reviews:
+
+   ```bash
+   claude auth login
+   ```
+
+2. Log in to GitHub:
+
+   ```bash
+   gh auth login
+   ```
+
+   Or set `GH_TOKEN` to a token. Without it, a `GITHUB_TOKEN` in your environment comes before the login, because `gh` prefers it; `doctor` names the one in use. The token must be able to read the repository's code and pull requests and, to post, to write to pull requests. A posted Review appears under the name of this account. Only repositories on github.com are supported.
 
 ## Install
 
-From a clone:
+```bash
+curl -fsSL https://raw.githubusercontent.com/oNguyenNgocTrung/pr-review/main/install.sh | bash
+```
+
+[`install.sh`](install.sh) downloads the binary of the latest release for your machine, checks it against the published SHA-256 checksum, puts it in `~/.local/bin`, and runs `pr-review doctor`. It writes nothing else, never uses `sudo`, and installs none of the requirements. If `~/.local/bin` is not on your `PATH`, it prints the line to add. It ends with the exit code of `doctor`, so `1` can mean that `pr-review` is installed and a requirement is missing.
+
+The installer needs a published release; until there is one it stops with `no release yet`.
+
+To read it first, or to run it from a clone:
 
 ```bash
 git clone https://github.com/oNguyenNgocTrung/pr-review.git
 cd pr-review
-make install
+./install.sh
 ```
 
-Or, once this repository is public:
+These variables change what it does:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PR_REVIEW_VERSION` | the latest release | The release to install, such as `v0.1.0` |
+| `PR_REVIEW_BIN_DIR` | `~/.local/bin` | The folder to install in |
+| `PR_REVIEW_DOWNLOAD_BASE` | this repository's releases | Another address to download from, such as a server of your company. It must hold `latest/download/<file>` and `download/<version>/<file>`. `pr-review update` and `doctor` read it too |
+
+With the one-line install, put them before `bash`:
 
 ```bash
-go install github.com/oNguyenNgocTrung/pr-review/cmd/pr-review@latest
+curl -fsSL https://raw.githubusercontent.com/oNguyenNgocTrung/pr-review/main/install.sh | PR_REVIEW_VERSION=v0.1.0 bash
 ```
 
-If your shell cannot find `pr-review`, add Go's bin directory (usually `~/go/bin`) to your `PATH`.
+### From source
+
+With Go 1.25 or later, in a clone:
+
+```bash
+./install.sh --from-source
+```
+
+`make install` and `go install github.com/oNguyenNgocTrung/pr-review/cmd/pr-review@latest` work too. They install in Go's bin directory, usually `~/go/bin`.
+
+## Check
+
+```bash
+pr-review doctor
+```
+
+It checks all a Round needs and prints one line for each check, with the fix for your operating system under each gap. It changes nothing, starts no Claude session and costs nothing. On Ubuntu 24.04, for example:
+
+```text
+ok       pr-review     v0.1.0
+MISSING  git           git 2.43 is too old
+         sudo add-apt-repository ppa:git-core/ppa
+         sudo apt update
+         sudo apt install git
+ok       Claude Code   /home/octocat/.local/bin/claude
+MISSING  Claude login  Claude Code is not logged in
+         claude auth login
+ok       GitHub token  from the gh login, account octocat
+ok       disk space    at least 2560 MB free for /home/octocat/.pr-review
+ok       settings      every environment variable is valid or not set
+ok       PATH          holds /home/octocat/.local/bin
+
+2 missing: a Round cannot start. Fix the above, then run pr-review doctor again.
+```
+
+| Word | Meaning |
+|---|---|
+| `ok` | Nothing to do |
+| `MISSING` | A Round cannot start. Run the commands under the line, then run `doctor` again |
+| `note` | Good to know; a Round can start. For example a newer release is out, GitHub could not be reached, or Claude Code did not say whether it is logged in |
+
+If a gap stays after its fix, open a new terminal: your shell may still find the old program. `command -v git` shows which one it runs.
+
+**On a Mac you reach over SSH**, the login keychain is locked. Claude Code then reads as not logged in, and `gh` has no token, although both work on the Mac's own screen. `doctor` is right: a Round started in that session would fail too. Either run `security unlock-keychain` in that session first, which settles both, or set `GH_TOKEN` there, which settles the GitHub half only.
+
+`doctor` exits with `0` when nothing is `MISSING`, otherwise with `1`. From a clone, `./install.sh check` does the same for the installed `pr-review`.
+
+## Update
+
+```bash
+pr-review update
+```
+
+It replaces the binary that runs with the latest release, checked like a first install, and prints both versions, such as `v0.1.0 -> v0.2.0`. When anything fails, the old binary stays. It needs `bash` and `curl`, and never uses `sudo`.
+
+| Command | What it does |
+|---|---|
+| `pr-review update -check` | Only says whether a newer release is out |
+| `pr-review update -version v0.1.0` | Installs exactly that release, also an older one |
+
+`pr-review doctor` also says when a newer release is out; `run` never looks. A binary you built yourself is not a release, so `update` refuses and prints what to run instead. Running the [installer](#install) again updates too, and works when `pr-review` itself does not.
+
+## Uninstall
+
+```bash
+pr-review uninstall
+```
+
+It removes the binary and keeps `~/.pr-review`, where Rounds save their files. To remove that folder too:
+
+```bash
+pr-review uninstall -data
+```
+
+If `~/.pr-review` is a link to another folder, only the folders `out`, `work` and `mirrors` in it are removed, then that folder if nothing else is in it, and the link.
+
+This deletes the Mirrors and every saved Review and Transcript. It also deletes the `*.posted.json` files that [later Rounds](#later-rounds) of open pull requests need, and a Round running at that moment fails. It asks before it removes anything; `-yes` skips the question, for a script.
+
+If the binary cannot run, remove both by hand:
+
+```bash
+rm ~/.local/bin/pr-review
+rm -rf ~/.pr-review
+```
+
+`pr-review` itself writes nothing else on your disk, unless you gave it other folders with `-out`, `-work` or `-mirror`; those stay. Claude Code and the GitHub CLI keep files of their own, such as their logins, and are left alone. If you added a line to your shell's startup file, remove it yourself.
 
 ## Quick start
 
@@ -121,7 +267,14 @@ pr-review run [flags] <pull request URL>
 pr-review run [flags] -repo acme/app -pr 12
 pr-review cases -repo acme/app -bot 'review-bot[bot]' [-since 2026-09-01]
 pr-review maintain [-older-than 6h] [-work DIR] [-mirror DIR] [-out DIR]
+pr-review doctor
+pr-review update [-check] [-version TAG]
+pr-review uninstall [-data] [-yes]
+pr-review version
+pr-review help [COMMAND]
 ```
+
+`pr-review help` lists the commands, and `pr-review help run` prints the flags of one.
 
 Flags of `run`, given before or after the URL:
 
@@ -143,6 +296,12 @@ Flags of `run`, given before or after the URL:
 
 `maintain` cleans up after runs that were killed and repacks the mirrors. It needs no token and no network. `-older-than` must be at least `1h`.
 
+`doctor` checks that a Round can start: see [Check](#check).
+
+`update` and `uninstall` have their own sections: [Update](#update) and [Uninstall](#uninstall).
+
+`version` prints the tag of a release, the module version of a binary made by `go install …@<version>`, or `dev` for any other build. Give it when you report a problem.
+
 ### Exit codes of `run`
 
 | Code | Meaning |
@@ -159,7 +318,7 @@ All settings are environment variables, and all are optional.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GH_TOKEN` | output of `gh auth token` | GitHub token |
+| `GH_TOKEN` | output of `gh auth token` | GitHub token. `gh` answers with `GITHUB_TOKEN` when that is set, and with its login otherwise |
 | `PR_REVIEW_REPOS` | the repository under review | Companion and submodule repositories the tool may also fetch, separated by commas: `acme/api`, or `acme/*` for every repository of an owner |
 | `PR_REVIEW_COMPANIONS` | | Companions to load, separated by commas, in the form of `-companion`. Each must also be in `PR_REVIEW_REPOS` |
 | `PR_REVIEW_LANG` | `auto` | Review language when neither `-lang` nor the reviewed repository sets it |
@@ -231,7 +390,7 @@ Submodules follow the same rule, and are read at the commit the repository pins.
 
 **To Claude**, through your Claude Code login: the pull request's title and description, its diff, the Checklist, the Spec, the source files Claude opens, and, in later Rounds, earlier Findings and the replies to them. This includes files from the companions and submodules you allowed. Check that you may send this code to Claude before you run the tool.
 
-**To GitHub**: requests to read the pull request and its comments, and to fetch commits. Nothing is written without `-post`.
+**To GitHub**: requests to read the pull request and its comments, and to fetch commits. `doctor` reads the account of your token, and `doctor` and `update` ask for the latest release, without the token. Nothing is written without `-post`.
 
 **On your disk**, under `~/.pr-review`: mirrors, which are kept to make later Rounds faster, and results. The results include the Transcripts of the Claude calls, which contain source code. Delete them when you no longer need them, but keep the `*.posted.json` files of open pull requests.
 
@@ -257,6 +416,8 @@ How access is limited:
 ## Stability
 
 The Go API is not stable before version 1.0. It may change in any release.
+
+These names stay as they are, because installs depend on them: the address of `install.sh`, its variables, and the files of a release (`pr-review_<os>_<arch>.tar.gz` for `darwin` and `linux` on `amd64` and `arm64`, `checksums.txt`, and `version.txt`, which holds the tag).
 
 ## Contributing
 

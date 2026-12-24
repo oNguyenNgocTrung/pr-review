@@ -1,0 +1,57 @@
+name: Release
+
+# Publishes a release from a pushed version tag, such as v1.2.3. The names of
+# the files are what install.sh downloads.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main too, for the next step
+      - run: scripts/check-release-tag.sh "$GITHUB_REF_NAME"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make check
+      - run: shellcheck install.sh scripts/*.sh
+      - run: make test
+      - run: scripts/build-release.sh "$GITHUB_REF_NAME" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  # Apart from the build, so that no code of the repository or its dependencies
+  # runs with a token that may write.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A tag such as v1.2.3-rc.1 is a pre-release: it never is the latest,
+          # which install.sh takes.
+          case "$GITHUB_REF_NAME" in *-*) set -- --prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "$@" \
+            dist/pr-review_*.tar.gz dist/checksums.txt dist/version.txt

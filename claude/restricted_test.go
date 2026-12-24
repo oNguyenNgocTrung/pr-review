@@ -1,7 +1,9 @@
 package claude_test
 
 import (
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/oNguyenNgocTrung/pr-review/claude"
@@ -26,6 +28,42 @@ func TestArgsRestrictedFlag(t *testing.T) {
 	}
 	if !slices.Contains(args, "--restricted") {
 		t.Errorf("--restricted missing: %v", args)
+	}
+}
+
+// Each flag Args passes is either one MissingFlags looks for, or known here not
+// to need it. A new flag fails this test until it is in one of the two lists.
+func TestRequiredFlagsFollowArgs(t *testing.T) {
+	sp := claude.Spec{Prompt: "x", AllowedTools: []string{"Read"}, OutputSchema: map[string]any{"type": "object"},
+		Workspace: "w", Timeout: 1, MaxBudgetUSD: 1, MaxTurns: 1, Model: "m", Restricted: true,
+		AppendSystemPrompt: "s", StopIfUsageHigh: true}
+	v := reflect.ValueOf(sp)
+	for i := range v.NumField() {
+		if v.Field(i).IsZero() {
+			t.Fatalf("set Spec.%s here: it may add a flag", v.Type().Field(i).Name)
+		}
+	}
+	args, err := claude.Runner{Bin: "claude"}.Args(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var passed []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			passed = append(passed, a)
+		}
+	}
+	known := append([]string{
+		// Older than --restricted: a Claude Code that has it has these.
+		"-p", "--output-format", "--verbose", "--setting-sources", "--strict-mcp-config", "--allowedTools",
+		"--permission-mode", "--max-budget-usd", "--model", "--append-system-prompt",
+		// The same, and --help does not list it.
+		"--max-turns",
+	}, claude.RequiredFlags...)
+	slices.Sort(passed)
+	slices.Sort(known)
+	if !slices.Equal(passed, known) {
+		t.Errorf("Args passes  %q\nRequiredFlags and the list here hold %q", passed, known)
 	}
 }
 

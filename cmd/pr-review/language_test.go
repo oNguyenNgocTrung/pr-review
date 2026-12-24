@@ -132,6 +132,7 @@ func TestLanguageText(t *testing.T) {
 // empty slot) or the start of the error. review.TestLanguageCombinations goes
 // on from there.
 func TestLanguageChoice(t *testing.T) {
+	clearEnv(t)
 	const badFlag, badVariable = "-lang: language", "PR_REVIEW_LANG: language"
 	flags := []struct {
 		name, value string
@@ -141,18 +142,23 @@ func TestLanguageChoice(t *testing.T) {
 	variables := []struct{ name, value string }{{"not set", ""}, {"blank", " \t"}, {"auto", "AUTO"}, {"valid", "pt-BR "}, {"invalid", "pt_BR"}}
 	outcomes := map[string][]string{ // by flag, one per variable
 		"not given":       {"/", "/", "/auto", "/pt-BR", badVariable},
-		"given but empty": {badFlag, badFlag, badFlag, badFlag, badFlag},
-		"blank":           {badFlag, badFlag, badFlag, badFlag, badFlag},
+		"given but empty": {badFlag, badFlag, badFlag, badFlag, badVariable},
+		"blank":           {badFlag, badFlag, badFlag, badFlag, badVariable},
 		"auto":            {"auto/", "auto/", "auto/auto", "auto/pt-BR", badVariable},
 		"valid":           {"vi/", "vi/", "vi/auto", "vi/pt-BR", badVariable},
-		"invalid":         {badFlag, badFlag, badFlag, badFlag, badFlag},
+		"invalid":         {badFlag, badFlag, badFlag, badFlag, badVariable},
 	}
 	for _, f := range flags {
 		if len(outcomes[f.name]) != len(variables) {
 			t.Fatalf("flag %s: %d outcomes, want %d", f.name, len(outcomes[f.name]), len(variables))
 		}
 		for i, v := range variables {
-			c, err := languageChoice(f.value, f.set, v.value)
+			t.Setenv("PR_REVIEW_LANG", v.value)
+			var c review.LanguageChoice
+			st, err := readSettings() // run stops here when it fails
+			if err == nil {
+				c, err = languageChoice(f.value, f.set, st.language)
+			}
 			got := c.Override.String() + "/" + c.Default.String()
 			if err != nil {
 				got = err.Error()

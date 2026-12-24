@@ -11,39 +11,77 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
-// tuning is what the environment sets for a run.
-type tuning struct {
+// settings is what the environment sets for a Round. Only GH_TOKEN is read
+// elsewhere (see githubToken): cases needs it and none of these.
+type settings struct {
+	claudeBin         string   // CLAUDE_BIN, "" when not set
 	repos             []string // PR_REVIEW_REPOS
-	minFreeBytes      uint64   // PR_REVIEW_MIN_FREE_MB, default 2048
-	verifyConcurrency int      // PR_REVIEW_VERIFY_CONCURRENCY, 0 (the default) or 1 to 12
 	companions        []review.CompanionSpec
-	models            review.Models // PR_REVIEW_MODEL_HUNT, PR_REVIEW_MODEL_VERIFY
+	minFreeBytes      uint64          // PR_REVIEW_MIN_FREE_MB, default 2048; 0 when it is wrong
+	verifyConcurrency int             // PR_REVIEW_VERIFY_CONCURRENCY, 0 (the default) or 1 to 12
+	language          review.Language // PR_REVIEW_LANG, empty when not set
+	pausePercent      float64         // USAGE_PAUSE_PERCENT
+	promptsDir        string          // PR_REVIEW_PROMPTS_DIR, "" for the built-in prompts
+	models            review.Models   // PR_REVIEW_MODEL_HUNT, PR_REVIEW_MODEL_VERIFY
 }
 
-// loadTuning reads PR_REVIEW_REPOS, PR_REVIEW_MIN_FREE_MB,
-// PR_REVIEW_VERIFY_CONCURRENCY, PR_REVIEW_COMPANIONS and the models.
-func loadTuning() (tuning, error) {
-	t := tuning{repos: names(os.Getenv("PR_REVIEW_REPOS")), models: review.Models{
-		Hunt:   env("PR_REVIEW_MODEL_HUNT", review.DefaultModels.Hunt),
-		Verify: env("PR_REVIEW_MODEL_VERIFY", review.DefaultModels.Verify),
-	}}
+// settingError is an environment variable with a value a Round refuses.
+type settingError struct {
+	variable string
+	error
+}
+
+// settingErrors has one line for each wrong setting.
+type settingErrors []settingError
+
+func (e settingErrors) Error() string {
+	lines := make([]string, len(e))
+	for i, s := range e {
+		lines[i] = s.Error()
+	}
+	return strings.Join(lines, "\n")
+}
+
+// readSettings reads and checks every setting. The error is a settingErrors
+// that holds all that are wrong; the others are still set.
+func readSettings() (settings, error) {
+	s := settings{
+		claudeBin:  env("CLAUDE_BIN", ""),
+		repos:      names(os.Getenv("PR_REVIEW_REPOS")),
+		promptsDir: env("PR_REVIEW_PROMPTS_DIR", ""),
+		models: review.Models{
+			Hunt:   env("PR_REVIEW_MODEL_HUNT", review.DefaultModels.Hunt),
+			Verify: env("PR_REVIEW_MODEL_VERIFY", review.DefaultModels.Verify),
+		},
+	}
+	var wrong settingErrors
+	check := func(variable string, err error) {
+		if err != nil {
+			wrong = append(wrong, settingError{variable, err})
+		}
+	}
 	var err error
-	if t.companions, err = envCompanions(); err != nil {
-		return t, err
+	s.companions, err = envCompanions()
+	check("PR_REVIEW_COMPANIONS", err)
+	s.minFreeBytes, err = minFreeBytes()
+	check("PR_REVIEW_MIN_FREE_MB", err)
+	s.verifyConcurrency, err = verifyConcurrency()
+	check("PR_REVIEW_VERIFY_CONCURRENCY", err)
+	s.language, err = envLanguage()
+	check("PR_REVIEW_LANG", err)
+	s.pausePercent, err = usagePausePercent()
+	check("USAGE_PAUSE_PERCENT", err)
+	check("PR_REVIEW_PROMPTS_DIR", review.CheckPrompts(s.promptsDir))
+	if wrong != nil {
+		return s, wrong
 	}
-	if t.minFreeBytes, err = minFreeBytes(); err != nil {
-		return t, err
-	}
-	if t.verifyConcurrency, err = verifyConcurrency(); err != nil {
-		return t, err
-	}
-	return t, nil
+	return s, nil
 }
 
 // allowed are the repositories a review of owner/repo may fetch: that one,
 // then those of PR_REVIEW_REPOS (comma-separated owner/repo or owner/*).
-func (t tuning) allowed(owner, repo string) review.Allow {
-	return append(review.Allow{owner + "/" + repo}, t.repos...)
+func (s settings) allowed(owner, repo string) review.Allow {
+	return append(review.Allow{owner + "/" + repo}, s.repos...)
 }
 
 // minFreeBytes reads PR_REVIEW_MIN_FREE_MB (default 2048): the free space a
@@ -101,18 +139,27 @@ func usagePausePercent() (float64, error) {
 	return p, nil
 }
 
-// languageChoice is what -lang (given when flagSet) and PR_REVIEW_LANG ask
-// for: the flag comes before the reviewed repository's file, the variable
-// after it. -lang given but blank is an error; a blank variable is not set.
-func languageChoice(flag string, flagSet bool, variable string) (c review.LanguageChoice, err error) {
+// envLanguage reads PR_REVIEW_LANG; a blank one is not set.
+func envLanguage() (review.Language, error) {
+	v := os.Getenv("PR_REVIEW_LANG")
+	if strings.TrimSpace(v) == "" {
+		return review.Language{}, nil
+	}
+	l, err := review.ParseLanguage(v)
+	if err != nil {
+		return review.Language{}, fmt.Errorf("PR_REVIEW_LANG: %w", err)
+	}
+	return l, nil
+}
+
+// languageChoice is what -lang (given when flagSet) and PR_REVIEW_LANG, read
+// as variable, ask for: the flag comes before the reviewed repository's file,
+// the variable after it. -lang given but blank is an error.
+func languageChoice(flag string, flagSet bool, variable review.Language) (c review.LanguageChoice, err error) {
+	c.Default = variable
 	if flagSet {
 		if c.Override, err = review.ParseLanguage(flag); err != nil {
 			return c, fmt.Errorf("-lang: %w", err)
-		}
-	}
-	if strings.TrimSpace(variable) != "" {
-		if c.Default, err = review.ParseLanguage(variable); err != nil {
-			return c, fmt.Errorf("PR_REVIEW_LANG: %w", err)
 		}
 	}
 	return c, nil

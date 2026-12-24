@@ -897,7 +897,7 @@ func TestReplayNoMirrorDir(t *testing.T) {
 func TestReplayHideTokensKeepsCallerSlice(t *testing.T) {
 	hide := make([]string, 1, 8) // spare capacity: an append in place would show
 	hide[0] = "DATABASE_URL"
-	r := hideTokens(claude.Runner{Bin: "claude", HideEnv: hide})
+	r := HideTokens(claude.Runner{Bin: "claude", HideEnv: hide})
 	if want := []string{"DATABASE_URL", "GH_TOKEN", "GITHUB_TOKEN"}; !reflect.DeepEqual(r.HideEnv, want) {
 		t.Errorf("HideEnv = %q, want %q", r.HideEnv, want)
 	}
@@ -907,7 +907,7 @@ func TestReplayHideTokensKeepsCallerSlice(t *testing.T) {
 	if full := hide[:cap(hide)]; full[1] != "" || full[2] != "" {
 		t.Errorf("caller's backing array written: %q", full)
 	}
-	r = hideTokens(claude.Runner{HideEnv: []string{"GITHUB_TOKEN", "GH_TOKEN"}})
+	r = HideTokens(claude.Runner{HideEnv: []string{"GITHUB_TOKEN", "GH_TOKEN"}})
 	if want := []string{"GITHUB_TOKEN", "GH_TOKEN"}; !reflect.DeepEqual(r.HideEnv, want) {
 		t.Errorf("HideEnv = %q, want %q (no duplicates)", r.HideEnv, want)
 	}
