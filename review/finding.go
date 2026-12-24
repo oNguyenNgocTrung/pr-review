@@ -190,11 +190,13 @@ func checkEvidence(ev Evidence, r *os.Root, rootErr error) string {
 }
 
 // placeLines returns fs with each Line that its file under root does not have
-// (the model may give a position in a patch file) replaced by a line the
+// replaced. The model may have given a position in a patch file: when parts
+// (see partPositions; nil when the number may come from another patch) show
+// one line of the file there, it is that line. Otherwise it is a line the
 // Finding quotes from that file: the first inside the diff, else the first. A
 // quote counts when it passes the evidence gate and its own line is in the
 // file. Without one the Finding stays as it is. A warning says so for each.
-func placeLines(fs []Finding, root string, anchors Anchors) (out []Finding, warnings []string) {
+func placeLines(fs []Finding, root string, anchors Anchors, parts [][]sourceLine) (out []Finding, warnings []string) {
 	r, rootErr := os.OpenRoot(root)
 	if r != nil {
 		defer r.Close()
@@ -215,6 +217,11 @@ func placeLines(fs []Finding, root string, anchors Anchors) (out []Finding, warn
 			size = fmt.Sprintf("%d lines", lines)
 		}
 		warning := fmt.Sprintf("finding %q: line %d is not in %q (%s): ", f.ID, f.Line, f.Path, size)
+		if n := atPosition(parts, f.Path, f.Line); n >= 1 && n <= lines {
+			out[i].Line = n
+			warnings = append(warnings, warning+fmt.Sprintf("using line %d, from its position in the patch", n))
+			continue
+		}
 		to := 0
 		for _, ev := range f.Evidence {
 			if filepath.Clean(ev.Path) != filepath.Clean(f.Path) || ev.Line < 1 || ev.Line > lines ||

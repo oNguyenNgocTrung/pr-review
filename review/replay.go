@@ -222,8 +222,8 @@ type ReplayResult struct {
 // turn the verify answers into new Findings, Rejected and Unverified. A
 // previous Finding rechecked as fixed that a new Finding has the same id as
 // is open again: it leaves Fixed, and Notes say so. An open Finding whose line
-// its file does not have is moved to a line of its Evidence (see placeLines),
-// and Warnings say so. The open set is the kept previous Findings then the new ones, ordered P0, P1,
+// its file does not have is moved to the line meant, or to one of its Evidence
+// (see placeLines), and Warnings say so. The open set is the kept previous Findings then the new ones, ordered P0, P1,
 // P2, path, line; the Score, the Merge Gate and the Review use it, and the
 // Review says the pull request is Escalated when the Round is 3 or later and
 // the Merge Gate is closed. Each call writes its Transcript, even when it
@@ -559,7 +559,8 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	anchors := ParseDiff(diff)
 	carried, fixed, withdrawn, notes := Carry(prior, answers, recheckErrs, ws, r.n)
-	carried, warnings := placeLines(carried, ws, anchors)
+	// Their lines may come from an earlier Round's patch, not from this one.
+	carried, warnings := placeLines(carried, ws, anchors, nil)
 	// What the hunt must leave alone: what is still tracked after the
 	// recheck, never a Finding just rechecked as fixed.
 	allWithdrawn := append(slices.Clone(cfg.Withdrawn), withdrawn...)
@@ -623,7 +624,11 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	data.Rejected = append(data.Rejected, dropped...)
 	found, gateDropped := Gate(data, ws)
 	found, inSubmodule := contextFindings(found, prepared.Submodules, prepared.Companions)
-	found, foundWarnings := placeLines(found, ws, anchors)
+	positions, err := partPositions(ws, prepared.DiffParts)
+	if err != nil {
+		return ReplayResult{}, transcript, fmt.Errorf("review: replay: %w", err)
+	}
+	found, foundWarnings := placeLines(found, ws, anchors, positions)
 	warnings = append(warnings, foundWarnings...)
 	fixed, notes = foundAgain(fixed, found, notes)
 	open := append(slices.Clone(carried), found...)

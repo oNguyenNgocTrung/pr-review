@@ -19,6 +19,8 @@ const (
 	// returns about 50 KB of a longer one.
 	maxPartBytes = 30 << 10
 	maxPartLines = 600
+	// continuedLine follows the repeated header of a cut file (see splitDiff).
+	continuedLine = "(continued)"
 )
 
 // DiffPart is one part of the diff: the file <ContextDir>/<File>, the changed
@@ -122,7 +124,7 @@ func sectionChunks(sec []byte, maxBytes, maxLines int) []diffChunk {
 		header = nil // not a header worth repeating
 		h = 0
 	}
-	cont := append(slices.Clone(header), []byte("(continued)\n")...)
+	cont := append(slices.Clone(header), []byte(continuedLine+"\n")...)
 	var out []diffChunk
 	cur, curLines := slices.Clone(header), h
 	body := false
@@ -231,6 +233,60 @@ func writeDiffParts(ctxDir string, skip map[string]bool) ([]DiffPart, error) {
 		parts = append(parts, DiffPart{File: DiffPartsDir + "/" + name, Paths: g.paths, Lines: g.lines})
 	}
 	return parts, nil
+}
+
+// sourceLine is a line of a source file at the commit under review; the zero
+// value is none.
+type sourceLine struct {
+	path string
+	line int
+}
+
+// partPositions maps each part of the Workspace ws, line by line, to the
+// source lines it shows: out[i][n-1] is what line n of parts[i] is, none for a
+// header or a removed line.
+func partPositions(ws string, parts []DiffPart) (out [][]sourceLine, err error) {
+	var r diffReader
+	for _, p := range parts {
+		b, err := os.ReadFile(filepath.Join(ws, ContextDir, filepath.FromSlash(p.File)))
+		if err != nil {
+			return nil, err
+		}
+		var lines []sourceLine
+		repeated := false // inside a header repeated in the middle of a hunk
+		for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+			var at sourceLine
+			switch {
+			case r.inHunk() && line == continuedLine:
+				repeated = false
+			case repeated || r.inHunk() && strings.HasPrefix(line, "diff --git "):
+				repeated = true
+			default:
+				if n := r.next(line); n > 0 {
+					at = sourceLine{r.path, n}
+				}
+			}
+			lines = append(lines, at)
+		}
+		out = append(out, lines)
+	}
+	return out, nil
+}
+
+// atPosition returns the line of path that position n of the parts shows, or
+// 0 when no part shows one there or two parts show different ones.
+func atPosition(parts [][]sourceLine, path string, n int) int {
+	found := 0
+	for _, lines := range parts {
+		if n < 1 || n > len(lines) || lines[n-1].path != filepath.ToSlash(filepath.Clean(path)) {
+			continue
+		}
+		if found != 0 && found != lines[n-1].line {
+			return 0
+		}
+		found = lines[n-1].line
+	}
+	return found
 }
 
 // partReads follows a call's stream events and remembers which parts of the

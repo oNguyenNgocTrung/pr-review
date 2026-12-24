@@ -22,59 +22,66 @@ var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 // anchorable lines. Input that is not a diff yields an empty result.
 func ParseDiff(unified []byte) Anchors {
 	anchors := Anchors{}
-	var (
-		path             string // current file's new path; "" for /dev/null or none
-		oldLeft, newLeft int    // lines still expected in the current hunk
-		newLn            int    // next new-side line number
-	)
+	var r diffReader
 	for _, line := range strings.Split(string(unified), "\n") {
-		if oldLeft > 0 || newLeft > 0 {
-			// Inside a hunk the counts decide what a line is, so content that
-			// looks like a header ("--- x", "+++ y") is not mistaken for one.
-			consumed := true
-			switch {
-			case strings.HasPrefix(line, "\\"):
-				// "\ No newline at end of file" belongs to no side.
-			case strings.HasPrefix(line, "-"):
-				oldLeft--
-			case strings.HasPrefix(line, "+"):
-				newLeft--
-				mark(anchors, path, newLn)
-				newLn++
-			case strings.HasPrefix(line, " "):
-				oldLeft--
-				newLeft--
-				mark(anchors, path, newLn)
-				newLn++
-			default:
-				oldLeft, newLeft = 0, 0 // truncated hunk; reinterpret the line
-				consumed = false
-			}
-			if consumed {
-				continue
-			}
+		n := r.next(line)
+		if r.path != "" && anchors[r.path] == nil {
+			anchors[r.path] = map[int]bool{}
 		}
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			path = ""
-		case strings.HasPrefix(line, "+++ "):
-			path = newPath(line[len("+++ "):])
-			if path != "" {
-				if _, ok := anchors[path]; !ok {
-					anchors[path] = map[int]bool{}
-				}
-			}
-		case strings.HasPrefix(line, "@@ "):
-			m := hunkHeader.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			oldLeft = count(m[1])
-			newLn, _ = strconv.Atoi(m[2])
-			newLeft = count(m[3])
+		if n > 0 {
+			anchors[r.path][n] = true
 		}
 	}
 	return anchors
+}
+
+// diffReader follows a unified diff line by line.
+type diffReader struct {
+	path             string // current file's new path; "" for /dev/null or none
+	oldLeft, newLeft int    // lines still expected in the current hunk
+	newLn            int    // next new-side line number
+}
+
+func (r *diffReader) inHunk() bool { return r.oldLeft > 0 || r.newLeft > 0 }
+
+// next reads one line of the diff. It returns the line's number in the file
+// r.path when it is an added or a context line, else 0.
+func (r *diffReader) next(line string) int {
+	if r.inHunk() {
+		// Inside a hunk the counts decide what a line is, so content that
+		// looks like a header ("--- x", "+++ y") is not mistaken for one.
+		switch {
+		case strings.HasPrefix(line, "\\"):
+			return 0 // "\ No newline at end of file" belongs to no side.
+		case strings.HasPrefix(line, "-"):
+			r.oldLeft--
+			return 0
+		case strings.HasPrefix(line, "+"), strings.HasPrefix(line, " "):
+			if line[0] == ' ' {
+				r.oldLeft--
+			}
+			r.newLeft--
+			r.newLn++
+			if r.path == "" {
+				return 0
+			}
+			return r.newLn - 1
+		}
+		r.oldLeft, r.newLeft = 0, 0 // truncated hunk; reinterpret the line
+	}
+	switch {
+	case strings.HasPrefix(line, "diff --git "):
+		r.path = ""
+	case strings.HasPrefix(line, "+++ "):
+		r.path = newPath(line[len("+++ "):])
+	case strings.HasPrefix(line, "@@ "):
+		if m := hunkHeader.FindStringSubmatch(line); m != nil {
+			r.oldLeft = count(m[1])
+			r.newLn, _ = strconv.Atoi(m[2])
+			r.newLeft = count(m[3])
+		}
+	}
+	return 0
 }
 
 // count parses an optional hunk length; a missing one means 1.
@@ -84,12 +91,6 @@ func count(s string) int {
 	}
 	n, _ := strconv.Atoi(s)
 	return n
-}
-
-func mark(a Anchors, path string, line int) {
-	if path != "" {
-		a[path][line] = true
-	}
 }
 
 // newPath extracts the path from the text after "+++ ": "b/<path>", possibly
