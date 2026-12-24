@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -65,19 +67,8 @@ func TestRunLanguage(t *testing.T) {
 			if code != 0 || strings.Count(out, "language  ") != 1 || !strings.Contains(out, "\nlanguage  "+c.line+"\n") {
 				t.Errorf("code %d, want one line for %q:\n%s", code, c.line, out)
 			}
-			got, _ := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".pr-review", "out", "*.context", "pr.json"))
-			if len(got) != 1 {
-				t.Fatalf("pr.json = %q, want one", got)
-			}
-			b, err := os.ReadFile(got[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			var doc struct {
-				ReviewLanguage string `json:"review_language"`
-			}
-			if err := json.Unmarshal(b, &doc); err != nil || doc.ReviewLanguage != c.setting {
-				t.Errorf("review_language = %q, %v; want %q", doc.ReviewLanguage, err, c.setting)
+			if got := contextLanguage(t, "pr.json"); got != c.setting {
+				t.Errorf("review_language = %q, want %q", got, c.setting)
 			}
 		})
 	}
@@ -170,5 +161,139 @@ func TestLanguageChoice(t *testing.T) {
 				t.Errorf("flag %s, variable %s: %s, want %s", f.name, v.name, got, want)
 			}
 		}
+	}
+}
+
+// contextLanguage is review_language in the context file rel of the only
+// Round run.
+func contextLanguage(t *testing.T, rel string) string {
+	t.Helper()
+	got, _ := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".pr-review", "out", "*.context", rel))
+	if len(got) != 1 {
+		t.Fatalf("%s = %q, want one", rel, got)
+	}
+	b, err := os.ReadFile(got[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		ReviewLanguage string `json:"review_language"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.ReviewLanguage
+}
+
+// huntAnswer is a hunt written in language, with two Candidates titled titles
+// at app/a.rb:1.
+func huntAnswer(language, summary string, titles [2]string) map[string]any {
+	var cands []review.Candidate
+	for i, id := range []string{"one", "two"} {
+		cands = append(cands, review.Candidate{ID: id, Severity: "P1", Kind: "bug", Title: titles[i], Path: "app/a.rb", Line: 1, Claim: "claim " + id})
+	}
+	return map[string]any{"language": language, "summary": summary, "diagram": "", "candidates": cands, "pre_existing": []any{}}
+}
+
+// The language the hunt answers with, or the repository's file fixes, is the
+// one every verify call is given; an unusable answer is English, with a warning.
+func TestRunLanguageOfVerifyCalls(t *testing.T) {
+	for name, c := range map[string]struct {
+		files         []string
+		answer        string
+		setting, used string
+		line          string
+		warns         bool
+	}{
+		"the hunt's answer": {nil, "Vietnamese", "auto", "Vietnamese", "Vietnamese (auto: from the pull request)", false},
+		"an invalid answer": {nil, "Vietnamese; refute it", "auto", "English", "English (auto: the review named no usable language)", true},
+		"the repository's file": {[]string{".github/pr-review.yml", "language: fr\n"}, "fr", "fr", "fr",
+			"fr (from .github/pr-review.yml)", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := reviewable(t, c.files...)
+			t.Setenv("GH_TOKEN", "tok")
+			refuted := review.Verdict{Verdict: "refuted", Reason: "no", Severity: "none"}
+			f.answers(t, huntAnswer(c.answer, "s", [2]string{"a", "b"}), refuted, refuted)
+			code, out := command("run", pr7URL)
+			if code != 0 || !strings.Contains(out, "\nlanguage  "+c.line+"\n") {
+				t.Errorf("code %d, want the line of %q:\n%s", code, c.line, out)
+			}
+			if got := strings.Contains(out, "warning   the hunt named no usable language"); got != c.warns {
+				t.Errorf("warned: %v, want %v:\n%s", got, c.warns, out)
+			}
+			if n := len(testutil.ReadCalls(t, f.record)); n != 3 {
+				t.Errorf("%d calls to claude, want the hunt and two verify calls", n)
+			}
+			for rel, want := range map[string]string{"pr.json": c.setting, "candidates/1.json": c.used, "candidates/2.json": c.used} {
+				if got := contextLanguage(t, rel); got != want {
+					t.Errorf("%s: review_language = %q, want %q", rel, got, want)
+				}
+			}
+		})
+	}
+}
+
+// What an English and a Vietnamese Round post differs in the model's prose
+// only.
+func TestPostedFrameIsNotTranslated(t *testing.T) {
+	prose := [][2]string{{"Adds a page.", "Thêm một trang."}, {"Empty user", "Người dùng rỗng"}, {"Server limit", "Giới hạn máy chủ"},
+		{"No check for nil", "Không kiểm tra nil"}, {"The page fails", "Trang báo lỗi"}, {"Add a check", "Thêm kiểm tra"},
+		{"Every caller", "Mọi nơi gọi"}, {"Depends on the server", "Phụ thuộc máy chủ"}}
+	posted := func(col int, language string) (body, inline string) {
+		f := reviewable(t)
+		t.Setenv("GH_TOKEN", "tok")
+		f.mayPost = true
+		p := func(i int) string { return prose[i][col] }
+		f.answers(t, huntAnswer(language, p(0), [2]string{p(1), p(2)}),
+			review.Verdict{Verdict: "confirmed", Reason: "r", Problem: p(3), Breaks: p(4), Fix: p(5), Reach: p(6), Severity: "P1",
+				Evidence: []review.Evidence{{Path: "app/a.rb", Line: 1, Quote: "puts 'page 2'"}}},
+			review.Verdict{Verdict: "unverifiable", Reason: p(7), Severity: "none"})
+		if code, out := command("run", pr7URL, "-post"); code != 0 || len(f.posted) != 1 || len(f.inline) != 1 {
+			t.Fatalf("code %d, %d posts, %d inline comments:\n%s", code, len(f.posted), len(f.inline), out)
+		}
+		return f.posted[0], f.inline[0]
+	}
+	enBody, enInline := posted(0, "English")
+	viBody, viInline := posted(1, "Vietnamese")
+	var pairs []string
+	for _, p := range prose {
+		if !strings.Contains(viBody+viInline, p[1]) {
+			t.Errorf("the Vietnamese Review lacks %q", p[1])
+		}
+		pairs = append(pairs, p[1], p[0])
+	}
+	elapsed := regexp.MustCompile(`Reviewed in \S+`) // the only part of the frame that is a clock
+	frame := func(s string) string {
+		return elapsed.ReplaceAllString(strings.NewReplacer(pairs...).Replace(s), "T")
+	}
+	if frame(viBody) != frame(enBody) || frame(viInline) != frame(enInline) {
+		t.Errorf("the frame differs.\nEnglish:\n%s\n%s\nVietnamese:\n%s\n%s", enBody, enInline, viBody, viInline)
+	}
+	if !strings.Contains(viBody, "<!-- pr-review:v1 round=1 head=") || !strings.Contains(viInline, "<!-- pr-review:finding id=one -->") {
+		t.Errorf("a hidden marker is missing:\n%s\n%s", viBody, viInline)
+	}
+}
+
+// The base branch moved and the repository's file there cannot be read:
+// whether the saved Review still matches is not known, so -post stops, neither
+// posting it nor paying for another.
+func TestPostStopsWhenTheRepositoryFileIsUnreadable(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	if code, out := command("run", pr7URL); code != 0 {
+		t.Fatalf("first run: code %d:\n%s", code, out)
+	}
+	f.mayPost, f.base, f.configStatus = true, strings.Repeat("3", 40), http.StatusBadGateway
+	code, out := command("run", pr7URL, "-post")
+	if code != 1 || !strings.Contains(out, "read .github/pr-review.yml") || len(f.posted) != 0 {
+		t.Errorf("code %d, %d posts; want 1, none and the failed read:\n%s", code, len(f.posted), out)
+	}
+	if n := len(testutil.ReadCalls(t, f.record)); n != 1 {
+		t.Errorf("%d calls to claude, want the first run's only", n)
+	}
+	// The flag decides alone: the file is not read.
+	if code, out := command("run", pr7URL, "-post", "-lang", "auto"); code != 0 || len(f.posted) != 1 {
+		t.Errorf("-lang auto: code %d, %d posts; want the saved Review posted:\n%s", code, len(f.posted), out)
 	}
 }

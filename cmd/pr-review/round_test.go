@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,11 +14,13 @@ import (
 	"testing"
 
 	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
+	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
 // bareRepo makes <base>/<name>.git with two commits, the second changing
-// app/a.rb, and returns both commits.
-func bareRepo(t *testing.T, base, name string) (first, second string) {
+// app/a.rb, and returns both commits. files are more files of both, as path
+// then content.
+func bareRepo(t *testing.T, base, name string, files ...string) (first, second string) {
 	t.Helper()
 	src := t.TempDir()
 	git := func(args ...string) string {
@@ -44,7 +47,17 @@ func bareRepo(t *testing.T, base, name string) (first, second string) {
 		return git("rev-parse", "HEAD")
 	}
 	git("init", "-q", "-b", "main")
-	first, second = commit("puts 1\n"), commit("puts 2\n")
+	for i := 0; i+1 < len(files); i += 2 {
+		p := filepath.Join(src, files[i])
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(files[i+1]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", files[i])
+	}
+	first, second = commit("puts 'page 1'\n"), commit("puts 'page 2'\n")
 	bare := filepath.Join(base, name+".git")
 	git("clone", "-q", "--bare", src, bare)
 	for _, k := range []string{"uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"} {
@@ -114,21 +127,48 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 
 // pullRequest7 is what reviewable sets up.
 type pullRequest7 struct {
-	record  string // of the calls to claude, see testutil.ReadCalls
-	mayPost bool   // else a request that only -post makes fails the test
-	posted  []string
+	record  string   // of the calls to claude, see testutil.ReadCalls
+	mayPost bool     // else a request that only -post makes fails the test
+	posted  []string // the bodies
+	inline  []string // the bodies of all inline comments posted
+	base    string   // the base commit GitHub gives
+	// configStatus is the answer to a read of the base commit's .github; 0:
+	// the read fails the test.
+	configStatus int
+}
+
+// answers makes claude answer the hunt with data and the verify call of
+// candidates/<n>.json with verdicts[n-1].
+func (f *pullRequest7) answers(t *testing.T, data map[string]any, verdicts ...review.Verdict) {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name string, data any) {
+		b, err := json.Marshal(map[string]any{"status": "success", "summary": "done", "data": data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("hunt.json", data)
+	for i, v := range verdicts {
+		write(fmt.Sprintf("verify-%d.json", i+1), v)
+	}
+	t.Setenv("FAKECLAUDE_OUTCOME_DIR", dir)
 }
 
 // reviewable makes pull request 7 of acme/app ready to review: a fake GitHub,
 // local remotes of acme/app and acme/api, a fake claude whose hunt finds
 // nothing and writes in Vietnamese, a HOME of its own and an empty working
-// directory.
-func reviewable(t *testing.T) *pullRequest7 {
+// directory. files are more files of acme/app (see bareRepo).
+func reviewable(t *testing.T, files ...string) *pullRequest7 {
 	t.Helper()
 	clearEnv(t)
 	f := &pullRequest7{}
 	remotes := t.TempDir()
-	base, head := bareRepo(t, remotes, "acme/app")
+	base, head := bareRepo(t, remotes, "acme/app", files...)
+	f.base = base
 	bareRepo(t, remotes, "acme/api")
 	fakeGitHub(t, remotes, func(w http.ResponseWriter, r *http.Request) {
 		const pull = "/repos/acme/app/pulls/7"
@@ -136,15 +176,24 @@ func reviewable(t *testing.T) *pullRequest7 {
 		switch what := r.Method + " " + r.URL.Path; {
 		case what == "GET "+pull:
 			v = map[string]any{"number": 7, "state": "open", "title": "T",
-				"base": map[string]any{"ref": "main", "sha": base}, "head": map[string]any{"sha": head}}
+				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": head}}
+		case f.configStatus != 0 && what == "GET /repos/acme/app/contents/.github":
+			w.WriteHeader(f.configStatus)
+			return
 		case f.mayPost && what == "GET /user":
 			v = map[string]any{"login": "me"}
 		case f.mayPost && what == "GET "+pull+"/reviews":
 			v = []any{}
 		case f.mayPost && what == "POST "+pull+"/reviews":
-			var b struct{ Body string }
+			var b struct {
+				Body     string
+				Comments []struct{ Body string }
+			}
 			json.NewDecoder(r.Body).Decode(&b)
 			f.posted = append(f.posted, b.Body)
+			for _, c := range b.Comments {
+				f.inline = append(f.inline, c.Body)
+			}
 			v = map[string]any{"id": 5, "html_url": "https://github.com/acme/app/pull/7#r5"}
 		default:
 			t.Errorf("unexpected request %s", what)
