@@ -19,13 +19,14 @@ func streams(args ...string) (code int, stdout, stderr string) {
 
 // everyCommand is each command with each flag it accepts.
 var everyCommand = map[string][]string{
-	"run":      {"companion", "keep", "lang", "mirror", "observe", "out", "post", "pr", "repo", "round", "sha", "work"},
-	"cases":    {"bot", "repo", "since"},
-	"maintain": {"mirror", "older-than", "out", "work"},
-	"doctor":   nil,
-	"update":   {"check", "version"},
-	"version":  nil,
-	"help":     nil,
+	"run":       {"companion", "keep", "lang", "mirror", "observe", "out", "post", "pr", "repo", "round", "sha", "work"},
+	"cases":     {"bot", "repo", "since"},
+	"maintain":  {"mirror", "older-than", "out", "work"},
+	"doctor":    nil,
+	"update":    {"check", "version"},
+	"uninstall": {"data", "yes"},
+	"version":   nil,
+	"help":      nil,
 }
 
 var (

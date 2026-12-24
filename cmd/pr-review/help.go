@@ -36,6 +36,8 @@ login, and prints the path of the Review. It posts nothing without -post.`,
 			"Prints how to get what is missing. It changes nothing and costs nothing. Exits\nwith 0 when a Round can start.", "doctor", doctorCmd},
 		{"update", "replace this pr-review with the latest release", []string{"[flags]"},
 			"Downloads the release, checks it against its published checksum and replaces the\nbinary that runs. When anything fails, the old one stays.", "update -check", updateCmd},
+		{"uninstall", "remove this pr-review", []string{"[flags]"},
+			"Removes the binary that runs and keeps what Rounds saved, unless -data is given.\nClaude Code, the GitHub CLI, git and the files of your shell are left alone.", "uninstall -data", uninstallCmd},
 		{"version", "print the version", nil, "Prints the release, or dev for a build that is not one.", "version", versionCmd},
 		{"help", "print this list, or the help of one command", []string{"[<command>]"}, "", "help run", helpCmd},
 	}

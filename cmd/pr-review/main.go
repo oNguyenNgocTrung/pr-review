@@ -6,6 +6,7 @@
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //	pr-review doctor
 //	pr-review update [-check] [-version <tag>]
+//	pr-review uninstall [-data] [-yes]
 //	pr-review version
 //	pr-review help  [<command>]
 //
@@ -57,6 +58,9 @@
 //
 // update replaces the running binary with the latest release, or the one of
 // -version, by running the install.sh it carries (see prreview.Installer).
+//
+// uninstall removes the running binary and, with -data, ~/.pr-review, after a
+// question that -yes answers.
 //
 // version prints the version of the binary: its release, or dev when it was
 // built from a clone.

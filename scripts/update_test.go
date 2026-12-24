@@ -196,3 +196,24 @@ func TestDoctorOnANewerRelease(t *testing.T) {
 	installVersion(t, m, "v1.1.0")
 	line("ok       pr-review     v1.1.0")
 }
+
+// The real binary removes itself while it runs.
+func TestUninstall(t *testing.T) {
+	m := newMachine(t)
+	installVersion(t, m, "v1.0.0")
+	write(t, filepath.Join(m.home, ".pr-review", "out", "r.md"), "", 0o644)
+	// Standard input is /dev/null here: a device, and no terminal.
+	if code, out := m.tool(t, "uninstall", "-data"); code != 1 || !strings.Contains(out, "-yes") {
+		t.Errorf("-data without a terminal: code %d, want 1:\n%s", code, out)
+	}
+	m.wantFiles(t, installed, ".pr-review/out/r.md")
+	if code, out := m.tool(t, "uninstall"); code != 0 {
+		t.Errorf("code %d:\n%s", code, out)
+	}
+	m.wantFiles(t, ".pr-review/out/r.md")
+	installVersion(t, m, "v1.0.0")
+	if code, out := m.tool(t, "uninstall", "-data", "-yes"); code != 0 {
+		t.Errorf("-data -yes: code %d:\n%s", code, out)
+	}
+	m.wantFiles(t)
+}
