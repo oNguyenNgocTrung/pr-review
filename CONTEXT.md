@@ -78,6 +78,6 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Doctor**: the command that checks, without starting a Round, all a Round needs on this machine. It only reads.
 
-**Gap**: something a Round cannot start without and this machine lacks. Doctor prints it as `MISSING`, followed by its **Fix**: the commands, or the link, for this operating system. What does not stop a Round is a `note`, not a gap.
+**Gap**: something a Round cannot start without and this machine lacks. Doctor prints it as `MISSING`, followed by its **Fix**: the commands or the link for this operating system, or a sentence that says what to do. What does not stop a Round is a `note`, not a gap.
 
-**Release**: a published version of this tool, named by its tag, such as `v0.1.0`: one archive for each operating system and architecture, and their checksums.
+**Release**: a published version of this tool, named by its tag, such as `v0.1.0`: one archive for each operating system and architecture, their checksums, and `version.txt`, which holds the tag.

@@ -71,7 +71,7 @@ No script logs in for you. Do this once on each machine:
    gh auth login
    ```
 
-   Or set `GH_TOKEN` to a token. It must be able to read the repository's code and pull requests and, to post, to write to pull requests. A posted Review appears under the name of this account. Only repositories on github.com are supported.
+   Or set `GH_TOKEN` to a token. Without it, a `GITHUB_TOKEN` in your environment comes before the login, because `gh` prefers it; `doctor` names the one in use. The token must be able to read the repository's code and pull requests and, to post, to write to pull requests. A posted Review appears under the name of this account. Only repositories on github.com are supported.
 
 ## Install
 
@@ -178,6 +178,8 @@ It removes the binary and keeps `~/.pr-review`, where Rounds save their files. T
 ```bash
 pr-review uninstall -data
 ```
+
+If `~/.pr-review` is a link to another folder, only the folders `out`, `work` and `mirrors` in it are removed, then that folder if nothing else is in it, and the link.
 
 This deletes the Mirrors and every saved Review and Transcript. It also deletes the `*.posted.json` files that [later Rounds](#later-rounds) of open pull requests need, and a Round running at that moment fails. It asks before it removes anything; `-yes` skips the question, for a script.
 
@@ -296,7 +298,7 @@ Flags of `run`, given before or after the URL:
 
 `update` and `uninstall` have their own sections: [Update](#update) and [Uninstall](#uninstall).
 
-`version` prints the release, or `dev` for a binary built from a clone. Give it when you report a problem.
+`version` prints the tag of a release, the module version of a binary made by `go install …@<version>`, or `dev` for any other build. Give it when you report a problem.
 
 ### Exit codes of `run`
 
@@ -314,7 +316,7 @@ All settings are environment variables, and all are optional.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GH_TOKEN` | output of `gh auth token` | GitHub token |
+| `GH_TOKEN` | output of `gh auth token` | GitHub token. `gh` answers with `GITHUB_TOKEN` when that is set, and with its login otherwise |
 | `PR_REVIEW_REPOS` | the repository under review | Companion and submodule repositories the tool may also fetch, separated by commas: `acme/api`, or `acme/*` for every repository of an owner |
 | `PR_REVIEW_COMPANIONS` | | Companions to load, separated by commas, in the form of `-companion`. Each must also be in `PR_REVIEW_REPOS` |
 | `PR_REVIEW_LANG` | `auto` | Review language when neither `-lang` nor the reviewed repository sets it |
