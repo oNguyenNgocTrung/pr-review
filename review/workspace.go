@@ -103,6 +103,10 @@ type Prepared struct {
 	// ConfigProblem says what is wrong with .github/pr-review.yml at the
 	// base commit; empty when it is fine or absent.
 	ConfigProblem string
+	// Language is the resolved setting of the Review language, and
+	// FileLanguage what .github/pr-review.yml says about it.
+	Language     LanguageSetting
+	FileLanguage FileLanguage
 }
 
 // PrepareInput is what Prepare needs to build a Workspace.
@@ -138,6 +142,10 @@ type PrepareInput struct {
 	Companion CompanionFunc
 	// Now is the clock the as-of date is capped by; nil means time.Now.
 	Now func() time.Time
+	// Lang is what the person running the tool asked for; with language: of
+	// .github/pr-review.yml at the base commit it gives the Review language
+	// (see ResolveLanguage).
+	Lang LanguageInput
 }
 
 var (
@@ -334,7 +342,17 @@ func Prepare(ctx context.Context, ws string, in PrepareInput) (Prepared, error) 
 	}
 	cs := &contextSet{in: in, ws: ws, m: m, head: head, sizes: sizes, wsCase: wsCase, treeCase: treeCase,
 		changed: changedPaths, replaced: map[string]string{}}
-	fromFile, configProblem := cs.readCompanionConfig(ctx, companionCfg)
+	fromFile, configProblem, fileLang := cs.readConfig(ctx, companionCfg)
+	lang, langProblem, err := ResolveLanguage(in.Lang, fileLang)
+	if err != nil {
+		return Prepared{}, fmt.Errorf("review: workspace: %w", err)
+	}
+	switch {
+	case configProblem == "":
+		configProblem = langProblem
+	case langProblem != "" && langProblem != configProblem:
+		configProblem += "; " + langProblem
+	}
 	now := time.Now
 	if in.Now != nil {
 		now = in.Now
@@ -397,6 +415,8 @@ func Prepare(ctx context.Context, ws string, in PrepareInput) (Prepared, error) 
 		ConfigProblem:      configProblem,
 		CompanionsAsOf:     asOf,
 		CompanionsAsOfNote: asOfNote,
+		Language:           lang,
+		FileLanguage:       fileLang,
 	}
 	for _, f := range files {
 		p.Additions += f.Additions
@@ -718,13 +738,15 @@ func writePRJSON(ctxDir string, in PrepareInput, p Prepared) error {
 		ConfigProblem string        `json:"config_problem"`
 		AsOf          string        `json:"companions_as_of"`
 		AsOfNote      string        `json:"companions_as_of_note"`
+		// ReviewLanguage is AutoLanguage or the language to write in.
+		ReviewLanguage string `json:"review_language"`
 	}{
 		Owner: in.Target.Owner, Repo: in.Target.Repo, Number: in.Target.Number,
 		Title: in.PR.Title, Body: in.PR.Body,
 		BaseSHA: in.PR.BaseSHA, HeadSHA: in.Target.SHA, MergeBase: p.MergeBase,
 		Round: in.Round, Files: p.Files, DiffParts: nonNil(p.DiffParts), SpecPaths: p.SpecPaths, HasChecklist: p.HasChecklist,
 		SkippedLarge: p.SkippedLarge, Submodules: nonNil(p.Submodules),
-		Companions: nonNil(p.Companions), ConfigProblem: p.ConfigProblem,
+		Companions: nonNil(p.Companions), ConfigProblem: p.ConfigProblem, ReviewLanguage: p.Language.Value,
 	}
 	if len(p.Companions) > 0 && !p.CompanionsAsOf.IsZero() {
 		doc.AsOf = p.CompanionsAsOf.UTC().Format(time.RFC3339)

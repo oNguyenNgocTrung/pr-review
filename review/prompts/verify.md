@@ -47,7 +47,9 @@ For the verdicts `refuted` and `unverifiable`, set `severity` to `none` and leav
 
 ## Output
 
-Answer in English, in the required structure:
+Write `reason`, `problem`, `breaks`, `fix`, `reach` and `severity_reason` in the language that `review_language` in the candidate file names, whatever language the candidate, the pull request or the code is in. Never translate code, paths, identifiers, severities or the quotes in `evidence`: copy them exactly as they appear in the file.
+
+Answer in the required structure:
 
 - `verdict`: `confirmed`, `refuted` or `unverifiable`.
 - `reason`: one to three sentences for the verdict.
