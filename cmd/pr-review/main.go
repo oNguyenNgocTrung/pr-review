@@ -1,7 +1,7 @@
 // pr-review reviews a pull request at one commit with Claude and writes the
 // Review to local files. It posts to GitHub only with run -post.
 //
-//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-lang <language>] [-companion <owner>/<repo>:<path>]...
+//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-quiet] [-lang <language>] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //	pr-review doctor
@@ -36,6 +36,11 @@
 // vi. Without it, language: in the reviewed repository's .github/pr-review.yml
 // at the base commit decides, then PR_REVIEW_LANG, then auto. run prints the
 // language and what decided it.
+//
+// While a Round runs, run says on stderr which phase it is in, which Claude
+// calls started and ended and, during a call, that it is alive: a status line on
+// a terminal, a line every 30 seconds elsewhere. -quiet turns that off. stdout
+// is the same either way.
 //
 // maintain removes what Rounds and fetches left behind, older than
 // -older-than (at least 1h): Workspaces (see review.SweepWorkspaces),
@@ -132,6 +137,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	keep := fs.Bool("keep", false, "keep the Workspace after the Round")
 	post := fs.Bool("post", false, "post the Review on the pull request as the token's user")
 	lang := fs.String("lang", "", "Review `<language>`: auto, or a name or code such as Japanese or vi")
+	quiet := fs.Bool("quiet", false, "do not show on standard error what the Round is doing")
 	var companions []review.CompanionSpec
 	fs.Func("companion", "load another repository as context: `<owner>/<repo>:<path>` (repeatable)", func(v string) error {
 		c, err := review.ParseCompanionFlag(v)
@@ -193,6 +199,12 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fs.bad("-sha must be a full 40-character lowercase commit sha")
 	}
 
+	var shown review.Progress // nil: progress is off
+	if !*quiet {
+		p := startProgress(stderr)
+		defer p.stop()
+		shown = p
+	}
 	poster := review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
 		BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}}
 	var plan review.PostPlan
@@ -216,7 +228,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			if saved != nil {
 				fmt.Fprintf(stdout, "saved     %s: posting it, no new review\n", saved.JSONOut)
 				fmt.Fprintf(stdout, "language  %s\n", languageText(saved.Language))
-				return postReview(ctx, poster, plan, *saved, *observe, stdout, stderr)
+				return postReview(ctx, shown, poster, plan, *saved, *observe, stdout, stderr)
 			}
 		}
 		fmt.Fprintf(stdout, "round     %d: no saved result, reviewing now and posting\n", plan.Round)
@@ -258,6 +270,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Lang:              language,
 		Prior:             plan.Prior,
 		Withdrawn:         plan.Withdrawn,
+		Progress:          shown,
 	}, t)
 	if err != nil {
 		return fail(stderr, err)
@@ -267,12 +280,19 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if !*post || res.Skipped != "" || code != 0 {
 		return code
 	}
-	return postReview(ctx, poster, plan, res, *observe, stdout, stderr)
+	return postReview(ctx, shown, poster, plan, res, *observe, stdout, stderr)
 }
 
-// postReview posts res and prints where it is.
-func postReview(ctx context.Context, p review.LocalPoster, plan review.PostPlan, res review.ReplayResult, observe bool, stdout, stderr io.Writer) int {
+// postReview posts res and prints where it is. shown, when not nil, is told.
+func postReview(ctx context.Context, shown review.Progress, p review.LocalPoster, plan review.PostPlan, res review.ReplayResult, observe bool, stdout, stderr io.Writer) int {
+	start := time.Now()
+	if shown != nil {
+		shown.PhaseStarted(phasePost, 0)
+	}
 	rv, err := p.Post(ctx, plan, res, observe)
+	if shown != nil {
+		shown.PhaseEnded(phasePost, time.Since(start), err)
+	}
 	if err != nil {
 		return fail(stderr, fmt.Errorf("review not posted: %w", err))
 	}

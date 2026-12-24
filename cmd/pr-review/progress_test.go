@@ -1,0 +1,496 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/oNguyenNgocTrung/pr-review/review"
+)
+
+var (
+	refuted   = review.Verdict{Verdict: "refuted", Reason: "no", Severity: "none"}
+	confirmed = review.Verdict{Verdict: "confirmed", Severity: "P1", Reason: "r", Problem: "p", Breaks: "b", Fix: "f", Reach: "GET /",
+		Evidence: []review.Evidence{{Path: "app/a.rb", Line: 1, Quote: "puts 'page 2'"}}}
+)
+
+// durationRe matches a time as the output prints it.
+var durationRe = regexp.MustCompile(`\b(\d+h)?(\d+m)?\d+(\.\d+)?(ms|s)\b`)
+
+// timeless replaces every time in s, which differs from Round to Round.
+func timeless(s string) string { return durationRe.ReplaceAllString(s, "<time>") }
+
+// outFolder is where the Rounds of a test keep their files.
+func outFolder(t *testing.T) string {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(home, ".pr-review", "out")
+}
+
+// A Round says on stderr what it does, a line for each step in the order they
+// happen, and prints on stdout what it always did.
+func TestRunShowsProgress(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), confirmed, refuted)
+	code, stdout, stderr := streams("run", pr7URL)
+	if code != 0 {
+		t.Fatalf("code %d:\n%s%s", code, stdout, stderr)
+	}
+	transcripts := filepath.Join(outFolder(t), review.Target{Owner: "acme", Repo: "app", Number: 7, SHA: f.head}.Key(1))
+	want := []string{
+		"fetch     started",
+		"fetch     done, <time>",
+		"prepare   started",
+		"prepare   done, <time>",
+		"hunt      started, transcript " + transcripts + ".hunt.jsonl",
+		"hunt      done: 2 Candidates, <time>, $0.01",
+		"verify    started, 2 calls",
+		"verify    1/2 done: confirmed, <time>, $0.01",
+		"verify    1/2 started, transcript " + transcripts + ".verify-1.jsonl",
+		"verify    2/2 done: rejected, <time>, $0.01",
+		"verify    2/2 started, transcript " + transcripts + ".verify-2.jsonl",
+		"verify    done, <time>",
+		"save      started",
+		"save      done, <time>",
+	}
+	got := strings.Split(strings.TrimSuffix(timeless(stderr), "\n"), "\n")
+	at := func(line string) int { return slices.Index(got, line) }
+	for n := range 2 { // the calls run together, but each starts before it ends
+		if done, started := want[7+2*n], want[8+2*n]; at(started) > at(done) {
+			t.Errorf("%q comes after %q", started, done)
+		}
+	}
+	if len(got) == len(want) {
+		slices.Sort(got[7:11])
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("stderr:\n%s\nwant\n%s", stderr, strings.Join(want, "\n"))
+	}
+	if strings.ContainsAny(stderr, "\r\x1b") {
+		t.Errorf("control characters where there is no terminal: %q", stderr)
+	}
+	if !strings.HasPrefix(stdout, "target    acme/app#7@") {
+		t.Errorf("stdout:\n%s", stdout)
+	}
+}
+
+// -quiet turns progress off, and that changes nothing else.
+func TestRunQuiet(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), confirmed, refuted)
+	saved := func() map[string]string {
+		files := map[string]string{}
+		err := filepath.WalkDir(outFolder(t), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			files[p] = string(b)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+	// What a Round measures differs from one Round to the next.
+	measuredRe := regexp.MustCompile(`("[a-z_]*_ms"|"DurationMS"): \d+`)
+	same := func(s string) string { return timeless(measuredRe.ReplaceAllString(s, "$1: 0")) }
+
+	code, stdout, stderr := streams("run", pr7URL)
+	files := saved()
+	if code != 0 || stderr == "" || len(files) < 5 {
+		t.Fatalf("code %d, %d files, stderr %q:\n%s", code, len(files), stderr, stdout)
+	}
+	quietCode, quietStdout, quietStderr := streams("run", "-quiet", pr7URL)
+	if quietCode != code || quietStderr != "" {
+		t.Errorf("-quiet: code %d, want %d; stderr %q, want none", quietCode, code, quietStderr)
+	}
+	if same(quietStdout) != same(stdout) {
+		t.Errorf("stdout with -quiet:\n%s\nwithout:\n%s", quietStdout, stdout)
+	}
+	quietFiles := saved()
+	if len(quietFiles) != len(files) {
+		t.Errorf("%d files with -quiet, %d without", len(quietFiles), len(files))
+	}
+	for p, content := range files {
+		if same(quietFiles[p]) != same(content) {
+			t.Errorf("%s with -quiet:\n%s\nwithout:\n%s", p, quietFiles[p], content)
+		}
+	}
+}
+
+// signsOfLife sets how often they are shown, and the silence they tell.
+func signsOfLife(t *testing.T, every, silence time.Duration) {
+	t.Helper()
+	oldStatus, oldLine, oldSilent := statusEvery, lineEvery, silentAfter
+	statusEvery, lineEvery, silentAfter = every, every, silence
+	t.Cleanup(func() { statusEvery, lineEvery, silentAfter = oldStatus, oldLine, oldSilent })
+}
+
+// onTerminal makes every stderr a terminal of that many columns.
+func onTerminal(t *testing.T, columns int) {
+	t.Helper()
+	old := terminalColumns
+	terminalColumns = func(io.Writer) (int, bool) { return columns, true }
+	t.Cleanup(func() { terminalColumns = old })
+}
+
+// events makes every call to claude print these stream events first.
+func events(t *testing.T, lines ...string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKECLAUDE_EVENTS_FILE", p)
+}
+
+func matching(pattern, text string) []string {
+	return regexp.MustCompile(`(?m)^`+pattern+`$`).FindAllString(text, -1)
+}
+
+// A call that sends nothing goes on, and its signs of life say for how long.
+func TestRunShowsASilentCall(t *testing.T) {
+	reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("FAKECLAUDE_SLEEP_MS", "1500")
+	signsOfLife(t, 200*time.Millisecond, 600*time.Millisecond)
+	code, stdout, stderr := streams("run", pr7URL)
+	if code != 0 || !strings.Contains(stdout, "\nmarkdown  ") {
+		t.Fatalf("code %d:\n%s%s", code, stdout, stderr)
+	}
+	if len(matching(`hunt      \d+s, 1 turn`, stderr)) == 0 {
+		t.Errorf("no sign of life without a silence:\n%s", stderr)
+	}
+	if len(matching(`hunt      \d+s, 1 turn, no output for 1s`, stderr)) == 0 {
+		t.Errorf("no sign of life tells the silence:\n%s", stderr)
+	}
+}
+
+// The signs of life of calls that run together are one line with their number.
+func TestRunCountsParallelCalls(t *testing.T) {
+	for concurrency, want := range map[string][]string{
+		"1": {`verify    0/2 done, 1 running, \d+s`, `verify    1/2 done, 1 running, \d+s`},
+		"2": {`verify    0/2 done, 2 running, \d+s`},
+	} {
+		f := reviewable(t)
+		t.Setenv("GH_TOKEN", "tok")
+		t.Setenv("FAKECLAUDE_SLEEP_MS", "600")
+		t.Setenv("PR_REVIEW_VERIFY_CONCURRENCY", concurrency)
+		f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), refuted, refuted)
+		signsOfLife(t, 100*time.Millisecond, time.Minute)
+		code, _, stderr := streams("run", pr7URL)
+		if code != 0 {
+			t.Fatalf("code %d:\n%s", code, stderr)
+		}
+		lives := matching(`verify    \d+/\d+ done, .*`, stderr)
+		if len(lives) == 0 {
+			t.Fatalf("%s at once: no signs of life:\n%s", concurrency, stderr)
+		}
+		for _, w := range want {
+			if len(matching(w, stderr)) == 0 {
+				t.Errorf("%s at once: no line %q:\n%s", concurrency, w, stderr)
+			}
+		}
+		if last := lives[len(lives)-1]; concurrency == "1" && len(matching(want[len(want)-1], last)) == 0 {
+			t.Errorf("%s at once: the last sign of life is %q, want %q", concurrency, last, want[len(want)-1])
+		}
+	}
+}
+
+// The line of a failed call says why, and the Round goes on without it.
+func TestRunShowsAFailedCall(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), refuted) // none for the second
+	code, _, stderr := streams("run", pr7URL)
+	if code != 0 || len(matching(`verify    1/2 done: rejected, .*`, stderr)) != 1 ||
+		len(matching(`verify    2/2 failed: .*claude exited 1: .*verify-2\.json is not readable JSON, \d+s`, stderr)) != 1 ||
+		len(matching(`verify    done, \d+s`, stderr)) != 1 {
+		t.Errorf("code %d, stderr:\n%s", code, stderr)
+	}
+}
+
+func TestRunShowsAFailedHunt(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	f.answers(t, map[string]any{"candidates": "none"})
+	code, stdout, stderr := streams("run", pr7URL)
+	if code != 1 || stdout != "" || len(matching(`hunt      failed: hunt: .*`, stderr)) != 1 ||
+		strings.Contains(stderr, "save") || !strings.Contains(stderr, "\nerror: ") {
+		t.Errorf("code %d, stdout %q, stderr:\n%s", code, stdout, stderr)
+	}
+}
+
+func TestRunShowsAFailedFetch(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	if err := os.RemoveAll(f.repo); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := streams("run", pr7URL)
+	if code != 1 || !strings.HasPrefix(timeless(stderr), "fetch     started\nfetch     failed, <time>\nerror: ") {
+		t.Errorf("code %d, stderr:\n%s", code, stderr)
+	}
+}
+
+// A later Round rechecks first, and says what became of each Finding.
+func TestRunShowsRecheckAndPost(t *testing.T) {
+	f := reviewable(t)
+	f.mayPost = true
+	t.Setenv("GH_TOKEN", "tok")
+	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), confirmed, confirmed)
+	code, _, stderr := streams("run", "-post", pr7URL)
+	if code != 0 || !strings.HasSuffix(timeless(stderr), "\nsave      done, <time>\npost      started\npost      done, <time>\n") {
+		t.Fatalf("round 1: code %d, stderr:\n%s", code, stderr)
+	}
+	f.push(t)
+	none := huntAnswer("English", "s", [2]string{})
+	none["candidates"] = []any{}
+	f.answers(t, none)
+	f.recheckAnswers(t, review.Recheck{Status: "fixed", Reason: "r", Evidence: confirmed.Evidence},
+		review.Recheck{Status: "fixed", Reason: "without a quote"}) // which leaves it open
+	code, _, stderr = streams("run", pr7URL)
+	if code != 0 || strings.Contains(stderr, "verify") || strings.Contains(stderr, "post") {
+		t.Fatalf("round 2: code %d, stderr:\n%s", code, stderr)
+	}
+	last := -1
+	for _, want := range []string{"\nprepare   done, <time>\n", "\nrecheck   started, 2 calls\n", "\nrecheck   done, <time>\n",
+		"\nhunt      started, ", "\nhunt      done: 0 Candidates, <time>, $0.01\n"} {
+		at := strings.Index(timeless(stderr), want)
+		if at <= last {
+			t.Errorf("%q is missing or too early:\n%s", want, stderr)
+		}
+		last = at
+	}
+	for _, want := range []string{`recheck   1/2 done: fixed, .*`, `recheck   2/2 done: open, .*`, `recheck   1/2 started, transcript .*\.recheck-0\.jsonl`} {
+		if len(matching(want, stderr)) != 1 {
+			t.Errorf("no line %q:\n%s", want, stderr)
+		}
+	}
+}
+
+// Signs of life name a tool and a path in the Workspace, and nothing else that
+// Claude wrote, asked for or was given.
+func TestRunShowsOnlyToolsAndPaths(t *testing.T) {
+	assistant := func(id, content string) string {
+		return `{"type":"assistant","message":{"id":"` + id + `","content":[` + content + `]}}`
+	}
+	tool := func(name, input string) string {
+		return assistant("m-"+name, `{"type":"tool_use","id":"t","name":"`+name+`","input":`+input+`}`)
+	}
+	for name, c := range map[string]struct{ event, want string }{
+		"model text":          {assistant("m1", `{"type":"thinking","thinking":"SECRET"},{"type":"text","text":"SECRET"}`), ""},
+		"a file read":         {tool("Read", `{"file_path":"app/a.rb","offset":77}`), "Read app/a.rb"},
+		"an absolute path":    {tool("Read", `{"file_path":"$WORKSPACE/app/a.rb"}`), "Read app/a.rb"},
+		"a folder searched":   {tool("Grep", `{"pattern":"SECRET","path":"app","glob":"SECRET"}`), "Grep app"},
+		"a search everywhere": {tool("Glob", `{"pattern":"SECRET"}`), "Glob"},
+		"a path outside":      {tool("Read", `{"file_path":"/home/SECRET/key"}`), "Read"},
+		"a path above":        {tool("Read", `{"file_path":"../SECRET"}`), "Read"},
+		"a command line":      {tool("Bash", `{"command":"cat SECRET","path":"SECRET","file_path":"SECRET"}`), "Bash"},
+		"a file written":      {tool("Write", `{"file_path":"SECRET","content":"SECRET"}`), "Write"},
+		"control characters":  {tool("Read", `{"file_path":"app/\u001b[2J\r\n\u202ea.rb"}`), "Read app/?[2J???a.rb"},
+		"tool output": {tool("Read", `{"file_path":"app/a.rb"}`) + "\n" +
+			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"SECRET"}]}}`, "Read app/a.rb"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reviewable(t)
+			t.Setenv("GH_TOKEN", "tok")
+			events(t, c.event)
+			t.Setenv("FAKECLAUDE_SLEEP_MS", "300")
+			signsOfLife(t, 50*time.Millisecond, time.Minute)
+			code, _, stderr := streams("run", pr7URL)
+			if code != 0 && code != 2 { // 2: a tool that is not allowed
+				t.Fatalf("code %d:\n%s", code, stderr)
+			}
+			lives := matching(`hunt      \d+s, \d+ turns?.*`, stderr)
+			want := regexp.QuoteMeta(c.want)
+			if want != "" {
+				want = ", " + want
+			}
+			// The fake's own message is the first turn, the event's the second.
+			if len(lives) == 0 || len(matching(`hunt      \d+s, 2 turns`+want, lives[len(lives)-1])) == 0 {
+				t.Errorf("signs of life %q, want %q", lives, c.want)
+			}
+			if strings.Contains(stderr, "SECRET") {
+				t.Errorf("stderr shows what it must not:\n%s", stderr)
+			}
+		})
+	}
+}
+
+// The events of one message of the model are one turn.
+func TestRunCountsTurns(t *testing.T) {
+	reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	events(t, `{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"x"}]}}`,
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"app/a.rb"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}}`,
+		`{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"u","name":"Glob","input":{}}]}}`)
+	t.Setenv("FAKECLAUDE_SLEEP_MS", "500")
+	signsOfLife(t, 100*time.Millisecond, time.Minute)
+	if code, _, stderr := streams("run", pr7URL); code != 0 || len(matching(`hunt      \d+s, 3 turns, Glob`, stderr)) == 0 {
+		t.Errorf("code %d, want 3 turns with the fake's first message:\n%s", code, stderr)
+	}
+}
+
+const eraseLineRe = `\r\x1b\[K`
+
+// screen is what a terminal shows of s: the lines that stayed, then the one
+// the cursor is on.
+func screen(t *testing.T, s string) []string {
+	t.Helper()
+	lines := []string{""}
+	for s != "" {
+		last := &lines[len(lines)-1]
+		switch {
+		case strings.HasPrefix(s, "\r\x1b[K"):
+			*last, s = "", s[4:]
+		case s[0] == '\n':
+			lines, s = append(lines, ""), s[1:]
+		case s[0] == '\r' || s[0] == '\x1b':
+			t.Fatalf("control characters at %q", s)
+		default:
+			*last, s = *last+s[:1], s[1:]
+		}
+	}
+	return lines
+}
+
+// On a terminal the signs of life leave nothing behind, whether the Round
+// ends or is interrupted.
+func TestRunOnATerminal(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		reviewable(t)
+		t.Setenv("GH_TOKEN", "tok")
+		t.Setenv("FAKECLAUDE_SLEEP_MS", "600")
+		onTerminal(t, 200)
+		signsOfLife(t, 50*time.Millisecond, time.Minute)
+		stderr := &alertWriter{text: "1 turn", seen: make(chan struct{})}
+		ctx, interrupt := context.WithCancel(context.Background())
+		defer interrupt()
+		if interrupted {
+			t.Setenv("FAKECLAUDE_SLEEP_MS", "20000")
+			go func() { <-stderr.seen; interrupt() }()
+		}
+		code := run(ctx, []string{"run", pr7URL}, io.Discard, stderr)
+		if (code != 0) != interrupted {
+			t.Fatalf("interrupted %v: code %d:\n%s", interrupted, code, stderr.String())
+		}
+		if !regexp.MustCompile(eraseLineRe + `hunt      \d+s, 1 turn`).MatchString(stderr.String()) {
+			t.Fatalf("interrupted %v: no status line: %q", interrupted, stderr.String())
+		}
+		lines := screen(t, stderr.String())
+		if last := lines[len(lines)-1]; last != "" {
+			t.Errorf("interrupted %v: %q is left on the terminal", interrupted, last)
+		}
+		if shown := strings.Join(lines, "\n"); strings.Contains(shown, "1 turn") {
+			t.Errorf("interrupted %v: a status line stayed:\n%s", interrupted, shown)
+		} else if interrupted && !strings.Contains(shown, "\nhunt      failed: canceled, ") {
+			t.Errorf("the interrupted call has no line:\n%s", shown)
+		}
+	}
+}
+
+// alertWriter keeps what is written and closes seen at the first text.
+type alertWriter struct {
+	all   bytes.Buffer
+	text  string
+	seen  chan struct{}
+	found bool
+}
+
+func (w *alertWriter) Write(p []byte) (int, error) {
+	if !w.found && strings.Contains(string(p), w.text) {
+		w.found = true
+		close(w.seen)
+	}
+	return w.all.Write(p)
+}
+
+func (w *alertWriter) String() string { return w.all.String() }
+
+// The status line is redrawn over itself, erased before a line that stays, and
+// never as wide as the terminal.
+func TestStatusLine(t *testing.T) {
+	columns := 20
+	var got []string
+	s := &statusLine{w: eachWrite(func(p []byte) { got = append(got, string(p)) }), columns: func() int { return columns }}
+	s.line("one")
+	s.life("short")
+	s.life("a status longer than the terminal")
+	columns = 8
+	s.life("a status longer than the terminal")
+	s.life("日本語日本語")
+	s.line("a line that stays is never cut")
+	s.line("three")
+	columns = 0
+	s.life(strings.Repeat("x", 100))
+	want := []string{"one\n", "\r\x1b[Kshort", "\r\x1b[Ka status longer tha", "\r\x1b[Ka statu", "\r\x1b[K日本語",
+		"\r\x1b[Ka line that stays is never cut\n", "three\n", "\r\x1b[K" + strings.Repeat("x", 79)}
+	if !slices.Equal(got, want) {
+		t.Errorf("wrote %q, want %q", got, want)
+	}
+}
+
+type eachWrite func([]byte)
+
+func (f eachWrite) Write(p []byte) (int, error) { f(p); return len(p), nil }
+
+// brokenWriter is a stderr that takes nothing.
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken") }
+
+func TestRunWithoutAReaderOfStderr(t *testing.T) {
+	const child = "PR_REVIEW_TEST_STDERR_GONE"
+	if os.Getenv(child) != "" {
+		reviewable(t)
+		t.Setenv("GH_TOKEN", "tok")
+		var stdout bytes.Buffer
+		code := run(context.Background(), []string{"run", pr7URL}, &stdout, os.Stderr)
+		fmt.Printf("code %d\n%s", code, stdout.String())
+		return
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	var stdout bytes.Buffer
+	if code := run(context.Background(), []string{"run", pr7URL}, &stdout, brokenWriter{}); code != 0 {
+		t.Errorf("a writer that fails: code %d:\n%s", code, stdout.String())
+	}
+
+	// The real stderr with nobody reading it would end the process.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	defer w.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunWithoutAReaderOfStderr$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	cmd.Dir, cmd.Stderr = dir, w
+	out, err := cmd.Output()
+	if err != nil || !strings.HasPrefix(string(out), "code 0\ntarget ") {
+		t.Errorf("a pipe nobody reads: %v:\n%s", err, out)
+	}
+}
