@@ -81,6 +81,42 @@ func TestRunKeepsEverythingInTheHomeFolder(t *testing.T) {
 	}
 }
 
+// Mirrors, Transcripts and results hold private source: only the user may
+// enter ~/.pr-review. A folder that is already there keeps its mode.
+func TestHomeFolderMode(t *testing.T) {
+	root := func() string { return filepath.Join(os.Getenv("HOME"), ".pr-review") }
+	mode := func() os.FileMode {
+		t.Helper()
+		fi, err := os.Stat(root())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	if code, out := command("run", pr7URL); code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	if got := mode(); got != 0o700 {
+		t.Errorf("a new folder has mode %o, want 700", got)
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	if err := os.Mkdir(root(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := command("run", pr7URL); code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	if got := mode(); got != 0o750 {
+		t.Errorf("a folder of mode 750 now has %o", got)
+	}
+}
+
 // Each flag moves its own part and leaves the others in the home folder.
 func TestRunFlagsMoveEachPart(t *testing.T) {
 	parts := map[string]string{"-out": "out", "-work": "work", "-mirror": "mirrors"}

@@ -64,7 +64,8 @@ func storageFlags(fs *flag.FlagSet) *storage {
 	return s
 }
 
-// fillDefaults puts each part no flag placed under ~/.pr-review.
+// fillDefaults puts each part no flag placed under ~/.pr-review, making that
+// folder for the user alone: what it holds includes private source.
 func (s *storage) fillDefaults() error {
 	if s.out != "" && s.work != "" && s.mirror != "" {
 		return nil
@@ -73,9 +74,13 @@ func (s *storage) fillDefaults() error {
 	if err != nil {
 		return fmt.Errorf("no home directory to keep files in (%w); set HOME, or all of -out, -work and -mirror", err)
 	}
+	root := filepath.Join(home, ".pr-review")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return fmt.Errorf("cannot make the folder to keep files in: %w", err)
+	}
 	for part, name := range map[*string]string{&s.out: "out", &s.work: "work", &s.mirror: "mirrors"} {
 		if *part == "" {
-			*part = filepath.Join(home, ".pr-review", name)
+			*part = filepath.Join(root, name)
 		}
 	}
 	return nil
