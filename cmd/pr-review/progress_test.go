@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -441,7 +443,7 @@ func TestProgressOfTheCommand(t *testing.T) {
 	onTerminal(t, 30)
 	signsOfLife(t, 20*time.Millisecond, time.Minute)
 	stderr := &alertWriter{text: "2 left", seen: make(chan struct{})}
-	p := startProgress(stderr)
+	p := startProgress(context.Background(), stderr)
 	left := 4
 	p.line("watch", "started")
 	end := p.alive("watch", func() string { left--; return fmt.Sprintf("%d left, and more than fits", left) })
@@ -515,8 +517,8 @@ func TestPrintingBesideAStatusLine(t *testing.T) {
 	onTerminal(t, 80)
 	signsOfLife(t, time.Millisecond, time.Minute)
 	terminal := &alertWriter{seen: make(chan struct{})} // for stdout and stderr
-	p := startProgress(terminal)
-	stdout, stderr := p.beside(terminal), p.beside(terminal)
+	p := startProgress(context.Background(), terminal)
+	stdout, stderr := p.beside(terminal), p.errors(terminal)
 	end := p.alive("post", func() string { return "working" })
 	for i := range 20 {
 		time.Sleep(3 * time.Millisecond)
@@ -568,27 +570,40 @@ type brokenWriter struct{}
 
 func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken") }
 
-func TestRunWithoutAReaderOfStderr(t *testing.T) {
-	const child = "PR_REVIEW_TEST_STDERR_GONE"
-	if os.Getenv(child) != "" {
-		reviewable(t)
-		t.Setenv("GH_TOKEN", "tok")
-		var stdout bytes.Buffer
-		code := run(context.Background(), []string{"run", pr7URL}, &stdout, os.Stderr)
-		fmt.Printf("code %d\n%s", code, stdout.String())
-		return
-	}
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
+// inChild is what a test runs in a process of its own: a Round whose stderr is
+// the real one of that process, and which a signal can interrupt. It prints the
+// exit code, then the Round's stdout. See childRound.
+func inChild(t *testing.T) bool {
+	if os.Getenv("PR_REVIEW_TEST_CHILD") == "" {
+		return false
 	}
 	reviewable(t)
 	t.Setenv("GH_TOKEN", "tok")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	var stdout bytes.Buffer
-	if code := run(context.Background(), []string{"run", pr7URL}, &stdout, brokenWriter{}); code != 0 {
-		t.Errorf("a writer that fails: code %d:\n%s", code, stdout.String())
-	}
+	code := run(ctx, []string{"run", pr7URL}, &stdout, os.Stderr)
+	fmt.Printf("code %d\n%s", code, stdout.String())
+	return true
+}
 
+// childRound is a command for a child of the test, whose stderr is w. It is
+// killed when it does not end.
+func childRound(t *testing.T, w *os.File, env ...string) (cmd *exec.Cmd, out *bytes.Buffer) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	out = &bytes.Buffer{}
+	cmd = exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(append(os.Environ(), "PR_REVIEW_TEST_CHILD=1"), env...)
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = out, w, time.Second
+	return cmd, out
+}
+
+func TestRunWithoutAReaderOfStderr(t *testing.T) {
+	if inChild(t) {
+		return
+	}
 	// The real stderr with nobody reading it would end the process.
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -596,11 +611,124 @@ func TestRunWithoutAReaderOfStderr(t *testing.T) {
 	}
 	r.Close()
 	defer w.Close()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestRunWithoutAReaderOfStderr$")
-	cmd.Env = append(os.Environ(), child+"=1")
-	cmd.Dir, cmd.Stderr = dir, w
-	out, err := cmd.Output()
-	if err != nil || !strings.HasPrefix(string(out), "code 0\ntarget ") {
+	cmd, out := childRound(t, w)
+	if err := cmd.Run(); err != nil || !strings.HasPrefix(out.String(), "code 0\ntarget ") {
 		t.Errorf("a pipe nobody reads: %v:\n%s", err, out)
+	}
+
+	reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	var stdout bytes.Buffer
+	if code := run(context.Background(), []string{"run", pr7URL}, &stdout, brokenWriter{}); code != 0 {
+		t.Errorf("a writer that fails: code %d:\n%s", code, stdout.String())
+	}
+}
+
+// fullPipe is a pipe that takes nothing more: it is full, and its reader does
+// not read.
+func fullPipe(t *testing.T) (w *os.File) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close(); w.Close() })
+	for size := 64 << 10; size > 0; size /= 2 { // down to a single byte
+		for {
+			if err := w.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write(make([]byte, size)); err != nil {
+				break
+			}
+		}
+	}
+	return w
+}
+
+// A stderr that takes no output holds nothing up, and Ctrl-C still works.
+func TestRunWithAFullStderr(t *testing.T) {
+	if inChild(t) {
+		return
+	}
+	cmd, out := childRound(t, fullPipe(t))
+	start := time.Now()
+	if err := cmd.Run(); err != nil || !strings.HasPrefix(out.String(), "code 0\ntarget ") || !strings.Contains(out.String(), "\ntranscripts ") {
+		t.Errorf("%v after %s:\n%s", err, time.Since(start), out)
+	}
+
+	marks := t.TempDir()
+	cmd, out = childRound(t, fullPipe(t), "FAKECLAUDE_SLEEP_MS=50000", "FAKECLAUDE_MARK_DIR="+marks)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; !there(filepath.Join(marks, "marks")); i++ {
+		if i == 300 {
+			t.Errorf("the hunt did not start in 30s")
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	start = time.Now()
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil || !strings.HasPrefix(out.String(), "code 1\n") || time.Since(start) > 20*time.Second {
+		t.Errorf("interrupted: %v after %s:\n%s", err, time.Since(start), out)
+	}
+}
+
+// pausedWriter takes nothing until it is resumed.
+type pausedWriter struct {
+	resume chan struct{}
+	all    bytes.Buffer
+}
+
+func (w *pausedWriter) Write(p []byte) (int, error) {
+	<-w.resume
+	return w.all.Write(p)
+}
+
+// While stderr takes nothing, lines wait up to a bound, and those over it are
+// counted. An error of the command is not lost: it waits for stderr.
+func TestProgressWhileStderrIsPaused(t *testing.T) {
+	signsOfLife(t, 5*time.Millisecond, time.Minute)
+	w := &pausedWriter{resume: make(chan struct{})}
+	p := startProgress(context.Background(), w)
+	stderr := p.errors(w)
+	end := p.alive("watch", func() string { return "alive" })
+	for i := range maxQueued + 50 {
+		p.line("line", fmt.Sprint(i+1))
+	}
+	time.Sleep(50 * time.Millisecond)
+	end()
+	written := make(chan struct{})
+	go func() {
+		fmt.Fprintln(stderr, "error: x")
+		close(written)
+	}()
+	select {
+	case <-written:
+		t.Error("the error did not wait")
+	case <-time.After(1500 * time.Millisecond):
+	}
+	close(w.resume)
+	<-written
+	p.line("watch", "done")
+	p.stop()
+	got := strings.Split(strings.TrimSuffix(w.all.String(), "\n"), "\n")
+	if n := strings.Count(w.all.String(), "alive"); n > 1 {
+		t.Errorf("%d signs of life waited", n)
+	}
+	if got[0] == labelled("watch", "alive") { // the one on its way when it stopped
+		got = got[1:]
+	}
+	shown := 0
+	for shown < len(got) && got[shown] == labelled("line", fmt.Sprint(shown+1)) {
+		shown++
+	}
+	rest := []string{fmt.Sprintf("progress  %d lines not shown: standard error took no output", maxQueued+50-shown), "error: x", "watch     done"}
+	if shown < maxQueued-1 || shown > maxQueued+1 || !slices.Equal(got[shown:], rest) {
+		t.Errorf("%d lines, then %q, want about %d, then %q", shown, got[shown:], maxQueued, rest)
 	}
 }

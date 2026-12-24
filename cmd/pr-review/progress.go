@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -29,19 +30,16 @@ const maxReasonChars = 300
 type progress struct {
 	ticker *time.Ticker
 	every  time.Duration
-	stop   func() // ends the signs of life; nothing is written after it
+	stop   func() // ends progress; nothing is shown after it
+	ctx    context.Context
+	out    *outbox
 
-	// writing is held while a text is made and written, so that they come out
-	// in the order things happen. It is taken before state.
-	writing sync.Mutex
-	out     display
-
-	// state is never held while writing: Claude's output is read through
-	// StageMoved, which must not wait for a terminal that takes no output.
-	state      sync.Mutex
+	// mu is held while a text is made and put in out, so that they come out in
+	// the order things happen. Nothing waits for stderr while holding it.
+	mu         sync.Mutex
 	phase      review.Phase
 	phaseStart time.Time
-	total      int // calls of the phase
+	total      int // Stages of the phase
 	done       int
 	running    map[int]*liveStage // by review.RunningStage.N
 	waiting    *waiting           // nil: only a Stage has a sign of life
@@ -60,10 +58,11 @@ type waiting struct {
 	text  func() string
 }
 
-// startProgress shows progress on stderr until its stop is called.
-func startProgress(stderr io.Writer) *progress {
-	p := &progress{running: map[int]*liveStage{}}
-	p.out, p.every = newDisplay(stderr)
+// startProgress shows progress on stderr until its stop is called. ctx is that of
+// the command.
+func startProgress(ctx context.Context, stderr io.Writer) *progress {
+	d, every := newDisplay(stderr)
+	p := &progress{running: map[int]*liveStage{}, ctx: ctx, every: every, out: newOutbox(d)}
 	p.ticker = time.NewTicker(p.every)
 	quit, ended := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -81,6 +80,8 @@ func startProgress(stderr io.Writer) *progress {
 		p.ticker.Stop()
 		close(quit)
 		<-ended
+		p.out.settle()
+		p.out.close()
 	}
 	return p
 }
@@ -90,8 +91,8 @@ func (p *progress) line(label, text string) {
 	if p == nil {
 		return
 	}
-	p.writing.Lock()
-	defer p.writing.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.write(label, text)
 }
 
@@ -103,21 +104,16 @@ func (p *progress) alive(label string, text func() string) (end func()) {
 		return func() {}
 	}
 	w := &waiting{label, text}
-	p.state.Lock()
+	p.mu.Lock()
 	p.waiting = w
-	p.state.Unlock()
+	p.mu.Unlock()
 	p.ticker.Reset(p.every)
 	return func() {
-		p.writing.Lock()
-		defer p.writing.Unlock()
-		p.state.Lock()
-		current := p.waiting == w
-		if current {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.waiting == w {
 			p.waiting = nil
-		}
-		p.state.Unlock()
-		if current {
-			p.out.clear()
+			p.out.mark()
 		}
 	}
 }
@@ -140,27 +136,37 @@ func since(start time.Time) func() string {
 	return func() string { return rounded(time.Since(start)) }
 }
 
-// beside returns w for what the command prints beside its progress, on stdout or
-// stderr, which may be the terminal the status line is on: the status line is
-// erased first.
+// beside returns w for what the command prints on stdout beside its progress.
+// That may be the terminal the status line is on, so it is erased first.
 func (p *progress) beside(w io.Writer) io.Writer {
 	if p == nil {
 		return w
 	}
-	return besideWriter{p, w}
+	return writer(func(text []byte) (int, error) {
+		release := p.out.hold()
+		defer release()
+		return w.Write(text)
+	})
 }
 
-type besideWriter struct {
-	p *progress
-	w io.Writer
+// errors is where the command prints its errors, each with a single Write. They
+// are written to stderr in turn with progress, and unlike progress they are not
+// dropped: the command waits, until it is interrupted.
+func (p *progress) errors(stderr io.Writer) io.Writer {
+	if p == nil {
+		return stderr
+	}
+	return writer(func(text []byte) (int, error) {
+		if err := p.out.insist(p.ctx, strings.TrimSuffix(string(text), "\n")); err != nil {
+			return 0, err
+		}
+		return len(text), nil
+	})
 }
 
-func (b besideWriter) Write(text []byte) (int, error) {
-	b.p.writing.Lock()
-	defer b.p.writing.Unlock()
-	b.p.out.clear()
-	return b.w.Write(text)
-}
+type writer func([]byte) (int, error)
+
+func (w writer) Write(p []byte) (int, error) { return w(p) }
 
 // observer is what a Round tells p through; nil when p is.
 func (p *progress) observer() review.Progress {
@@ -171,15 +177,13 @@ func (p *progress) observer() review.Progress {
 }
 
 func (p *progress) PhaseStarted(phase review.Phase, stages int) {
-	p.writing.Lock()
-	defer p.writing.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	now := time.Now()
-	p.state.Lock()
 	p.phase, p.phaseStart, p.total, p.done, p.waiting = phase, now, stages, 0, nil
 	if stages == 0 {
 		p.waiting = &waiting{string(phase), since(now)}
 	}
-	p.state.Unlock()
 	p.ticker.Reset(p.every)
 	switch {
 	case phase == review.PhaseHunt: // its only call says the same
@@ -194,21 +198,17 @@ func (p *progress) PhaseEnded(phase review.Phase, took time.Duration, err error)
 	if phase == review.PhaseHunt {
 		return
 	}
-	p.writing.Lock()
-	defer p.writing.Unlock()
-	p.state.Lock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.waiting = nil
-	p.state.Unlock()
 	p.write(string(phase), ending(took, err))
 }
 
 func (p *progress) StageStarted(s review.RunningStage) {
-	p.writing.Lock()
-	defer p.writing.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	now := time.Now()
-	p.state.Lock()
 	p.running[s.N] = &liveStage{start: now, lastEvent: now, activity: review.Activity{Turns: 1}}
-	p.state.Unlock()
 	text := place(s) + "started"
 	if s.Transcript != "" {
 		text += ", transcript " + s.Transcript
@@ -218,20 +218,18 @@ func (p *progress) StageStarted(s review.RunningStage) {
 
 func (p *progress) StageMoved(s review.RunningStage, a review.Activity) {
 	now := time.Now()
-	p.state.Lock()
-	defer p.state.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if live := p.running[s.N]; live != nil {
 		live.lastEvent, live.activity = now, a
 	}
 }
 
 func (p *progress) StageEnded(s review.RunningStage, end review.StageEnd) {
-	p.writing.Lock()
-	defer p.writing.Unlock()
-	p.state.Lock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	delete(p.running, s.N)
 	p.done++
-	p.state.Unlock()
 	text := place(s)
 	switch {
 	case end.Err != nil:
@@ -248,19 +246,16 @@ func (p *progress) StageEnded(s review.RunningStage, end review.StageEnd) {
 	p.write(string(s.Phase), text)
 }
 
-// write writes a line that stays. p.writing is held.
+// write writes a line that stays. p.mu is held.
 func (p *progress) write(label, text string) { p.out.line(labelled(label, text)) }
 
 // showLife shows what the Stages that run are doing, or else what p.waiting
 // says. With neither there is nothing to show, and the status line is
 // already erased.
 func (p *progress) showLife() {
-	p.writing.Lock()
-	defer p.writing.Unlock()
-	p.state.Lock()
-	text := p.life(time.Now())
-	p.state.Unlock()
-	if text != "" {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if text := p.life(time.Now()); text != "" {
 		p.out.life(text)
 	}
 }
