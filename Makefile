@@ -8,9 +8,10 @@ build:
 install:
 	go install ./cmd/pr-review
 
-# Needs git; calls neither Claude nor GitHub.
+# Needs git; calls neither Claude nor GitHub. The review package takes several
+# minutes, more on a CI runner; go test stops a package after 10 by default.
 test:
-	go test -count=1 ./...
+	go test -count=1 -timeout 20m ./...
 
 # go vet and the gofmt check.
 check:
