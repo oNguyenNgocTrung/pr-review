@@ -18,7 +18,9 @@ type subcommand struct {
 	usage   []string // what follows the name; one entry for each form
 	about   string
 	example string // what follows "pr-review "
-	run     func(ctx context.Context, args []string, stdout, stderr io.Writer) int
+	// environment lists the variables the command reads; "" is none to tell.
+	environment string
+	run         func(ctx context.Context, args []string, stdout, stderr io.Writer) int
 }
 
 func commands() []subcommand {
@@ -26,20 +28,20 @@ func commands() []subcommand {
 		{"run", "review a pull request", []string{"[flags] <pull request URL>", "[flags] -repo <owner>/<repo> -pr <n>"},
 			`Reviews the pull request at one commit, with your own Claude Code and GitHub
 login, and prints the path of the Review. It posts nothing without -post.`,
-			"run https://github.com/acme/app/pull/12", runCmd},
+			"run https://github.com/acme/app/pull/12", runSettings, runCmd},
 		{"cases", "list the inline comments of another review bot", []string{"-repo <owner>/<repo> -bot <login> [flags]"},
 			"Prints one comment a line: pull request, commit, path, line, title and URL,\nseparated by tabs.",
-			"cases -repo acme/app -bot 'review-bot[bot]' -since 2026-09-01", casesCmd},
+			"cases -repo acme/app -bot 'review-bot[bot]' -since 2026-09-01", "", casesCmd},
 		{"maintain", "clean up after killed runs and repack the mirrors", []string{"[flags]"},
-			"Needs no token and no network.", "maintain -older-than 24h", maintainCmd},
+			"Needs no token and no network.", "maintain -older-than 24h", "", maintainCmd},
 		{"doctor", "check that this machine has all a Round needs", nil,
-			"Prints how to get what is missing. It changes nothing and costs nothing. Exits\nwith 0 when a Round can start.", "doctor", doctorCmd},
+			"Prints how to get what is missing. It changes nothing and costs nothing. Exits\nwith 0 when a Round can start.", "doctor", doctorSettings, doctorCmd},
 		{"update", "replace this pr-review with the latest release", []string{"[flags]"},
-			"Downloads the release, checks it against its published checksum and replaces the\nbinary that runs. When anything fails, the old one stays.", "update -check", updateCmd},
+			"Downloads the release, checks it against its published checksum and replaces the\nbinary that runs. When anything fails, the old one stays.", "update -check", updateSettings, updateCmd},
 		{"uninstall", "remove this pr-review", []string{"[flags]"},
-			"Removes the binary that runs and keeps what Rounds saved, unless -data is given.\nClaude Code, the GitHub CLI, git and the files of your shell are left alone.", "uninstall -data", uninstallCmd},
-		{"version", "print the version", nil, "Prints the release, or dev for a build that is not one.", "version", versionCmd},
-		{"help", "print this list, or the help of one command", []string{"[<command>]"}, "", "help run", helpCmd},
+			"Removes the binary that runs and keeps what Rounds saved, unless -data is given.\nClaude Code, the GitHub CLI, git and the files of your shell are left alone.", "uninstall -data", "", uninstallCmd},
+		{"version", "print the version", nil, "Prints the tag of a release, the module version of a build made by\ngo install <module>@<version>, or dev for any other build.", "version", "", versionCmd},
+		{"help", "print this list, or the help of one command", []string{"[<command>]"}, "Without a command, prints the list of commands.", "help run", "", helpCmd},
 	}
 }
 
@@ -58,10 +60,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	name := args[0]
-	switch name {
-	case "-h", "-help", "--help":
+	switch {
+	case isHelpFlag(name):
 		name = "help"
-	case "-version", "--version":
+	case name == "-version" || name == "--version":
 		name = "version"
 	}
 	c, ok := findCommand(name)
@@ -77,19 +79,29 @@ func unknownCommand(stderr io.Writer, name string) int {
 }
 
 func helpCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 1 {
-		return fail(stderr, errors.New("help takes one command, such as pr-review help run"))
+	fs := newFlags("help", stdout, stderr)
+	// help <command> -h is help <command>.
+	if len(args) == 2 && isHelpFlag(args[1]) {
+		args = args[:1]
 	}
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
+	rest, code, ok := fs.parse(args)
+	switch {
+	case !ok:
+		return code
+	case len(rest) > 1:
+		return fs.bad("help takes one command")
+	case len(rest) == 0:
 		printCommands(stdout)
 		return 0
 	}
-	c, ok := findCommand(args[0])
+	c, ok := findCommand(rest[0])
 	if !ok {
-		return unknownCommand(stderr, args[0])
+		return unknownCommand(stderr, rest[0])
 	}
 	return c.run(ctx, []string{"-h"}, stdout, stderr)
 }
+
+func isHelpFlag(arg string) bool { return arg == "-h" || arg == "-help" || arg == "--help" }
 
 func printCommands(w io.Writer) {
 	fmt.Fprint(w, "usage: pr-review <command> [flags]\n\ncommands:\n")
@@ -170,11 +182,20 @@ func (f flags) printHelp(w io.Writer) {
 		fmt.Fprintf(tw, "  %s\t%s\n", strings.TrimRight("-"+fl.Name+" "+value, " "), text)
 	})
 	tw.Flush()
-	if c.name == "run" {
-		fmt.Fprint(w, runSettings)
-	}
+	fmt.Fprint(w, c.environment)
 	fmt.Fprintf(w, "\nexample:\n  pr-review %s\n", c.example)
 }
+
+const (
+	updateSettings = `
+environment:
+  PR_REVIEW_DOWNLOAD_BASE  where the releases are, when not on GitHub
+`
+	doctorSettings = `
+environment: that of run, which it checks (see pr-review help run), and
+  PR_REVIEW_DOWNLOAD_BASE  where the releases are, when not on GitHub
+`
+)
 
 // runSettings is the part of run's help about the environment.
 const runSettings = `

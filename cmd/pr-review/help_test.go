@@ -49,7 +49,7 @@ func TestHelpListsEveryCommand(t *testing.T) {
 	}
 	slices.Sort(want)
 	_, list, _ := streams("help")
-	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"help", "help"}, {"help", "-h"}} {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}} {
 		code, stdout, stderr := streams(args...)
 		if code != 0 || stderr != "" || stdout != list || !strings.Contains(stdout, "pr-review help <command>") {
 			t.Errorf("%q: code %d, stderr %q, want 0 and the list on stdout:\n%s", args, code, stderr, stdout)
@@ -67,11 +67,8 @@ func TestHelpListsEveryCommand(t *testing.T) {
 // missing here means that this table, not the help, is behind.
 func TestHelpOfEveryCommand(t *testing.T) {
 	for name, flags := range everyCommand {
-		if name == "help" {
-			continue
-		}
 		_, help, _ := streams("help", name)
-		for _, args := range [][]string{{"help", name}, {name, "-h"}, {name, "--help"}} {
+		for _, args := range [][]string{{"help", name}, {name, "-h"}, {name, "--help"}, {"help", name, "-h"}} {
 			if code, stdout, stderr := streams(args...); code != 0 || stderr != "" || stdout != help {
 				t.Errorf("%q: code %d, stderr %q, want 0 and the help on stdout:\n%s", args, code, stderr, stdout)
 			}
@@ -108,11 +105,11 @@ func TestUnknownCommand(t *testing.T) {
 // A wrong flag or argument gives the error and the help of that command only.
 func TestWrongFlagPrintsTheCommandsHelp(t *testing.T) {
 	for name := range everyCommand {
-		if name == "help" {
-			continue
-		}
 		_, help, _ := streams("help", name)
 		for _, arg := range []string{"-no-such-flag", "no-such-argument"} {
+			if name == "help" && arg == "no-such-argument" {
+				continue // an unknown command: TestUnknownCommand
+			}
 			code, stdout, stderr := streams(name, arg)
 			if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "error: ") || !strings.HasSuffix(stderr, "\n\n"+help) || strings.Count(stderr, "error: ") != 1 {
 				t.Errorf("%s %s: code %d, stdout %q, want 1, one error and the help on stderr:\n%s", name, arg, code, stdout, stderr)
@@ -125,6 +122,15 @@ func TestVersionFlag(t *testing.T) {
 	_, want, _ := streams("version")
 	if code, stdout, _ := streams("--version"); code != 0 || stdout != want {
 		t.Errorf("code %d, %q, want 0 and %q", code, stdout, want)
+	}
+}
+
+// Every command that downloads names where from.
+func TestHelpNamesTheDownloadBase(t *testing.T) {
+	for _, name := range []string{"update", "doctor"} {
+		if _, help, _ := streams("help", name); !strings.Contains(help, "PR_REVIEW_DOWNLOAD_BASE") {
+			t.Errorf("%s:\n%s", name, help)
+		}
 	}
 }
 

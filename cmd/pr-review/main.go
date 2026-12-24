@@ -62,8 +62,11 @@
 // uninstall removes the running binary and, with -data, ~/.pr-review, after a
 // question that -yes answers.
 //
-// version prints the version of the binary: its release, or dev when it was
-// built from a clone.
+// version prints the version of the binary: the tag of a release, the module
+// version of a build made by go install <module>@<version>, or dev.
+//
+// PR_REVIEW_DOWNLOAD_BASE is where doctor and update look for releases, as in
+// install.sh.
 //
 // Environment: GH_TOKEN, CLAUDE_BIN (default claude), PR_REVIEW_PROMPTS_DIR (a
 // folder with SKILL.md, verify.md, recheck.md and lessons.md, used instead of
@@ -370,11 +373,12 @@ func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	repoFlag := fs.String("repo", "", "the repository, as `<owner>/<repo>` (required)")
 	bot := fs.String("bot", "", "`<login>` of the review bot whose comments to list (required)")
 	sinceFlag := fs.String("since", "", "only comments created on or after this `<date>` (YYYY-MM-DD)")
-	if code, ok := fs.parseNoArguments(args); !ok {
+	rest, code, ok := fs.parse(args)
+	if !ok {
 		return code
 	}
 	owner, repo, ok := splitRepo(*repoFlag)
-	if !ok {
+	if !ok || len(rest) > 0 {
 		return fs.bad("-repo must be owner/repo")
 	}
 	if strings.TrimSpace(*bot) == "" {

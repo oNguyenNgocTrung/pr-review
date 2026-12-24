@@ -48,6 +48,36 @@ printf '  from-gh\n\n'`
 	}
 }
 
+// The texts of run that scripts and people know.
+func TestRunTextsOfWhatIsMissing(t *testing.T) {
+	clearEnv(t)
+	noGitHub(t)
+	t.Setenv("CLAUDE_BIN", testutil.FakeClaude(t))
+	t.Setenv("GH_TOKEN", "")
+	ghFirst(t, "exit 1")
+	const token = "error: no GitHub token: GH_TOKEN is not set and gh auth token gave none; set GH_TOKEN, or install the GitHub CLI (https://cli.github.com) and run gh auth login\n"
+	if _, out := command("run", prURL); out != token {
+		t.Errorf("no token: %q, want %q", out, token)
+	}
+	ghFirst(t, "exit 1")
+	t.Setenv("PATH", filepath.Dir(script(t, "git", "echo git version 2.44.9")))
+	const git = "error: git 2.44 is too old: install git 2.45 or later (https://git-scm.com/downloads)\n"
+	if _, out := command("run", prURL); out != git {
+		t.Errorf("old git: %q, want %q", out, git)
+	}
+	t.Setenv("HOME", "")
+	const home = "error: no home directory to keep files in ($HOME is not defined); set HOME, or all of -out, -work and -mirror\n"
+	if _, out := command("run", prURL); out != home {
+		t.Errorf("no home: %q, want %q", out, home)
+	}
+	if _, out := command("cases", "extra"); !strings.HasPrefix(out, "error: -repo must be owner/repo\n") {
+		t.Errorf("cases extra: %q", out)
+	}
+	if _, out := command("cases", "-repo", "acme/app", "-bot", "b", "extra"); !strings.HasPrefix(out, "error: -repo must be owner/repo\n") {
+		t.Errorf("cases with an extra argument: %q", out)
+	}
+}
+
 func TestNoToken(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("CLAUDE_BIN", testutil.FakeClaude(t))

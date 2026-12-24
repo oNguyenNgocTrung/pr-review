@@ -25,7 +25,14 @@ type gap struct {
 	need need   // which commands doctor gives instead of hint, if any
 }
 
-func (g *gap) Error() string { return g.what + ": " + g.hint }
+// Error puts a semicolon before a hint about a variable to set, and a colon
+// before one about something to install.
+func (g *gap) Error() string {
+	if strings.HasPrefix(g.hint, "set ") {
+		return g.what + "; " + g.hint
+	}
+	return g.what + ": " + g.hint
+}
 
 // need is what a gap asks the user to install, update or log in to.
 type need int
