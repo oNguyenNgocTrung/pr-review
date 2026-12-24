@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,25 @@ func TestUpdateIgnoresTheInstallersTarget(t *testing.T) {
 	wantVersion(t, m.target(), "v1.1.0")
 	if entries, _ := os.ReadDir(other); len(entries) != 0 {
 		t.Errorf("it wrote %v in PR_REVIEW_BIN_DIR", entries)
+	}
+}
+
+// The binary that runs says what to replace: no home folder is needed.
+func TestUpdateWithoutHome(t *testing.T) {
+	m := newMachine(t)
+	installVersion(t, m, "v1.0.0")
+	cmd := m.command(m.target(), "update")
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, "HOME=") })
+	if code, out := finish(t, cmd); code != 0 || lastLine(out) != "v1.0.0 -> v1.1.0" {
+		t.Errorf("code %d, want 0 and the two versions last:\n%s", code, out)
+	}
+	wantVersion(t, m.target(), "v1.1.0")
+	m.wantFiles(t, installed)
+	// Without --replace the folder to install in comes from HOME.
+	cmd = m.command("/bin/bash", script(t))
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, "HOME=") })
+	if code, out := finish(t, cmd); code != 1 || !strings.Contains(out, "HOME is not set") {
+		t.Errorf("install without HOME: code %d, want 1:\n%s", code, out)
 	}
 }
 

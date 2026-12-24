@@ -247,8 +247,9 @@ main() {
       exit 1
       ;;
   esac
-  [ -n "${HOME:-}" ] || die "HOME is not set"
-  dir=${PR_REVIEW_BIN_DIR:-$HOME/.local/bin}
+  # With --replace the target is given, and dir is not used.
+  [ "$mode" = --replace ] || [ -n "${HOME:-}" ] || die "HOME is not set"
+  dir=${PR_REVIEW_BIN_DIR:-${HOME:-}/.local/bin}
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   [ "$dir" = / ] || dir=${dir%/}
   if [ "$mode" = check ]; then check "$dir/pr-review"; fi
