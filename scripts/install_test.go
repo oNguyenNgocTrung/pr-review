@@ -289,7 +289,7 @@ func TestDownloadThatDoesNotRun(t *testing.T) {
 	}
 	files, dir := t.TempDir(), filepath.Join(t.TempDir(), "latest", "download")
 	write(t, filepath.Join(files, "pr-review"), "#!/bin/sh\nexit 126\n", 0o755)
-	archive := "pr-review_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+	archive := archiveName
 	write(t, filepath.Join(dir, "checksums.txt"), "", 0o644)
 	if out, err := exec.Command("tar", "-czf", filepath.Join(dir, archive), "-C", files, "pr-review").CombinedOutput(); err != nil {
 		t.Fatalf("tar: %v: %s", err, out)
@@ -360,29 +360,35 @@ func TestAnotherFolder(t *testing.T) {
 	m.wantFiles(t)
 }
 
-func TestInstallRefuses(t *testing.T) {
-	// broken is a copy of the latest release that spoil changes.
-	broken := func(t *testing.T, m *machine, spoil func(dir string)) {
-		t.Helper()
-		root := t.TempDir()
-		dir := filepath.Join(root, "latest", "download")
-		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.CopyFS(dir, os.DirFS(filepath.Join(releases(t), "download", "v1.1.0"))); err != nil {
-			t.Fatal(err)
-		}
-		spoil(dir)
-		m.env = append(m.env, "PR_REVIEW_DOWNLOAD_BASE=file://"+root)
+// archiveName is the archive for the system the test runs on.
+const archiveName = "pr-review_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+
+// spoiled gives m a copy of the latest release, v1.1.0, that spoil has changed.
+func spoiled(t *testing.T, m *machine, spoil func(dir string)) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "download", "v1.1.0")
+	if err := os.MkdirAll(filepath.Join(root, "latest"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	archive := "pr-review_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join(releases(t), "download", "v1.1.0"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../download/v1.1.0", filepath.Join(root, "latest", "download")); err != nil {
+		t.Fatal(err)
+	}
+	spoil(dir)
+	m.env = append(m.env, "PR_REVIEW_DOWNLOAD_BASE=file://"+root)
+}
+
+func TestInstallRefuses(t *testing.T) {
 	for name, c := range map[string]struct {
 		change func(t *testing.T, m *machine)
 		want   string
 	}{
 		"wrong checksum": {func(t *testing.T, m *machine) {
-			broken(t, m, func(dir string) {
-				f, err := os.OpenFile(filepath.Join(dir, archive), os.O_APPEND|os.O_WRONLY, 0)
+			spoiled(t, m, func(dir string) {
+				f, err := os.OpenFile(filepath.Join(dir, archiveName), os.O_APPEND|os.O_WRONLY, 0)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -391,11 +397,11 @@ func TestInstallRefuses(t *testing.T) {
 			})
 		}, "does not have the published checksum"},
 		"no checksum": {func(t *testing.T, m *machine) {
-			broken(t, m, func(dir string) { write(t, filepath.Join(dir, "checksums.txt"), "", 0o644) })
-		}, "the release has no " + archive},
+			spoiled(t, m, func(dir string) { write(t, filepath.Join(dir, "checksums.txt"), "", 0o644) })
+		}, "the release has no " + archiveName},
 		"no archive": {func(t *testing.T, m *machine) {
-			broken(t, m, func(dir string) { os.Remove(filepath.Join(dir, archive)) })
-		}, "the release has no " + archive},
+			spoiled(t, m, func(dir string) { os.Remove(filepath.Join(dir, archiveName)) })
+		}, "the release has no " + archiveName},
 		"no release yet": {func(t *testing.T, m *machine) {
 			m.env = append(m.env, "PR_REVIEW_DOWNLOAD_BASE=file://"+t.TempDir())
 		}, "no release yet"},
@@ -547,7 +553,7 @@ func TestUsage(t *testing.T) {
 	m.wantFiles(t)
 }
 
-// What the release workflow publishes: four archives and their checksums.
+// What the release workflow publishes: four archives, their checksums and the version.
 func TestReleaseFiles(t *testing.T) {
 	dir := filepath.Join(releases(t), "download", "v1.1.0")
 	sums, err := os.ReadFile(filepath.Join(dir, "checksums.txt"))
@@ -563,8 +569,11 @@ func TestReleaseFiles(t *testing.T) {
 			t.Errorf("checksums.txt lacks %s:\n%s", name, sums)
 		}
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 5 {
-		t.Errorf("%d files, want 5", len(entries))
+	if v, err := os.ReadFile(filepath.Join(dir, "version.txt")); err != nil || string(v) != "v1.1.0\n" {
+		t.Errorf("version.txt holds %q, %v", v, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 6 {
+		t.Errorf("%d files, want 6", len(entries))
 	}
 	if out, err := exec.Command("/bin/bash", "build-release.sh").CombinedOutput(); err == nil || !strings.Contains(string(out), "usage:") {
 		t.Errorf("without a version: %v, %s", err, out)

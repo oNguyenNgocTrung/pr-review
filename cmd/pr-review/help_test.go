@@ -23,6 +23,7 @@ var everyCommand = map[string][]string{
 	"cases":    {"bot", "repo", "since"},
 	"maintain": {"mirror", "older-than", "out", "work"},
 	"doctor":   nil,
+	"update":   {"check", "version"},
 	"version":  nil,
 	"help":     nil,
 }

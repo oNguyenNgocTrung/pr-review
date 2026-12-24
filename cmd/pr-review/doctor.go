@@ -15,10 +15,12 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
-// How long doctor waits for one program, and for GitHub.
+// How long doctor waits for one program, for GitHub, and for the version of the
+// latest release, which is only good to know.
 const (
 	programTimeout = 30 * time.Second
 	githubTimeout  = 15 * time.Second
+	releaseTimeout = 3 * time.Second
 )
 
 // ghTimeout is how long doctor waits for gh; tests replace it.
@@ -38,6 +40,7 @@ func doctorCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	st, wrong := readSettings()
 	d := &doctor{out: stdout, system: thisSystem(), settings: st}
+	d.tool(ctx)
 	d.git(ctx)
 	d.claude(ctx)
 	d.github(ctx)
@@ -75,6 +78,24 @@ func (d *doctor) gap(check string, err error) {
 	for _, l := range fix {
 		fmt.Fprintf(d.out, "%9s%s\n", "", l)
 	}
+}
+
+// tool prints the version of pr-review itself, and whether a newer release is
+// out when that can be found out.
+func (d *doctor) tool(ctx context.Context) {
+	const check = "pr-review"
+	have, ok := releasedVersion()
+	if !ok {
+		d.ok(check, versionText())
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, releaseTimeout)
+	defer cancel()
+	if latest, err := latestRelease(ctx); err == nil && newer(latest, have) {
+		d.note(check, isOut(latest, have))
+		return
+	}
+	d.ok(check, have)
 }
 
 func (d *doctor) git(ctx context.Context) {
@@ -209,7 +230,7 @@ func (d *doctor) environment(wrong error) {
 // path checks that the shell finds the running binary.
 func (d *doctor) path() {
 	const check = "PATH"
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
 		d.note(check, "not checked: "+err.Error())
 		return

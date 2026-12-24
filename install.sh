@@ -6,6 +6,9 @@
 #   ./install.sh --from-source   build this clone with Go instead of downloading
 #   ./install.sh check           say what the installed pr-review still needs
 #
+# pr-review update runs it too, with --replace <file>: it then replaces that file,
+# prints the version of the new one alone on standard output, and ends there.
+#
 # It writes one file, pr-review in ~/.local/bin, and then runs pr-review doctor,
 # whose exit code it ends with. It uses no sudo, installs nothing else and logs
 # in to nothing. Run it again to update.
@@ -187,9 +190,11 @@ path_help() {
   say "  export PATH=\"$dir:\$PATH\""
 }
 
-# put moves $tmp/pr-review to the target, once it has shown that it runs.
+# put <target> moves $tmp/pr-review to the target, once it has shown that it runs,
+# and sets version, a variable of main, to what it printed.
 put() {
-  local dir=$1 target=$1/pr-review version
+  local target=$1 dir
+  dir=$(dirname "$target")
   # Next to the target first: a rename replaces a binary that is running.
   staged=$dir/.pr-review.$$
   cp "$tmp/pr-review" "$staged"
@@ -223,12 +228,13 @@ main() {
     exit 1
   fi
   set -euo pipefail
-  local mode=${1:-} dir
-  [ "$#" -le 1 ] || {
+  local mode=${1:-} dir target version=""
+  if [ "$#" -gt 1 ] && [ "$mode" != --replace ]; then
     usage >&2
     exit 1
-  }
+  fi
   case $mode in
+    --replace) case ${2:-} in /*) ;; *) die "--replace needs the full path of a file" ;; esac ;;
     "" | --from-source | check) ;;
     -h | --help)
       usage
@@ -244,18 +250,28 @@ main() {
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   [ "$dir" = / ] || dir=${dir%/}
   if [ "$mode" = check ]; then check "$dir/pr-review"; fi
+  target=$dir/pr-review
+  if [ "$mode" = --replace ]; then
+    target=$2
+    exec 3>&1 1>&2 # what is said goes to standard error
+  fi
 
-  refuse_foreign "$dir/pr-review"
+  refuse_foreign "$target"
   tmp=$(mktemp -d)
   staged=""
   trap 'rm -rf "$tmp"; [ -z "$staged" ] || rm -f "$staged"' EXIT
   if [ "$mode" = --from-source ]; then build; else download; fi
+  if [ "$mode" = --replace ]; then
+    put "$target"
+    say "$version" >&3
+    exit 0
+  fi
   mkdir -p "$dir"
-  put "$dir"
+  put "$target"
   path_help "$dir"
   say ""
   say "What a Round needs, as pr-review doctor sees it:"
-  doctor "$dir/pr-review"
+  doctor "$target"
 }
 
 main "$@"

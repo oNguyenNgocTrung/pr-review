@@ -34,6 +34,8 @@ login, and prints the path of the Review. It posts nothing without -post.`,
 			"Needs no token and no network.", "maintain -older-than 24h", maintainCmd},
 		{"doctor", "check that this machine has all a Round needs", nil,
 			"Prints how to get what is missing. It changes nothing and costs nothing. Exits\nwith 0 when a Round can start.", "doctor", doctorCmd},
+		{"update", "replace this pr-review with the latest release", []string{"[flags]"},
+			"Downloads the release, checks it against its published checksum and replaces the\nbinary that runs. When anything fails, the old one stays.", "update -check", updateCmd},
 		{"version", "print the version", nil, "Prints the release, or dev for a build that is not one.", "version", versionCmd},
 		{"help", "print this list, or the help of one command", []string{"[<command>]"}, "", "help run", helpCmd},
 	}

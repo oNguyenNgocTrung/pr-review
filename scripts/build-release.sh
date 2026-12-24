@@ -1,10 +1,11 @@
 #!/bin/bash
-# Builds the archives of a release and checksums.txt.
+# Builds the files of a release: the archives, checksums.txt and version.txt.
 #
 #   scripts/build-release.sh <version> [<folder>]
 #
 # The folder, dist without one, gets pr-review_<os>_<arch>.tar.gz for macOS and
 # Linux on amd64 and arm64, each holding the binary, the licence and the README.
+# version.txt holds <version>, for pr-review update to find the latest one.
 # <version> is what pr-review version prints: the tag, such as v1.2.3.
 set -euo pipefail
 
@@ -42,4 +43,5 @@ if command -v sha256sum >/dev/null; then
 else
   shasum -a 256 "${archives[@]}" >checksums.txt
 fi
+echo "$version" >version.txt
 cat checksums.txt

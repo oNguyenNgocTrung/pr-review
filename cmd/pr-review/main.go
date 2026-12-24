@@ -5,6 +5,7 @@
 //	pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //	pr-review doctor
+//	pr-review update [-check] [-version <tag>]
 //	pr-review version
 //	pr-review help  [<command>]
 //
@@ -51,8 +52,11 @@
 // doctor checks all run needs, with the code run refuses a start with, and
 // prints a line per check: ok, MISSING (run would fail; the lines after it say
 // how to fix it on this operating system) or note. It changes nothing, starts no
-// Claude session and makes one request to GitHub, which reads the token's own
-// account. It exits 1 when anything is MISSING.
+// Claude session. It makes one request to GitHub's API, which reads the token's
+// own account, and one for the version of the latest release. It exits 1 when anything is MISSING.
+//
+// update replaces the running binary with the latest release, or the one of
+// -version, by running the install.sh it carries (see prreview.Installer).
 //
 // version prints the version of the binary: its release, or dev when it was
 // built from a clone.

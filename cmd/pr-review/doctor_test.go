@@ -122,6 +122,7 @@ func TestDoctorReady(t *testing.T) {
 	if code != 0 {
 		t.Errorf("code %d, want 0", code)
 	}
+	wantLine(t, out, "ok pr-review", "dev")
 	wantLine(t, out, "ok git", "2.45")
 	wantLine(t, out, "ok Claude Code", "/claude")
 	wantLine(t, out, "ok Claude login")
@@ -129,8 +130,8 @@ func TestDoctorReady(t *testing.T) {
 	wantLine(t, out, "ok disk space", "513 MB", filepath.Join(os.Getenv("HOME"), ".pr-review"))
 	wantLine(t, out, "ok settings")
 	wantLine(t, out, "ok PATH")
-	if n := len(checks(out)); n != 7 {
-		t.Errorf("%d lines, want 7:\n%s", n, out)
+	if n := len(checks(out)); n != 8 {
+		t.Errorf("%d lines, want 8:\n%s", n, out)
 	}
 	if strings.Contains(out, "tok-under-test") {
 		t.Errorf("the token is printed:\n%s", out)
@@ -220,8 +221,8 @@ func TestDoctorOneGap(t *testing.T) {
 					ok++
 				}
 			}
-			if ok != 6-c.hidden {
-				t.Errorf("%d checks ok, want %d:\n%s", ok, 6-c.hidden, out)
+			if ok != 7-c.hidden {
+				t.Errorf("%d checks ok, want %d:\n%s", ok, 7-c.hidden, out)
 			}
 		})
 	}

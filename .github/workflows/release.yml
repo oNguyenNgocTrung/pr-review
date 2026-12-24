@@ -54,4 +54,4 @@ jobs:
           # which install.sh takes.
           case "$GITHUB_REF_NAME" in *-*) set -- --prerelease ;; esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "$@" \
-            dist/pr-review_*.tar.gz dist/checksums.txt
+            dist/pr-review_*.tar.gz dist/checksums.txt dist/version.txt
