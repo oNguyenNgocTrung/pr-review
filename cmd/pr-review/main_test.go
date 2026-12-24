@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -236,7 +235,8 @@ func TestRunPostRounds(t *testing.T) {
 	const sha1, sha2 = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	head, posts := sha1, 0
 	var reviews []map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// A Round that starts fails at its fetch.
+	fakeGitHub(t, filepath.Join(t.TempDir(), "none"), func(w http.ResponseWriter, r *http.Request) {
 		var v any
 		switch r.Method + " " + r.URL.Path {
 		case "GET /user":
@@ -258,15 +258,12 @@ func TestRunPostRounds(t *testing.T) {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 		json.NewEncoder(w).Encode(v)
-	}))
-	t.Cleanup(srv.Close)
-	api, remote := githubAPI, remoteBase
-	githubAPI, remoteBase = srv.URL, filepath.Join(t.TempDir(), "none") // a Round that starts fails at its fetch
-	t.Cleanup(func() { githubAPI, remoteBase = api, remote })
+	})
 	clearEnv(t)
 	t.Setenv("GH_TOKEN", "tok")
 	t.Setenv("PR_REVIEW_MIN_FREE_MB", "1")
-	t.Setenv("CLAUDE_BIN", "/nonexistent/claude")
+	called := filepath.Join(t.TempDir(), "called")
+	t.Setenv("CLAUDE_BIN", script(t, "claude", "touch '"+called+"'"))
 
 	dir := t.TempDir()
 	target := review.Target{Owner: "o", Repo: "r", Number: 7, SHA: sha1}
@@ -296,5 +293,8 @@ func TestRunPostRounds(t *testing.T) {
 	}
 	if code, out := cmd("-post"); code != 1 || posts != 1 || !strings.Contains(out, "no saved result, reviewing now and posting") {
 		t.Errorf("new commit: code %d, %d posts:\n%s", code, posts, out)
+	}
+	if _, err := os.Stat(called); err == nil {
+		t.Error("claude was called")
 	}
 }

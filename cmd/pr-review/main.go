@@ -1,11 +1,23 @@
 // pr-review reviews a pull request at one commit with Claude and writes the
 // Review to local files. It posts to GitHub only with run -post.
 //
-//	pr-review run   -repo <owner>/<repo> -pr <n> [-sha <sha>] [-round 1] [-observe] [-out ./data/replay] [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
+//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
-//	pr-review maintain [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-out ./data/replay] [-older-than 6h]
+//	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //
-// run -post posts the Review on the pull request as GH_TOKEN's user (see
+// run takes the URL of the pull request, such as
+// https://github.com/acme/app/pull/12, or -repo <owner>/<repo> -pr <n>. Flags
+// may come before or after the URL.
+//
+// run needs Claude Code and git 2.45 or later, and stops before it reaches the
+// network when one is missing.
+//
+// run and maintain keep everything under ~/.pr-review: Reviews, Transcripts
+// and the records of posted Rounds in out, Workspaces in work, the
+// repositories' bare mirrors in mirrors. -out, -work and -mirror each move
+// one part. run prints the path of the Review file it wrote.
+//
+// run -post posts the Review on the pull request as the token's user (see
 // review.LocalPoster). It picks the Round itself, so it excludes -round, and a
 // commit it already reviewed gets nothing. A result saved by an earlier run of
 // the same commit is posted without calling Claude again, unless companions
@@ -20,10 +32,15 @@
 // repacks every mirror (review.Mirror.Repack). It needs no token and
 // reaches no network.
 //
-// Environment: GH_TOKEN (required by run and cases), CLAUDE_BIN (default
-// claude), PR_REVIEW_PROMPTS_DIR (a folder with SKILL.md, verify.md, recheck.md
-// and lessons.md, used instead of the built-in prompts), PR_REVIEW_MODEL_HUNT,
-// PR_REVIEW_MODEL_VERIFY, PR_REVIEW_REPOS (comma-separated <owner>/<repo> or
+// run and cases call GitHub with GH_TOKEN when it is set, otherwise with the
+// token of the gh login (gh auth token).
+//
+// cases lists a review bot's inline comments in the repository it is given,
+// and reads no other.
+//
+// Environment: GH_TOKEN, CLAUDE_BIN (default claude), PR_REVIEW_PROMPTS_DIR (a
+// folder with SKILL.md, verify.md, recheck.md and lessons.md, used instead of
+// the built-in prompts), PR_REVIEW_MODEL_HUNT, PR_REVIEW_MODEL_VERIFY, PR_REVIEW_REPOS (comma-separated <owner>/<repo> or
 // <owner>/*: repositories run may fetch as companions and submodules, besides
 // the one under review), PR_REVIEW_MIN_FREE_MB (free space a Round needs on the
 // work and mirror file systems, default 2048), PR_REVIEW_VERIFY_CONCURRENCY
@@ -38,7 +55,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -53,11 +69,17 @@ import (
 )
 
 const usage = `usage:
-  pr-review run   -repo <owner>/<repo> -pr <n> [-sha <sha>] [-round 1] [-observe] [-out ./data/replay] [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
+  pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-companion <owner>/<repo>:<path>]...
   pr-review cases -repo <owner>/<repo> [-bot 'cursor[bot]'] [-since 2026-09-01]
-  pr-review maintain [-work ./data/replay/work] [-mirror ./data/replay/mirrors] [-out ./data/replay] [-older-than 6h]
+  pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 
-environment: GH_TOKEN (required by run and cases), CLAUDE_BIN (default claude),
+run also takes -repo <owner>/<repo> -pr <n> instead of the URL. It needs Claude
+Code and git 2.45 or later.
+Everything is kept under ~/.pr-review: Reviews in out (-out), Workspaces in work
+(-work), repositories in mirrors (-mirror).
+
+environment: GH_TOKEN (for run and cases; not set, they use the token of the gh
+login), CLAUDE_BIN (default claude),
 PR_REVIEW_PROMPTS_DIR (instead of the built-in prompts),
 PR_REVIEW_MODEL_HUNT, PR_REVIEW_MODEL_VERIFY,
 PR_REVIEW_REPOS (comma-separated <owner>/<repo> or <owner>/*, repositories that
@@ -116,14 +138,6 @@ func splitRepo(s string) (owner, repo string, ok bool) {
 	return t.Owner, t.Repo, err == nil
 }
 
-func client() (review.Client, error) {
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		return review.Client{}, errors.New("GH_TOKEN is not set")
-	}
-	return review.Client{Token: token, BaseURL: githubAPI}, nil
-}
-
 // githubAPI ("" is the real one) and remoteBase are replaced by tests.
 var githubAPI, remoteBase = "", "https://github.com"
 
@@ -134,11 +148,9 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	sha := fs.String("sha", "", "commit to review (default: the pull request's head)")
 	round := fs.Int("round", 1, "Round number")
 	observe := fs.Bool("observe", false, "Observe mode")
-	out := fs.String("out", "./data/replay", "output directory")
-	work := fs.String("work", "./data/replay/work", "work directory for Workspaces")
-	mirror := fs.String("mirror", "./data/replay/mirrors", "directory of the repositories' bare mirrors")
+	dirs := storageFlags(fs)
 	keep := fs.Bool("keep", false, "keep the Workspace after the Round")
-	post := fs.Bool("post", false, "post the Review on the pull request as GH_TOKEN's user")
+	post := fs.Bool("post", false, "post the Review on the pull request as the token's user")
 	var companions []review.CompanionSpec
 	fs.Func("companion", "companion repository <owner>/<repo>:<path> (repeatable)", func(v string) error {
 		c, err := review.ParseCompanionFlag(v)
@@ -147,7 +159,8 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return err
 	})
-	if err := fs.Parse(args); err != nil {
+	urls, err := parseMixed(fs, args)
+	if err != nil {
 		return 1
 	}
 	tn, err := loadTuning()
@@ -155,24 +168,35 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return bad(stderr, err.Error())
 	}
 	companions = append(companions, tn.companions...)
-	owner, repo, ok := splitRepo(*repoFlag)
-	if !ok || fs.NArg() > 0 {
-		return bad(stderr, "-repo must be owner/repo")
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	t, err := namedPullRequest(urls, *repoFlag, *pr, set["repo"], set["pr"])
+	if err != nil {
+		return bad(stderr, err.Error())
 	}
-	if *pr <= 0 || *round <= 0 {
+	if t.Number <= 0 || *round <= 0 {
 		return bad(stderr, "-pr and -round must be positive")
 	}
-	roundSet := false
-	fs.Visit(func(f *flag.Flag) { roundSet = roundSet || f.Name == "round" })
+	roundSet := set["round"]
 	if *post && roundSet {
 		return bad(stderr, "-post picks the Round itself; leave out -round")
 	}
-	c, err := client()
+	if err := dirs.fillDefaults(); err != nil {
+		return fail(stderr, err)
+	}
+	claudeBin, err := findClaude()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := checkGit(ctx); err != nil {
+		return fail(stderr, err)
+	}
+	c, err := client(ctx)
 	if err != nil {
 		return fail(stderr, err)
 	}
 
-	t := review.Target{Owner: owner, Repo: repo, Number: *pr, SHA: *sha}
+	t.SHA = *sha
 	if t.SHA == "" {
 		p, err := c.PullRequest(ctx, t)
 		if err != nil {
@@ -184,7 +208,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return bad(stderr, "-sha must be a full 40-character lowercase commit sha")
 	}
 
-	poster := review.LocalPoster{OutDir: *out, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
+	poster := review.LocalPoster{OutDir: dirs.out, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
 		BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}}
 	var plan review.PostPlan
 	if *post {
@@ -234,14 +258,14 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	res, err := review.Replay(ctx, review.ReplayConfig{
 		Client:     c,
-		Allow:      tn.allowed(owner, repo),
+		Allow:      tn.allowed(t.Owner, t.Repo),
 		RemoteBase: remoteBase,
-		Runner:     claude.Runner{Bin: env("CLAUDE_BIN", "claude"), PausePercent: pausePercent},
+		Runner:     claude.Runner{Bin: claudeBin, PausePercent: pausePercent},
 		PromptsDir: env("PR_REVIEW_PROMPTS_DIR", ""),
 		Models:     tn.models,
-		WorkDir:    *work,
-		OutDir:     *out,
-		MirrorDir:  *mirror,
+		WorkDir:    dirs.work,
+		OutDir:     dirs.out,
+		MirrorDir:  dirs.mirror,
 		Round:      *round,
 		Observe:    *observe,
 
@@ -375,7 +399,7 @@ func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			return bad(stderr, "-since must be YYYY-MM-DD")
 		}
 	}
-	c, err := client()
+	c, err := client(ctx)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -397,9 +421,7 @@ func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 // failed.
 func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("maintain", stderr)
-	work := fs.String("work", "./data/replay/work", "work directory for Workspaces")
-	mirror := fs.String("mirror", "./data/replay/mirrors", "directory of the repositories' bare mirrors")
-	out := fs.String("out", "./data/replay", "output directory")
+	dirs := storageFlags(fs)
 	olderThan := fs.Duration("older-than", 6*time.Hour, "remove what was not modified for this long (at least 1h)")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -409,6 +431,9 @@ func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 	if *olderThan < review.MinSweepAge {
 		return bad(stderr, fmt.Sprintf("-older-than must be at least %s: a running Round's Workspace stops changing once it is written", review.MinSweepAge))
+	}
+	if err := dirs.fillDefaults(); err != nil {
+		return fail(stderr, err)
 	}
 	code := 0
 	now := time.Now()
@@ -420,14 +445,14 @@ func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			code = fail(stderr, err)
 		}
 	}
-	printRemoved(review.SweepWorkspaces(*work, *olderThan, now))
-	printRemoved(review.SweepTempFiles(*out, *olderThan, now))
-	targets, err := review.Mirror{Dir: *mirror}.Targets()
+	printRemoved(review.SweepWorkspaces(dirs.work, *olderThan, now))
+	printRemoved(review.SweepTempFiles(dirs.out, *olderThan, now))
+	targets, err := review.Mirror{Dir: dirs.mirror}.Targets()
 	if err != nil {
 		code = fail(stderr, err)
 	}
 	for _, t := range targets {
-		m := review.Mirror{Dir: *mirror}
+		m := review.Mirror{Dir: dirs.mirror}
 		printRemoved(m.RemoveFetchLeftovers(ctx, t, *olderThan, now))
 		if err := m.Repack(ctx, t); err != nil {
 			code = fail(stderr, err)

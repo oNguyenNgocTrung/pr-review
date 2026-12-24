@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,33 +60,8 @@ func bareRepo(t *testing.T, base, name string) (first, second string) {
 // holds no prompts. PR_REVIEW_REPOS unset, a companion is refused; listed, it
 // is loaded. PR_REVIEW_PROMPTS_DIR replaces the built-in prompts.
 func TestRunWithBuiltinPrompts(t *testing.T) {
-	clearEnv(t)
-	remotes := t.TempDir()
-	base, head := bareRepo(t, remotes, "acme/app")
-	bareRepo(t, remotes, "acme/api")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/app/pulls/7" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "title": "T",
-			"base": map[string]any{"ref": "main", "sha": base}, "head": map[string]any{"sha": head}})
-	}))
-	t.Cleanup(srv.Close)
-	api, remote := githubAPI, remoteBase
-	githubAPI, remoteBase = srv.URL, remotes
-	t.Cleanup(func() { githubAPI, remoteBase = api, remote })
-
-	outcome := filepath.Join(t.TempDir(), "outcome.json")
-	if err := os.WriteFile(outcome, []byte(`{"status":"success","summary":"done","data":
-		{"summary":"Prints 2.","diagram":"","candidates":[],"pre_existing":[]}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	bin, record := testutil.FakeClaudeRecording(t)
-	t.Setenv("FAKECLAUDE_OUTCOME_FILE", outcome)
-	t.Setenv("CLAUDE_BIN", bin)
+	record := reviewable(t)
 	t.Setenv("GH_TOKEN", "tok-under-test")
-	t.Setenv("PR_REVIEW_MIN_FREE_MB", "1")
-	t.Chdir(t.TempDir())
 
 	// runs the command and returns its output and the call it made to claude.
 	round := func() (string, testutil.Call) {
@@ -95,16 +69,15 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 		if err := os.RemoveAll(record + ".calls"); err != nil {
 			t.Fatal(err)
 		}
-		var out bytes.Buffer
-		code := run(context.Background(), []string{"run", "-repo", "acme/app", "-pr", "7", "-companion", "acme/api:api"}, &out, &out)
+		code, out := command("run", "-repo", "acme/app", "-pr", "7", "-companion", "acme/api:api")
 		if code != 0 {
-			t.Fatalf("code %d:\n%s", code, out.String())
+			t.Fatalf("code %d:\n%s", code, out)
 		}
 		calls := testutil.ReadCalls(t, record)
 		if len(calls) != 1 {
 			t.Fatalf("%d calls to claude, want the hunt only", len(calls))
 		}
-		return out.String(), calls[0]
+		return out, calls[0]
 	}
 	systemPrompt := func(c testutil.Call) string {
 		return c.Args[slices.Index(c.Args, "--append-system-prompt")+1]
@@ -120,9 +93,6 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 	}
 	if !strings.Contains(out, `companion "api" not loaded: "repository not allowed"`) {
 		t.Errorf("a companion outside PR_REVIEW_REPOS was not refused:\n%s", out)
-	}
-	if md, err := filepath.Glob("data/replay/*.md"); err != nil || len(md) != 1 {
-		t.Errorf("Review files = %v, %v; want one", md, err)
 	}
 
 	t.Setenv("PR_REVIEW_REPOS", "acme/api")
@@ -140,6 +110,38 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 	if !strings.Contains(out, `companion "api" acme/api@`) {
 		t.Errorf("the companion on PR_REVIEW_REPOS was not loaded:\n%s", out)
 	}
+}
+
+// reviewable makes pull request 7 of acme/app ready to review: a fake GitHub,
+// local remotes of acme/app and acme/api, a fake claude whose hunt finds
+// nothing, a HOME of its own and an empty working directory. It returns the
+// record of the calls to claude (see testutil.ReadCalls).
+func reviewable(t *testing.T) (record string) {
+	t.Helper()
+	clearEnv(t)
+	remotes := t.TempDir()
+	base, head := bareRepo(t, remotes, "acme/app")
+	bareRepo(t, remotes, "acme/api")
+	fakeGitHub(t, remotes, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/app/pulls/7" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "title": "T",
+			"base": map[string]any{"ref": "main", "sha": base}, "head": map[string]any{"sha": head}})
+	})
+
+	outcome := filepath.Join(t.TempDir(), "outcome.json")
+	if err := os.WriteFile(outcome, []byte(`{"status":"success","summary":"done","data":
+		{"summary":"Prints 2.","diagram":"","candidates":[],"pre_existing":[]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin, record := testutil.FakeClaudeRecording(t)
+	t.Setenv("FAKECLAUDE_OUTCOME_FILE", outcome)
+	t.Setenv("CLAUDE_BIN", bin)
+	t.Setenv("PR_REVIEW_MIN_FREE_MB", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	return record
 }
 
 func TestRunRefusesImpossibleRepo(t *testing.T) {
