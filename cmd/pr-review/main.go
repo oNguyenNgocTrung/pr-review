@@ -7,10 +7,11 @@
 //
 // run -post posts the Review on the pull request as GH_TOKEN's user (see
 // review.LocalPoster). It picks the Round itself, so it excludes -round, and a
-// commit it already reviewed gets nothing. A result saved by an earlier run of the same commit is posted without calling
-// Claude again, unless companions are given with -companion or
-// PR_REVIEW_COMPANIONS. Once a Round was posted from -out, a run without -post
-// and -round runs the same next Round -post would, to be read first.
+// commit it already reviewed gets nothing. A result saved by an earlier run of
+// the same commit is posted without calling Claude again, unless companions
+// are given with -companion or PR_REVIEW_COMPANIONS. Once a Round was posted
+// from -out, a run without -post and -round runs the same next Round -post
+// would, to be read first.
 //
 // maintain removes what Rounds and fetches left behind, older than
 // -older-than (at least 1h): Workspaces (see review.SweepWorkspaces),

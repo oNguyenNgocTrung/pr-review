@@ -1873,6 +1873,26 @@ func priorFinding(id, sev string, line int) PriorFinding {
 var stillOpen = recheckOutcome(Recheck{Status: "open", Reason: "still there", Path: "app/a.rb", Line: 2,
 	Evidence: []Evidence{{Path: "app/a.rb", Line: 2, Quote: "puts 'more'"}}})
 
+// BeforeClaude runs once, before the first Claude call; its error ends the
+// Round without one.
+func TestReplayBeforeClaude(t *testing.T) {
+	e := newReplayEnv(t)
+	setStages(t, huntOutcome())
+	refuse, ran := errors.New("not now"), 0
+	e.cfg.BeforeClaude = func(context.Context) error { ran++; return refuse }
+	if _, err := Replay(context.Background(), e.cfg, e.target); !errors.Is(err, refuse) {
+		t.Fatalf("err = %v, want the hook's", err)
+	}
+	if ran != 1 || exists(e.record+".calls") {
+		t.Errorf("ran %d times, claude called: %v; want once and no call", ran, exists(e.record+".calls"))
+	}
+	assertNoReviewFiles(t, e)
+	refuse = nil
+	if _, err := Replay(context.Background(), e.cfg, e.target); err != nil || ran != 2 {
+		t.Errorf("err = %v, ran = %d", err, ran)
+	}
+}
+
 func TestReplaySkipsDocsOnly(t *testing.T) {
 	e := newReplayEnvWith(t, fixtureOpts{headOnly: map[string]string{
 		"README.md": "# readme\n\nchanged\n", "docs/a.txt": "doc\n", "guide/Intro.MD": "intro\n"}})

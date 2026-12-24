@@ -692,7 +692,7 @@ func TestPrepareNoChecklist(t *testing.T) {
 	}
 }
 
-// otherAgentConfig is configuration other agents load (docs/adr/0006),
+// otherAgentConfig is configuration other agents load,
 // at the root, nested and in another letter case.
 var otherAgentConfig = map[string]string{
 	"AGENTS.md":             "evil agents\n",
