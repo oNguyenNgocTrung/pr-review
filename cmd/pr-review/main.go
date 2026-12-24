@@ -35,10 +35,12 @@
 // run and cases call GitHub with GH_TOKEN when it is set, otherwise with the
 // token of the gh login (gh auth token).
 //
-// Environment: GH_TOKEN, CLAUDE_BIN (default
-// claude), PR_REVIEW_PROMPTS_DIR (a folder with SKILL.md, verify.md, recheck.md
-// and lessons.md, used instead of the built-in prompts), PR_REVIEW_MODEL_HUNT,
-// PR_REVIEW_MODEL_VERIFY, PR_REVIEW_REPOS (comma-separated <owner>/<repo> or
+// cases lists a review bot's inline comments in the repository it is given,
+// and reads no other.
+//
+// Environment: GH_TOKEN, CLAUDE_BIN (default claude), PR_REVIEW_PROMPTS_DIR (a
+// folder with SKILL.md, verify.md, recheck.md and lessons.md, used instead of
+// the built-in prompts), PR_REVIEW_MODEL_HUNT, PR_REVIEW_MODEL_VERIFY, PR_REVIEW_REPOS (comma-separated <owner>/<repo> or
 // <owner>/*: repositories run may fetch as companions and submodules, besides
 // the one under review), PR_REVIEW_MIN_FREE_MB (free space a Round needs on the
 // work and mirror file systems, default 2048), PR_REVIEW_VERIFY_CONCURRENCY
