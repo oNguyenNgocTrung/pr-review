@@ -38,9 +38,8 @@ type LocalPoster struct {
 	// OutDir is the Rounds' ReplayConfig.OutDir. Next to each result it keeps
 	// <key>.posted.json, the RoundRecord the next Round starts from.
 	OutDir string
-	// Lang is what ReplayConfig.Lang would be for a Round run now (see
-	// Saved).
-	Lang LanguageInput
+	// Lang is the ReplayConfig.Lang of a Round run now (see Saved).
+	Lang LanguageChoice
 	// Warn, when set, gets what went wrong without stopping Post.
 	Warn func(string)
 }
@@ -285,21 +284,18 @@ func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 
 // sameLanguage says whether the setting of the Review language now is the one
 // res was made with. The repository's file is read again only when it can
-// matter: no flag, and another base commit than res's. A result saved before
+// matter: no Override, and another base commit than res's. A result saved before
 // the setting was recorded never matches.
 func (p LocalPoster) sameLanguage(plan PostPlan, res ReplayResult) (bool, error) {
 	file := res.Language.File
-	if p.Lang.Flag == "" && res.BaseSHA != plan.baseSHA && plan.fileLanguage != nil && res.Language.Setting != "" {
+	if p.Lang.Override == (Language{}) && res.BaseSHA != plan.baseSHA && plan.fileLanguage != nil && res.Language.Setting != "" {
 		var err error
 		if file, err = plan.fileLanguage(); err != nil {
 			return false, fmt.Errorf("review: post: read %s: %w", companionConfigPath, err)
 		}
 	}
-	set, _, err := ResolveLanguage(p.Lang, file)
-	if err != nil {
-		return false, fmt.Errorf("review: post: %w", err)
-	}
-	return strings.EqualFold(set.Value, res.Language.Setting), nil
+	set, _ := ResolveLanguage(p.Lang, file)
+	return strings.EqualFold(set.Value.String(), res.Language.Setting), nil
 }
 
 func priorIDs(ps []PriorFinding) []string {

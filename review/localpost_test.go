@@ -91,7 +91,7 @@ func lpResult(t *testing.T, p LocalPoster, sha string, n int, id string) ReplayR
 	t.Helper()
 	f := Finding{ID: id, Severity: "P2", Title: "Title " + id, Path: "a.go", Line: 3, Problem: "problem text"}
 	res := ReplayResult{Target: lpTarget(sha), BaseRef: "main", Open: []Finding{f}, Score: 4, GateOpen: true, BaseSHA: lpSHA2,
-		Language: ReviewLanguage{Used: "English", Setting: AutoLanguage, Source: LanguageFromDefault}}
+		Language: ReviewLanguage{Used: "English", Setting: AutoLanguage, Source: LanguageUnset}}
 	res.Review = Render(RenderInput{Target: res.Target, Round: n, Open: res.Open, Anchors: Anchors{"a.go": {3: true}}})
 	if err := writeReview(p.OutDir, res.Target.Key(n), &res); err != nil {
 		t.Fatal(err)
@@ -335,27 +335,27 @@ func TestLocalPostSavedMustMatch(t *testing.T) {
 // source gives it.
 func TestLocalPostSavedLanguage(t *testing.T) {
 	const moved = "3333333333333333333333333333333333333333"
-	auto := ReviewLanguage{Used: "Vietnamese", Setting: AutoLanguage, Source: LanguageFromDefault}
-	fixed := ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromFlag}
+	auto := ReviewLanguage{Used: "Vietnamese", Setting: AutoLanguage, Source: LanguageUnset}
+	fixed := ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromOverride}
 	fromFile := ReviewLanguage{Used: "vi", Setting: "vi", Source: LanguageFromRepository, File: FileLanguage{Value: "vi"}}
 	for _, c := range []struct {
 		name   string
 		made   ReviewLanguage
-		now    LanguageInput
+		now    LanguageChoice
 		base   string // the base commit now; "" for the result's
 		config string // the file there
 		want   bool
 	}{
 		{name: "auto both times", made: auto, want: true},
-		{name: "auto, then auto by flag", made: auto, now: LanguageInput{Flag: "AUTO"}, want: true},
-		{name: "auto, then the language it gave", made: auto, now: LanguageInput{Flag: "Vietnamese"}},
-		{name: "auto, then a variable", made: auto, now: LanguageInput{Variable: "vi"}},
-		{name: "fixed, then the same", made: fixed, now: LanguageInput{Flag: "VI"}, want: true},
-		{name: "fixed by flag, then by variable", made: fixed, now: LanguageInput{Variable: "vi"}, want: true},
-		{name: "fixed, then another", made: fixed, now: LanguageInput{Flag: "en"}},
+		{name: "auto, then auto by override", made: auto, now: LanguageChoice{Override: language("AUTO")}, want: true},
+		{name: "auto, then the language it gave", made: auto, now: LanguageChoice{Override: language("Vietnamese")}},
+		{name: "auto, then a default", made: auto, now: LanguageChoice{Default: language("vi")}},
+		{name: "fixed, then the same", made: fixed, now: LanguageChoice{Override: language("VI")}, want: true},
+		{name: "fixed by override, then by default", made: fixed, now: LanguageChoice{Default: language("vi")}, want: true},
+		{name: "fixed, then another", made: fixed, now: LanguageChoice{Override: language("en")}},
 		{name: "fixed, then nothing", made: fixed},
 		{name: "file both times", made: fromFile, want: true},
-		{name: "file, then a flag", made: fromFile, now: LanguageInput{Flag: "auto"}},
+		{name: "file, then an override", made: fromFile, now: LanguageChoice{Override: language("auto")}},
 		{name: "base moved, file added", made: auto, base: moved, config: "language: vi\n"},
 		{name: "base moved, file the same", made: fromFile, base: moved, config: "language: vi\n", want: true},
 		{name: "base moved, file dropped the key", made: fromFile, base: moved, config: "companions: []\n"},
@@ -421,7 +421,7 @@ func TestLocalPostEarlierRoundInAnotherLanguage(t *testing.T) {
 		{"id": 11, "in_reply_to_id": 10, "user": map[string]any{"login": "dev"}, "body": "đã sửa"},
 	}
 	g.head = lpSHA2
-	p.Lang = LanguageInput{Flag: "en"}
+	p.Lang = LanguageChoice{Override: language("en")}
 	plan := lpPlan(t, p, lpSHA2)
 	wantEq(t, "round", plan.Round, 2)
 	wantEq(t, "warnings", len(plan.Warnings), 0)

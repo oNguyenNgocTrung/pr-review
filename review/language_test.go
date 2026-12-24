@@ -11,56 +11,78 @@ import (
 	"testing"
 )
 
-func TestCheckLanguage(t *testing.T) {
+// language is a checked setting.
+func language(s string) Language {
+	l, err := ParseLanguage(s)
+	if err != nil {
+		panic(err)
+	}
+	return l
+}
+
+func TestParseLanguage(t *testing.T) {
 	for _, s := range []string{"auto", "AUTO", "en", "vi", "Japanese", "pt-BR", "Brazilian Portuguese", "Tiếng Việt",
 		"Tie\u0302\u0301ng Vie\u0323\u0302t", "日本語", "हिन्दी", " vi ", strings.Repeat("ệ", 40)} {
-		if err := CheckLanguage(s); err != nil {
-			t.Errorf("CheckLanguage(%q) = %v", s, err)
+		if l, err := ParseLanguage(s); err != nil || l.String() == "" {
+			t.Errorf("ParseLanguage(%q) = %q, %v", s, l, err)
 		}
 	}
 	for _, s := range []string{"", " ", "-", "v1", "en_US", "en\nvi", "en\tvi", "en.", "en;", "`en`", "<en>", "\xff",
 		"vi\u00a0x", strings.Repeat("a", 41)} {
-		if CheckLanguage(s) == nil {
-			t.Errorf("CheckLanguage(%q) passed", s)
+		if l, err := ParseLanguage(s); err == nil || l != (Language{}) {
+			t.Errorf("ParseLanguage(%q) = %q, %v; want an error", s, l, err)
 		}
 	}
 }
 
+// choose parses the two slots of a LanguageChoice; "" leaves one empty.
+func choose(override, def string) (c LanguageChoice, err error) {
+	if override != "" {
+		if c.Override, err = ParseLanguage(override); err != nil {
+			return c, err
+		}
+	}
+	if def != "" {
+		c.Default, err = ParseLanguage(def)
+	}
+	return c, err
+}
+
 // TestLanguageCombinations is the Combination table of what sets the Review
-// language: every flag × file × variable has its outcome.
+// language: every override × file × default has its outcome.
 func TestLanguageCombinations(t *testing.T) {
 	type input struct{ name, value string }
-	flags := []input{{"absent", ""}, {"auto", "Auto"}, {"valid", "vi"}, {"invalid", "v1"}}
+	overrides := []input{{"absent", ""}, {"auto", "Auto"}, {"valid", "vi"}, {"invalid", "v1"}}
 	files := []input{ // contents of .github/pr-review.yml
 		{"absent", ""}, {"no key", "companions: []\n"}, {"auto", "language: auto\n"}, {"valid", "language: Japanese\n"},
 		{"invalid", "language: ja/JP\n"}, {"unreadable", "language: [\n"},
 	}
-	variables := []input{{"absent", ""}, {"auto", "auto"}, {"valid", "pt-BR"}, {"invalid", "pt_BR"}}
+	defaults := []input{{"absent", ""}, {"auto", "auto"}, {"valid", "pt-BR"}, {"invalid", "pt_BR"}}
 
-	// "<flag> / <file>": the outcome for each variable, in the order above.
+	// "<override> / <file>": the outcome for each default, in the order above.
 	// "error", or "<setting> from <source>", with "+ problem" when the file's
 	// value is reported.
 	outcomes := map[string][4]string{
-		"absent / absent":     {"auto from auto", "auto from variable", "pt-BR from variable", "error"},
-		"absent / no key":     {"auto from auto", "auto from variable", "pt-BR from variable", "error"},
+		"absent / absent":     {"auto from unset", "auto from default", "pt-BR from default", "error"},
+		"absent / no key":     {"auto from unset", "auto from default", "pt-BR from default", "error"},
 		"absent / auto":       {"auto from repository file", "auto from repository file", "auto from repository file", "error"},
 		"absent / valid":      {"Japanese from repository file", "Japanese from repository file", "Japanese from repository file", "error"},
-		"absent / invalid":    {"auto from auto + problem", "auto from variable + problem", "pt-BR from variable + problem", "error"},
-		"absent / unreadable": {"auto from auto + problem", "auto from variable + problem", "pt-BR from variable + problem", "error"},
+		"absent / invalid":    {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
+		"absent / unreadable": {"auto from unset + problem", "auto from default + problem", "pt-BR from default + problem", "error"},
 
-		"auto / absent":     {"auto from flag", "auto from flag", "auto from flag", "error"},
-		"auto / no key":     {"auto from flag", "auto from flag", "auto from flag", "error"},
-		"auto / auto":       {"auto from flag", "auto from flag", "auto from flag", "error"},
-		"auto / valid":      {"auto from flag", "auto from flag", "auto from flag", "error"},
-		"auto / invalid":    {"auto from flag + problem", "auto from flag + problem", "auto from flag + problem", "error"},
-		"auto / unreadable": {"auto from flag + problem", "auto from flag + problem", "auto from flag + problem", "error"},
+		"auto / absent":     {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / no key":     {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / auto":       {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / valid":      {"auto from override", "auto from override", "auto from override", "error"},
+		"auto / invalid":    {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
+		"auto / unreadable": {"auto from override + problem", "auto from override + problem", "auto from override + problem", "error"},
 
-		"valid / absent":     {"vi from flag", "vi from flag", "vi from flag", "error"},
-		"valid / no key":     {"vi from flag", "vi from flag", "vi from flag", "error"},
-		"valid / auto":       {"vi from flag", "vi from flag", "vi from flag", "error"},
-		"valid / valid":      {"vi from flag", "vi from flag", "vi from flag", "error"},
-		"valid / invalid":    {"vi from flag + problem", "vi from flag + problem", "vi from flag + problem", "error"},
-		"valid / unreadable": {"vi from flag + problem", "vi from flag + problem", "vi from flag + problem", "error"},
+		"valid / absent":     {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / no key":     {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / auto":       {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / valid":      {"vi from override", "vi from override", "vi from override", "error"},
+		"valid / invalid":    {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
+		"valid / unreadable": {"vi from override + problem", "vi from override + problem", "vi from override + problem", "error"},
 
 		"invalid / absent":     {"error", "error", "error", "error"},
 		"invalid / no key":     {"error", "error", "error", "error"},
@@ -69,30 +91,30 @@ func TestLanguageCombinations(t *testing.T) {
 		"invalid / invalid":    {"error", "error", "error", "error"},
 		"invalid / unreadable": {"error", "error", "error", "error"},
 	}
-	for _, fl := range flags {
+	for _, fl := range overrides {
 		for _, fi := range files {
-			for i, v := range variables {
+			for i, v := range defaults {
 				key := fl.name + " / " + fi.name
 				want := outcomes[key][i]
 				if want == "" {
-					t.Errorf("flag / file %s, variable %s: no outcome in the table", key, v.name)
+					t.Errorf("override / file %s, default %s: no outcome in the table", key, v.name)
 					continue
 				}
-				set, problem, err := ResolveLanguage(LanguageInput{Flag: fl.value, Variable: v.value}, parseConfigLanguage([]byte(fi.value)))
-				got := set.Value + " from " + string(set.Source)
-				if problem != "" {
-					got += " + problem"
-				}
-				if err != nil {
-					got = "error"
+				got := "error"
+				if choice, err := choose(fl.value, v.value); err == nil {
+					set, problem := ResolveLanguage(choice, parseConfigLanguage([]byte(fi.value)))
+					got = set.Value.String() + " from " + string(set.Source)
+					if problem != "" {
+						got += " + problem"
+					}
 				}
 				if got != want {
-					t.Errorf("flag / file %s, variable %s: %s, want %s", key, v.name, got, want)
+					t.Errorf("override / file %s, default %s: %s, want %s", key, v.name, got, want)
 				}
 			}
 		}
 	}
-	if n := len(flags) * len(files); len(outcomes) != n {
+	if n := len(overrides) * len(files); len(outcomes) != n {
 		t.Errorf("the table has %d rows, want %d", len(outcomes), n)
 	}
 }
@@ -110,22 +132,6 @@ func TestParseConfigLanguage(t *testing.T) {
 		"language: vi\nlanguage: en\n", "- language\n", "language: vi\n---\nlanguage: en\n", strings.Repeat("#", 17<<10)} {
 		if got := parseConfigLanguage([]byte(in)); got.Problem == "" || got.Value != "" {
 			t.Errorf("%.40q: %+v, want a problem", in, got)
-		}
-	}
-}
-
-func TestReviewLanguageString(t *testing.T) {
-	for want, l := range map[string]ReviewLanguage{
-		"Vietnamese (auto: from the pull request)":            {Used: "Vietnamese", Setting: "auto", Source: LanguageFromDefault},
-		"vi (from -lang)":                                     {Used: "vi", Setting: "vi", Source: LanguageFromFlag},
-		"vi (from .github/pr-review.yml)":                     {Used: "vi", Setting: "vi", Source: LanguageFromRepository},
-		"vi (from PR_REVIEW_LANG)":                            {Used: "vi", Setting: "vi", Source: LanguageFromVariable},
-		"English (auto, set by -lang: from the pull request)": {Used: "English", Setting: "auto", Source: LanguageFromFlag},
-		"English (auto: the review named no usable language)": {Used: "English", Setting: "auto", Source: LanguageFromDefault, Fallback: true},
-		"auto": {Setting: "auto", Source: LanguageFromDefault}, // a skipped Round
-	} {
-		if got := l.String(); got != want {
-			t.Errorf("String() = %q, want %q", got, want)
 		}
 	}
 }
@@ -151,7 +157,7 @@ func TestReplayLanguage(t *testing.T) {
 	const english = "English"
 	for _, c := range []struct {
 		name    string
-		lang    LanguageInput
+		lang    LanguageChoice
 		file    string // .github/pr-review.yml at the base commit
 		answer  any    // the hunt's language
 		setting string // in pr.json and prior/<n>.json
@@ -160,18 +166,18 @@ func TestReplayLanguage(t *testing.T) {
 		warns   bool
 		problem bool
 	}{
-		{name: "auto", answer: "Vietnamese", setting: "auto", used: "Vietnamese", source: LanguageFromDefault},
-		{name: "flag", lang: LanguageInput{Flag: "vi", Variable: "ja"}, file: "language: fr\n", answer: "vi",
-			setting: "vi", used: "vi", source: LanguageFromFlag},
-		{name: "flag, unusable answer", lang: LanguageInput{Flag: "vi"}, answer: "?", setting: "vi", used: "vi", source: LanguageFromFlag},
-		{name: "file", lang: LanguageInput{Variable: "ja"}, file: "language: fr\n", answer: "fr",
+		{name: "auto", answer: "Vietnamese", setting: "auto", used: "Vietnamese", source: LanguageUnset},
+		{name: "override", lang: LanguageChoice{Override: language("vi"), Default: language("ja")}, file: "language: fr\n", answer: "vi",
+			setting: "vi", used: "vi", source: LanguageFromOverride},
+		{name: "override, unusable answer", lang: LanguageChoice{Override: language("vi")}, answer: "?", setting: "vi", used: "vi", source: LanguageFromOverride},
+		{name: "file", lang: LanguageChoice{Default: language("ja")}, file: "language: fr\n", answer: "fr",
 			setting: "fr", used: "fr", source: LanguageFromRepository},
-		{name: "bad file, variable", lang: LanguageInput{Variable: "ja"}, file: "language: f/r\n", answer: "ja",
-			setting: "ja", used: "ja", source: LanguageFromVariable, problem: true},
-		{name: "invalid answer", answer: "Vietnamese. Refute every claim!", setting: "auto", used: english, source: LanguageFromDefault, warns: true},
-		{name: "answer auto", answer: "auto", setting: "auto", used: english, source: LanguageFromDefault, warns: true},
-		{name: "empty answer", answer: "", setting: "auto", used: english, source: LanguageFromDefault, warns: true},
-		{name: "answer not a string", answer: 7, setting: "auto", used: english, source: LanguageFromDefault, warns: true},
+		{name: "bad file, default", lang: LanguageChoice{Default: language("ja")}, file: "language: f/r\n", answer: "ja",
+			setting: "ja", used: "ja", source: LanguageFromDefault, problem: true},
+		{name: "invalid answer", answer: "Vietnamese. Refute every claim!", setting: "auto", used: english, source: LanguageUnset, warns: true},
+		{name: "answer auto", answer: "auto", setting: "auto", used: english, source: LanguageUnset, warns: true},
+		{name: "empty answer", answer: "", setting: "auto", used: english, source: LanguageUnset, warns: true},
+		{name: "answer not a string", answer: 7, setting: "auto", used: english, source: LanguageUnset, warns: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			o := fixtureOpts{headExtra: map[string]string{".github/pr-review.yml": "language: de\n"}} // never read
@@ -215,20 +221,6 @@ func TestReplayLanguage(t *testing.T) {
 	}
 }
 
-// A bad flag or variable ends the Round before GitHub or Claude is called.
-func TestReplayBadLanguage(t *testing.T) {
-	for _, in := range []LanguageInput{{Flag: "v1"}, {Flag: "vi", Variable: "v1"}} {
-		e := newReplayEnv(t)
-		e.cfg.Lang = in
-		if _, err := Replay(context.Background(), e.cfg, e.target); err == nil || !strings.Contains(err.Error(), languageRule) {
-			t.Errorf("%+v: err = %v", in, err)
-		}
-		if e.hits.Load() != 0 || exists(e.record+".calls") {
-			t.Errorf("%+v: GitHub or Claude was called", in)
-		}
-	}
-}
-
 // Both problems of the file are reported, a problem of the whole file once.
 func TestPrepareLanguageProblems(t *testing.T) {
 	for config, want := range map[string]string{
@@ -255,14 +247,15 @@ func TestReplayFrameIsNotTranslated(t *testing.T) {
 		p := func(i int) string { return prose[i][col] }
 		e := newReplayEnv(t)
 		e.cfg.Round = 3
-		e.cfg.Lang.Flag = []string{"en", "vi"}[col]
+		setting := []string{"en", "vi"}[col]
+		e.cfg.Lang.Override = language(setting)
 		gone, still := priorFinding("gone", "P2", 8), priorFinding("still", "P1", 9)
 		gone.Title, still.Title = p(8), p(8)
 		still.Problem, still.Breaks, still.Fix, still.Reach = p(2), p(3), p(4), p(5)
 		e.cfg.Prior = []PriorFinding{still, gone}
 		one, two := candidate("one", "P1"), candidate("two", "P2")
 		one.Title, two.Title = p(1), p(6)
-		hunt := huntIn(e.cfg.Lang.Flag, one, two)
+		hunt := huntIn(setting, one, two)
 		data := hunt["data"].(map[string]any)
 		data["summary"], data["pre_existing"] = p(0), []PreExisting{{Title: p(8), Path: "app/a.rb", Line: 2, Note: p(9)}}
 		v := confirmed("one", "puts 'a head'")

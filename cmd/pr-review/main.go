@@ -193,7 +193,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *post && roundSet {
 		return bad(stderr, "-post picks the Round itself; leave out -round")
 	}
-	language, err := languageInput(*lang, set["lang"])
+	language, err := languageChoice(*lang, set["lang"], os.Getenv("PR_REVIEW_LANG"))
 	if err != nil {
 		return bad(stderr, err.Error())
 	}
@@ -246,7 +246,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 			if saved != nil {
 				fmt.Fprintf(stdout, "saved     %s: posting it, no new review\n", saved.JSONOut)
-				fmt.Fprintf(stdout, "language  %s\n", saved.Language)
+				fmt.Fprintf(stdout, "language  %s\n", languageText(saved.Language))
 				return postReview(ctx, poster, plan, *saved, *observe, stdout, stderr)
 			}
 		}
@@ -319,7 +319,7 @@ func postReview(ctx context.Context, p review.LocalPoster, plan review.PostPlan,
 func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 	if res.Skipped != "" {
 		fmt.Fprintf(stdout, "target    %s\n", res.Target)
-		fmt.Fprintf(stdout, "language  %s\n", res.Language)
+		fmt.Fprintf(stdout, "language  %s\n", languageText(res.Language))
 		fmt.Fprintf(stdout, "skipped   %s: no review\n", res.Skipped)
 		fmt.Fprintf(stdout, "timing    %s\n", res.Timing)
 		fmt.Fprintf(stdout, "context   %s\n", res.Context)
@@ -337,7 +337,7 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 	}
 	p0, p1, p2 := review.Count(res.Open)
 	fmt.Fprintf(stdout, "target    %s\n", res.Target)
-	fmt.Fprintf(stdout, "language  %s\n", res.Language)
+	fmt.Fprintf(stdout, "language  %s\n", languageText(res.Language))
 	fmt.Fprintf(stdout, "score     %d/5\n", res.Score)
 	fmt.Fprintf(stdout, "diff      %d parts, %d not read\n", res.DiffParts, len(res.DiffPartsUnread))
 	fmt.Fprintf(stdout, "gate      %s\n", gate)

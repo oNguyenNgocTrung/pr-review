@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
+	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
 const pr7URL = "https://github.com/acme/app/pull/7"
@@ -113,5 +114,21 @@ func TestPostTheSavedLanguageOnly(t *testing.T) {
 				t.Errorf("%d calls to claude, want %d", n, c.calls)
 			}
 		})
+	}
+}
+
+func TestLanguageText(t *testing.T) {
+	for want, l := range map[string]review.ReviewLanguage{
+		"Vietnamese (auto: from the pull request)":            {Used: "Vietnamese", Setting: "auto", Source: review.LanguageUnset},
+		"vi (from -lang)":                                     {Used: "vi", Setting: "vi", Source: review.LanguageFromOverride},
+		"vi (from .github/pr-review.yml)":                     {Used: "vi", Setting: "vi", Source: review.LanguageFromRepository},
+		"vi (from PR_REVIEW_LANG)":                            {Used: "vi", Setting: "vi", Source: review.LanguageFromDefault},
+		"English (auto, set by -lang: from the pull request)": {Used: "English", Setting: "auto", Source: review.LanguageFromOverride},
+		"English (auto: the review named no usable language)": {Used: "English", Setting: "auto", Source: review.LanguageUnset, Fallback: true},
+		"auto": {Setting: "auto", Source: review.LanguageUnset}, // a skipped Round
+	} {
+		if got := languageText(l); got != want {
+			t.Errorf("languageText = %q, want %q", got, want)
+		}
 	}
 }

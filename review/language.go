@@ -1,7 +1,6 @@
 package review
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"unicode"
@@ -21,24 +20,49 @@ const fallbackLanguage = "English"
 // maxLanguageChars is the most characters of a language name or code.
 const maxLanguageChars = 40
 
-// languageRule says what CheckLanguage accepts.
+// languageRule says what ParseLanguage accepts.
 const languageRule = "must be auto or the name or code of a language: 1 to 40 letters, spaces and hyphens"
+
+// Language is a checked setting: AutoLanguage, or what can be the name or code
+// of a language. Only ParseLanguage makes one; the zero Language is none.
+type Language struct{ s string }
+
+func (l Language) String() string { return l.s }
+
+// ParseLanguage checks s: AutoLanguage, in any letter case, or 1 to 40
+// characters, all letters of any script (with their combining marks), spaces
+// or hyphens, at least one of them a letter. Spaces around s are dropped.
+func ParseLanguage(s string) (Language, error) {
+	t := strings.Trim(s, " ")
+	ok := utf8.ValidString(t) && utf8.RuneCountInString(t) <= maxLanguageChars && strings.ContainsFunc(t, unicode.IsLetter)
+	for _, r := range t {
+		ok = ok && (unicode.IsLetter(r) || unicode.IsMark(r) || r == ' ' || r == '-')
+	}
+	if !ok {
+		return Language{}, fmt.Errorf("language %.60q %s", s, languageRule)
+	}
+	if strings.EqualFold(t, AutoLanguage) {
+		t = AutoLanguage
+	}
+	return Language{t}, nil
+}
+
+// LanguageChoice is what the caller asks for, around what the reviewed
+// repository's file says: Override comes before the file, Default after it.
+// A zero Language leaves its slot empty.
+type LanguageChoice struct {
+	Override, Default Language
+}
 
 // LanguageSource says what decided the setting of the Review language.
 type LanguageSource string
 
 const (
-	LanguageFromFlag       LanguageSource = "flag"
+	LanguageFromOverride   LanguageSource = "override" // LanguageChoice.Override
 	LanguageFromRepository LanguageSource = "repository file"
-	LanguageFromVariable   LanguageSource = "variable"
-	LanguageFromDefault    LanguageSource = "auto" // no source set one
+	LanguageFromDefault    LanguageSource = "default" // LanguageChoice.Default
+	LanguageUnset          LanguageSource = "unset"   // none did: AutoLanguage
 )
-
-// LanguageInput is what the person running the tool asked for: the raw values
-// of the -lang flag and the PR_REVIEW_LANG variable, "" when not given.
-type LanguageInput struct {
-	Flag, Variable string
-}
 
 // FileLanguage is language: in the reviewed repository's
 // .github/pr-review.yml at the base commit. Value is "" when the file or the
@@ -48,15 +72,13 @@ type FileLanguage struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-// LanguageSetting is a resolved setting: AutoLanguage or a language, and what
-// decided it.
+// LanguageSetting is a resolved setting and what decided it.
 type LanguageSetting struct {
-	Value  string
+	Value  Language
 	Source LanguageSource
 }
 
-// ReviewLanguage is the Review language of a finished Round. Its String is
-// the text to print for the user.
+// ReviewLanguage is the Review language of a finished Round.
 type ReviewLanguage struct {
 	// Used is the language the Review is written in; "" when the Round was
 	// skipped before AutoLanguage was settled.
@@ -71,81 +93,27 @@ type ReviewLanguage struct {
 	File FileLanguage `json:"file"`
 }
 
-// String is like "Vietnamese (auto: from the pull request)" or
-// "vi (from -lang)".
-func (l ReviewLanguage) String() string {
-	from := map[LanguageSource]string{LanguageFromFlag: "-lang", LanguageFromRepository: companionConfigPath,
-		LanguageFromVariable: "PR_REVIEW_LANG"}[l.Source]
-	if l.Setting != AutoLanguage {
-		return l.Setting + " (from " + from + ")"
-	}
-	auto := AutoLanguage
-	if from != "" {
-		auto += ", set by " + from
-	}
-	switch {
-	case l.Used == "":
-		return auto
-	case l.Fallback:
-		return l.Used + " (" + auto + ": the review named no usable language)"
-	}
-	return l.Used + " (" + auto + ": from the pull request)"
-}
-
-// CheckLanguage returns an error unless s is AutoLanguage, in any letter
-// case, or can be the name or code of a language: 1 to 40 characters, all
-// letters of any script (with their combining marks), spaces or hyphens, at
-// least one of them a letter. Spaces around s do not count.
-func CheckLanguage(s string) error {
-	t := strings.Trim(s, " ")
-	ok := utf8.ValidString(t) && utf8.RuneCountInString(t) <= maxLanguageChars && strings.ContainsFunc(t, unicode.IsLetter)
-	for _, r := range t {
-		ok = ok && (unicode.IsLetter(r) || unicode.IsMark(r) || r == ' ' || r == '-')
-	}
-	if !ok {
-		return fmt.Errorf("language %.60q %s", s, languageRule)
-	}
-	return nil
-}
-
-// ResolveLanguage picks the setting of the Review language. The first source
-// that gives one wins: the flag, the repository's file, the variable;
-// otherwise it is AutoLanguage. AutoLanguage given by a source is a setting
-// like any other. A bad flag or variable is an error, even when another
-// source would decide. A bad file is passed over; problem says what is wrong
-// with it, whichever source decides.
-func ResolveLanguage(in LanguageInput, file FileLanguage) (set LanguageSetting, problem string, err error) {
-	if in.Flag != "" {
-		if err := CheckLanguage(in.Flag); err != nil {
-			return LanguageSetting{}, "", fmt.Errorf("-lang: %w", err)
+// ResolveLanguage picks the setting of the Review language: the first given
+// of choice.Override, the repository's file and choice.Default, otherwise
+// AutoLanguage. AutoLanguage given by one of them is a setting like any
+// other. A bad file is passed over; problem says what is wrong with it,
+// whichever decides.
+func ResolveLanguage(choice LanguageChoice, file FileLanguage) (set LanguageSetting, problem string) {
+	var inFile Language
+	problem = file.Problem
+	if problem == "" && file.Value != "" {
+		var err error
+		if inFile, err = ParseLanguage(file.Value); err != nil {
+			problem = companionConfigPath + ": language " + languageRule
 		}
 	}
-	if in.Variable != "" {
-		if err := CheckLanguage(in.Variable); err != nil {
-			return LanguageSetting{}, "", fmt.Errorf("PR_REVIEW_LANG: %w", err)
+	for _, s := range []LanguageSetting{{choice.Override, LanguageFromOverride}, {inFile, LanguageFromRepository},
+		{choice.Default, LanguageFromDefault}} {
+		if s.Value != (Language{}) {
+			return s, problem
 		}
 	}
-	problem, value := file.Problem, file.Value
-	if problem == "" && value != "" && CheckLanguage(value) != nil {
-		problem = companionConfigPath + ": language " + languageRule
-	}
-	if problem != "" {
-		value = ""
-	}
-	for _, s := range []LanguageSetting{
-		{in.Flag, LanguageFromFlag}, {value, LanguageFromRepository}, {in.Variable, LanguageFromVariable},
-		{AutoLanguage, LanguageFromDefault},
-	} {
-		if s.Value == "" {
-			continue
-		}
-		s.Value = strings.Trim(s.Value, " ")
-		if strings.EqualFold(s.Value, AutoLanguage) {
-			s.Value = AutoLanguage
-		}
-		return s, problem, nil
-	}
-	return LanguageSetting{}, problem, errors.New("review: no language") // not reached
+	return LanguageSetting{Language{AutoLanguage}, LanguageUnset}, problem
 }
 
 // parseConfigLanguage reads language: from a .github/pr-review.yml file. A
@@ -179,17 +147,19 @@ func parseConfigLanguage(b []byte) FileLanguage {
 
 // usedLanguage is the Review language of a Round with the setting set, whose
 // hunt call says it wrote in answered. A fixed setting is used as it is.
-// Under AutoLanguage the answer counts only when it passes CheckLanguage and
-// names a language; otherwise the Round uses English and warning says so.
+// Under AutoLanguage the answer counts only when ParseLanguage accepts it and
+// it names a language; otherwise the Round uses English and warning says so.
 func usedLanguage(set LanguageSetting, file FileLanguage, answered string) (l ReviewLanguage, warning string) {
-	l = ReviewLanguage{Used: set.Value, Setting: set.Value, Source: set.Source, File: file}
-	if set.Value != AutoLanguage {
+	setting := set.Value.String()
+	l = ReviewLanguage{Used: setting, Setting: setting, Source: set.Source, File: file}
+	if setting != AutoLanguage {
 		return l, ""
 	}
-	l.Used = strings.Trim(answered, " ")
-	if CheckLanguage(l.Used) != nil || strings.EqualFold(l.Used, AutoLanguage) {
+	named, err := ParseLanguage(answered)
+	if err != nil || named.String() == AutoLanguage {
 		l.Used, l.Fallback = fallbackLanguage, true
 		return l, fmt.Sprintf("the hunt named no usable language (%.60q): using %s", answered, fallbackLanguage)
 	}
+	l.Used = named.String()
 	return l, ""
 }

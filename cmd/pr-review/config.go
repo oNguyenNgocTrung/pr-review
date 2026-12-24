@@ -101,15 +101,42 @@ func usagePausePercent() (float64, error) {
 	return p, nil
 }
 
-// languageInput is what -lang and PR_REVIEW_LANG ask for, both checked. -lang
-// given but empty is an error; PR_REVIEW_LANG empty is not set.
-func languageInput(flag string, flagSet bool) (review.LanguageInput, error) {
-	in := review.LanguageInput{Flag: flag, Variable: os.Getenv("PR_REVIEW_LANG")}
-	if flagSet && flag == "" {
-		return in, fmt.Errorf("-lang: %w", review.CheckLanguage(flag))
+// languageChoice is what -lang (given when flagSet) and PR_REVIEW_LANG ask
+// for: the flag comes before the reviewed repository's file, the variable
+// after it. -lang given but empty is an error; an empty variable is not set.
+func languageChoice(flag string, flagSet bool, variable string) (c review.LanguageChoice, err error) {
+	if flagSet {
+		if c.Override, err = review.ParseLanguage(flag); err != nil {
+			return c, fmt.Errorf("-lang: %w", err)
+		}
 	}
-	_, _, err := review.ResolveLanguage(in, review.FileLanguage{})
-	return in, err
+	if variable != "" {
+		if c.Default, err = review.ParseLanguage(variable); err != nil {
+			return c, fmt.Errorf("PR_REVIEW_LANG: %w", err)
+		}
+	}
+	return c, nil
+}
+
+// languageText is what the language line prints, like
+// "Vietnamese (auto: from the pull request)" or "vi (from -lang)".
+func languageText(l review.ReviewLanguage) string {
+	from := map[review.LanguageSource]string{review.LanguageFromOverride: "-lang",
+		review.LanguageFromRepository: ".github/pr-review.yml", review.LanguageFromDefault: "PR_REVIEW_LANG"}[l.Source]
+	if l.Setting != review.AutoLanguage {
+		return l.Setting + " (from " + from + ")"
+	}
+	auto := review.AutoLanguage
+	if from != "" {
+		auto += ", set by " + from
+	}
+	switch {
+	case l.Used == "":
+		return auto // a skipped Round
+	case l.Fallback:
+		return l.Used + " (" + auto + ": the review named no usable language)"
+	}
+	return l.Used + " (" + auto + ": from the pull request)"
 }
 
 // names splits a comma-separated list, keeping each entry's letter case.
