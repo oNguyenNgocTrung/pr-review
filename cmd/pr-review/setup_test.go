@@ -84,3 +84,19 @@ func script(t *testing.T, name, body string) string {
 	}
 	return p
 }
+
+// pathWith is a PATH that holds only the named programs of the current one.
+func pathWith(t *testing.T, programs ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range programs {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(p, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}

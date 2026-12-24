@@ -9,7 +9,7 @@
 // https://github.com/acme/app/pull/12, or -repo <owner>/<repo> -pr <n>. Flags
 // may come before or after the URL.
 //
-// run -post posts the Review on the pull request as GH_TOKEN's user (see
+// run -post posts the Review on the pull request as the token's user (see
 // review.LocalPoster). It picks the Round itself, so it excludes -round, and a
 // commit it already reviewed gets nothing. A result saved by an earlier run of
 // the same commit is posted without calling Claude again, unless companions
@@ -24,7 +24,10 @@
 // repacks every mirror (review.Mirror.Repack). It needs no token and
 // reaches no network.
 //
-// Environment: GH_TOKEN (required by run and cases), CLAUDE_BIN (default
+// run and cases call GitHub with GH_TOKEN when it is set, otherwise with the
+// token of the gh login (gh auth token).
+//
+// Environment: GH_TOKEN, CLAUDE_BIN (default
 // claude), PR_REVIEW_PROMPTS_DIR (a folder with SKILL.md, verify.md, recheck.md
 // and lessons.md, used instead of the built-in prompts), PR_REVIEW_MODEL_HUNT,
 // PR_REVIEW_MODEL_VERIFY, PR_REVIEW_REPOS (comma-separated <owner>/<repo> or
@@ -42,7 +45,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -63,7 +65,8 @@ const usage = `usage:
 
 run also takes -repo <owner>/<repo> -pr <n> instead of the URL.
 
-environment: GH_TOKEN (required by run and cases), CLAUDE_BIN (default claude),
+environment: GH_TOKEN (for run and cases; not set, they use the token of the gh
+login), CLAUDE_BIN (default claude),
 PR_REVIEW_PROMPTS_DIR (instead of the built-in prompts),
 PR_REVIEW_MODEL_HUNT, PR_REVIEW_MODEL_VERIFY,
 PR_REVIEW_REPOS (comma-separated <owner>/<repo> or <owner>/*, repositories that
@@ -122,14 +125,6 @@ func splitRepo(s string) (owner, repo string, ok bool) {
 	return t.Owner, t.Repo, err == nil
 }
 
-func client() (review.Client, error) {
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		return review.Client{}, errors.New("GH_TOKEN is not set")
-	}
-	return review.Client{Token: token, BaseURL: githubAPI}, nil
-}
-
 // githubAPI ("" is the real one) and remoteBase are replaced by tests.
 var githubAPI, remoteBase = "", "https://github.com"
 
@@ -144,7 +139,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	work := fs.String("work", "./data/replay/work", "work directory for Workspaces")
 	mirror := fs.String("mirror", "./data/replay/mirrors", "directory of the repositories' bare mirrors")
 	keep := fs.Bool("keep", false, "keep the Workspace after the Round")
-	post := fs.Bool("post", false, "post the Review on the pull request as GH_TOKEN's user")
+	post := fs.Bool("post", false, "post the Review on the pull request as the token's user")
 	var companions []review.CompanionSpec
 	fs.Func("companion", "companion repository <owner>/<repo>:<path> (repeatable)", func(v string) error {
 		c, err := review.ParseCompanionFlag(v)
@@ -175,7 +170,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *post && roundSet {
 		return bad(stderr, "-post picks the Round itself; leave out -round")
 	}
-	c, err := client()
+	c, err := client(ctx)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -383,7 +378,7 @@ func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			return bad(stderr, "-since must be YYYY-MM-DD")
 		}
 	}
-	c, err := client()
+	c, err := client(ctx)
 	if err != nil {
 		return fail(stderr, err)
 	}
