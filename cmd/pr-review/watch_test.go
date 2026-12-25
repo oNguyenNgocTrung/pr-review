@@ -330,7 +330,7 @@ func TestWatchStopsAtTheRoundLimit(t *testing.T) {
 	}
 }
 
-// With -post, a head that already has a Review is skipped, also at the start,
+// With -post, a head that already has a Review gets no Round, also at the start,
 // and the next Round rechecks what the one before posted.
 func TestWatchPosts(t *testing.T) {
 	f, c := watchable(t)
@@ -675,6 +675,8 @@ func TestWatchKnowsEveryResult(t *testing.T) {
 		outdated:        {"abcdef0: Round 3 done, not posted: the pull request has changed, 2s", "abcdef0: the pull request has changed, no Round", meaning{askAgain: true}},
 		usageLimit:      {"abcdef0: Round 3 ended at a Claude usage limit, 2s", "abcdef0: a Claude usage limit, no Round", meaning{ends: "x", headDone: true, tellErr: true}},
 		unreachable:     {"abcdef0: Round 3 failed, 2s", "abcdef0: no Round yet", meaning{retry: true}},
+		unposted:        {"abcdef0: Round 3 failed, 2s", "abcdef0: its saved Review is not posted yet, no Round", meaning{retry: true}},
+		postFailed:      {"abcdef0: Round 3 failed, 2s", "abcdef0: its saved Review could not be posted, no Round", meaning{headDone: true, failure: true, tellErr: true}},
 		failed:          {"abcdef0: Round 3 failed, 2s", "abcdef0: failed, no Round", meaning{headDone: true, failure: true, tellErr: true}},
 	}
 	for r := range results {
@@ -700,7 +702,7 @@ func TestWatchKnowsEveryResult(t *testing.T) {
 	}
 }
 
-// GitHub failing before a Round starts does not take the turn of the head: it is
+// GitHub failing before a Round starts does not cost the head its Round: it is
 // tried again with the next poll.
 func TestWatchTriesAHeadAgainAfterAGitHubFailure(t *testing.T) {
 	f, c := watchable(t)
@@ -758,7 +760,7 @@ func TestWatchOfAHeadThatNeverGetsARound(t *testing.T) {
 	}
 }
 
-// A push takes the turn of a head that waits for GitHub.
+// A push replaces a head that waits for GitHub.
 func TestWatchOfAPushWhileAHeadWaitsForGitHub(t *testing.T) {
 	f, c := watchable(t)
 	f.mayPost, f.loginStatus = true, 502
@@ -780,10 +782,59 @@ func TestWatchPostsASavedReviewAgain(t *testing.T) {
 	if code, out := command("run", pr7URL); code != 0 {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
-	f.mayPost, f.badPosts = true, 1
-	code, _, stderr := c.watching("-post")
-	if lines := watchLines(stderr); code != 0 || len(f.reviews()) != 1 || lines[3] != f.head[:7]+": its saved Review is posted, no Round" {
-		t.Errorf("code %d, %d Reviews:\n%s", code, len(f.reviews()), stderr)
+	f.mayPost, f.badPosts = true, 2
+	code, stdout, stderr := c.watching("-post")
+	if code != 0 || len(f.reviews()) != 1 || strings.Count(stdout, "saved     ") != 1 || strings.Count(stdout, "language  ") != 1 {
+		t.Errorf("code %d, %d Reviews:\n%s%s", code, len(f.reviews()), stdout, stderr)
+	}
+	wantLines(t, stderr,
+		"GitHub could not be reached at 12:00:00, trying again every 1m0s: status 502:",
+		f.head[:7]+": its saved Review is not posted yet, no Round",
+		"GitHub answers again after 2m0s",
+		f.head[:7]+": its saved Review is posted, no Round",
+		"waiting for a push since 12:02:00, for at most 30m0s",
+		"stopped after 0 Rounds: nothing was pushed for 30m0s")
+}
+
+// A saved Review that never gets posted is not said to be missing, neither when
+// GitHub is down nor when it refuses the post.
+func TestWatchOfASavedReviewThatIsNotPosted(t *testing.T) {
+	for status, want := range map[int][]string{
+		502: {"GitHub could not be reached at 12:00:00, trying again every 1m0s: status 502:",
+			"HEAD: its saved Review is not posted yet, no Round",
+			"stopped after 0 Rounds: nothing was pushed for 3m0s, and GitHub could not be reached since 12:00:00; the saved Review of HEAD is not posted"},
+		403: {"HEAD: its saved Review could not be posted, no Round",
+			"waiting for a push since 12:00:00, for at most 3m0s",
+			"stopped after 0 Rounds: nothing was pushed for 3m0s; a saved Review could not be posted"},
+	} {
+		f, c := watchable(t)
+		if code, out := command("run", pr7URL); code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		f.mayPost, f.badPosts, f.badPost = true, 100, status
+		code, _, stderr := c.watching("-post", "-idle", "3m")
+		if code != 1 || strings.Count(stderr, "error: review not posted: review: github: status ") != 1 {
+			t.Errorf("status %d: code %d:\n%s", status, code, stderr)
+		}
+		for i := range want {
+			want[i] = strings.ReplaceAll(want[i], "HEAD", f.head[:7])
+		}
+		wantLines(t, stderr, want...)
+	}
+}
+
+// A head that got no Round because of an error gets none when it comes back.
+func TestWatchOfAFailedHeadThatComesBack(t *testing.T) {
+	f, c := watchable(t)
+	first := f.head
+	f.mayPost, f.loginStatus = true, 401
+	c.between = []func(){func() { f.push(t); f.change(func() { f.loginStatus = 0 }) }, nil, func() { f.change(func() { f.head = first }) }}
+	code, stdout, stderr := c.watching("-post")
+	if got := reviewsOf(stdout); code != 1 || len(got) != 1 || got[0] == first {
+		t.Errorf("code %d, reviewed %q", code, got)
+	}
+	if want := first[:7] + " was pushed again: it got no Round because of an error, and is not tried again"; !slices.Contains(watchLines(stderr), want) {
+		t.Errorf("no line %q:\n%s", want, stderr)
 	}
 }
 
@@ -864,7 +915,7 @@ func TestWatchOfAPushThatHasAReview(t *testing.T) {
 		"waiting for a push since 12:02:00, for at most 30m0s",
 		first[:7]+" was pushed again: it already had its Round in this watch",
 		"waiting for a push since 12:04:00, for at most 30m0s",
-		reviewedHead[:7]+" was pushed again: it already had its turn in this watch",
+		reviewedHead[:7]+" was pushed again: it already has a Review",
 		"waiting for a push since 12:06:00, for at most 30m0s",
 		"stopped after 1 Round: nothing was pushed for 30m0s")
 }

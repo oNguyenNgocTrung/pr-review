@@ -36,6 +36,10 @@ const (
 	usageLimit
 	// unreachable: GitHub failed before a Round started, in a way that can pass.
 	unreachable
+	// unposted: the same, when a saved Review was to be posted.
+	unposted
+	// postFailed: a saved Review was not posted, for another reason.
+	postFailed
 	failed
 
 	results // how many there are
@@ -89,6 +93,9 @@ type rounds struct {
 	post   bool
 	stdout io.Writer
 	shown  *progress
+	// unposted is the commit whose saved Review the last run could not post but
+	// may still, so that the next one does not print again what it is.
+	unposted string
 }
 
 // run runs the Round of the commit t.SHA, and with -post posts its Review. It
@@ -114,9 +121,7 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 				return endedBy(err)
 			}
 			if saved != nil {
-				fmt.Fprintf(r.stdout, "saved     %s: posting it, no new review\n", saved.JSONOut)
-				fmt.Fprintf(r.stdout, "language  %s\n", languageText(saved.Language))
-				return r.postReview(ctx, plan, *saved)
+				return r.postSaved(ctx, plan, *saved)
 			}
 		}
 		cfg.Round = plan.Round
@@ -145,6 +150,23 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 	u := r.round(ctx, t, cfg, plan)
 	if u.round = started; started != 0 && u.result == unreachable {
 		u.result = failed // whatever made it, the Round has been
+	}
+	return u
+}
+
+// postSaved is postReview for a Review that an earlier run saved.
+func (r *rounds) postSaved(ctx context.Context, plan review.PostPlan, saved review.ReplayResult) upshot {
+	if r.unposted != plan.Target.SHA {
+		fmt.Fprintf(r.stdout, "saved     %s: posting it, no new review\n", saved.JSONOut)
+		fmt.Fprintf(r.stdout, "language  %s\n", languageText(saved.Language))
+	}
+	r.unposted = ""
+	u := r.postReview(ctx, plan, saved)
+	switch u.result {
+	case unreachable:
+		u.result, r.unposted = unposted, plan.Target.SHA
+	case failed:
+		u.result = postFailed
 	}
 	return u
 }

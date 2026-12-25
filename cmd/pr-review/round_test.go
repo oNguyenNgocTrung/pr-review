@@ -148,7 +148,8 @@ type pullRequest7 struct {
 	// the read fails the test.
 	configStatus int
 	loginStatus  int // the answer to the read of the token's user; 0: its login
-	badPosts     int // so many posts are refused with an error first
+	badPosts     int // so many posts are answered with an error first
+	badPost      int // the status of that answer; 0: 502
 	// onPost runs before the answer to a post, when set; ctx is that of the
 	// request, done once nobody waits for the answer.
 	onPost func(ctx context.Context)
@@ -299,8 +300,9 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			f.mu.Lock()
 			if f.badPosts > 0 {
 				f.badPosts--
+				status := cmp.Or(f.badPost, http.StatusBadGateway)
 				f.mu.Unlock()
-				w.WriteHeader(http.StatusBadGateway)
+				w.WriteHeader(status)
 				return
 			}
 			f.posted = append(f.posted, b.Body)
