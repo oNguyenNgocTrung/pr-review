@@ -27,13 +27,16 @@ const (
 	forbiddenTool
 	// stopped: the context of the Round was canceled.
 	stopped
+	// outdated: -post refused the commit, which is no longer the head of an open
+	// pull request. A Round may have run, and its Review is saved then.
+	outdated
 	// usageLimit: the usage check ended the Round.
 	usageLimit
 	failed
 )
 
 // outcome is how a Round ended. err says why, and is set for stopped,
-// usageLimit and failed only.
+// outdated, usageLimit and failed only.
 type outcome struct {
 	result result
 	err    error
@@ -42,11 +45,14 @@ type outcome struct {
 // ended is the outcome of a Round that err ended.
 func ended(err error) outcome {
 	var limit *review.UsageLimitError
+	var notHead *review.NotHeadError
 	switch {
 	case errors.As(err, &limit):
 		return outcome{usageLimit, err}
 	case errors.Is(err, context.Canceled):
 		return outcome{stopped, err}
+	case errors.As(err, &notHead):
+		return outcome{outdated, err}
 	}
 	return outcome{failed, err}
 }
@@ -75,8 +81,10 @@ type rounds struct {
 }
 
 // run runs the Round of the commit t.SHA, and with -post posts its Review. It
-// prints on stdout what came of it, but not the error of the outcome.
-func (r *rounds) run(ctx context.Context, t review.Target) outcome {
+// prints on stdout what came of it, but not the error of the outcome. starts is
+// given the number of the Round when one starts: it does not when the commit has
+// a Review, or a saved one is posted.
+func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int)) outcome {
 	cfg, observe := r.replay, r.replay.Observe
 	cfg.Round = max(r.number, 1)
 	var plan review.PostPlan
@@ -118,6 +126,7 @@ func (r *rounds) run(ctx context.Context, t review.Target) outcome {
 	}
 
 	cfg.Prior, cfg.Withdrawn = plan.Prior, plan.Withdrawn
+	starts(cfg.Round)
 	res, err := review.Replay(ctx, cfg, t)
 	if err != nil {
 		return ended(err)

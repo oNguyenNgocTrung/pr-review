@@ -1,7 +1,7 @@
 // pr-review reviews a pull request at one commit with Claude and writes the
 // Review to local files. It posts to GitHub only with run -post.
 //
-//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-quiet] [-lang <language>] [-companion <owner>/<repo>:<path>]...
+//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-quiet] [-watch [-idle 30m] [-max-rounds 5]] [-lang <language>] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //	pr-review doctor
@@ -42,6 +42,10 @@
 // terminal, a line every 30 seconds elsewhere. -quiet turns that off. stdout is
 // the same either way. A Round never waits for a stderr that takes no output;
 // the error run ends with does, until stderr takes it or run is interrupted.
+//
+// run -watch runs a Round on the head, then one on each new head, until the pull
+// request is merged or closed, nothing was pushed for -idle, -max-rounds Rounds
+// were started, the usage check ended a Round, or it is interrupted (see watch).
 //
 // maintain removes what Rounds and fetches left behind, older than
 // -older-than (at least 1h): Workspaces (see review.SweepWorkspaces),
@@ -87,7 +91,8 @@
 // turns it off).
 //
 // Exit code of run: 0 done, 2 when a tool outside the allowed list was used,
-// 1 on error.
+// 1 on error. With -watch: 0 when it stopped for one of the reasons above and no
+// Round failed, 1 when one did or the watch could not start, 2 as without it.
 package main
 
 import (
@@ -139,6 +144,9 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	post := fs.Bool("post", false, "post the Review on the pull request as the token's user")
 	lang := fs.String("lang", "", "Review `<language>`: auto, or a name or code such as Japanese or vi")
 	quiet := fs.Bool("quiet", false, "do not show on standard error what the Round is doing")
+	watching := fs.Bool("watch", false, "after the Round, wait for pushes and review each new head")
+	idle := fs.Duration("idle", defaultIdle, "with -watch: stop when nothing is pushed for this `<duration>`")
+	maxRounds := fs.Int("max-rounds", defaultMaxRounds, "with -watch: stop after this many Rounds, `<n>`")
 	var companions []review.CompanionSpec
 	fs.Func("companion", "load another repository as context: `<owner>/<repo>:<path>` (repeatable)", func(v string) error {
 		c, err := review.ParseCompanionFlag(v)
@@ -168,6 +176,16 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *post && set["round"] {
 		return fs.bad("-post picks the Round itself; leave out -round")
 	}
+	switch {
+	case *watching && (set["sha"] || set["round"]):
+		return fs.bad("-watch reviews each head of the pull request; leave out -sha and -round")
+	case !*watching && (set["idle"] || set["max-rounds"]):
+		return fs.bad("-idle and -max-rounds go with -watch")
+	case *idle <= 0:
+		return fs.bad("-idle must be positive")
+	case *maxRounds <= 0:
+		return fs.bad("-max-rounds must be positive")
+	}
 	language, err := languageChoice(*lang, set["lang"], st.language)
 	if err != nil {
 		return fs.bad(err.Error())
@@ -188,14 +206,14 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	t.SHA = *sha
-	if t.SHA == "" {
+	if t.SHA == "" && !*watching {
 		p, err := c.PullRequest(ctx, t)
 		if err != nil {
 			return fail(stderr, err)
 		}
 		t.SHA = p.HeadSHA
 	}
-	if _, err := review.ParseArgs(t.String()); err != nil {
+	if _, err := review.ParseArgs(t.String()); err != nil && !*watching {
 		return fs.bad("-sha must be a full 40-character lowercase commit sha")
 	}
 
@@ -234,7 +252,12 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if set["round"] {
 		r.number = *round
 	}
-	o := r.run(ctx, t)
+	if *watching {
+		w := &watch{rounds: r, target: t, idle: *idle, maxRounds: *maxRounds, clock: watchClock,
+			ask: askEvery, settle: settleTime, shown: shown, stderr: stderr}
+		return w.run(ctx)
+	}
+	o := r.run(ctx, t, func(int) {})
 	if o.err != nil {
 		fail(stderr, o.err)
 	}
