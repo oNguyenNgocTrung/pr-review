@@ -270,13 +270,15 @@ The tool works out the Round number itself. It needs the `*.posted.json` files i
 pr-review run -watch -post https://github.com/acme/app/pull/12
 ```
 
-With `-watch`, `run` reviews the pull request's head, then stays, and reviews each new head as if you had run the command again with the same flags. Leave it running in a terminal: it is not a service, and it ends with the terminal.
+With `-watch`, `run` reviews the pull request's head, then stays, and reviews each new head as if you had run the command again with the same flags. Leave it running in a terminal: it is not a service, and it ends with the terminal. To end it yourself, press Ctrl-C: when the terminal is closed during a Round, a Claude call under way can go on for a while.
 
 - It asks GitHub for the pull request every minute. A new head gets its Round once no other push has followed for a minute, so several pushes in a row get one Round.
 - A push during a Round stops that Round, whose Review nobody would read. What it has used is not given back.
 - With `-post`, each Review is posted, and the next Round rechecks its Findings. A head that already has a Review from you gets no Round. Without `-post`, each Review is saved and its path printed; the next Round does not know its Findings, because [only posted ones are rechecked](#later-rounds).
-- A head gets one Round in a watch, with `-post` and without. When a later push brings back a head that had its Round, such as a force push that undoes a commit, the watch says so and waits on. A head whose Round was stopped by a push gets a new one, and one whose Review was not posted because of a push gets it posted.
+- A head gets one Round in a watch, with `-post` and without. When a later push brings back a head that had its Round, such as a force push that undoes a commit, the watch says so and waits on. A head whose Round was stopped by a push gets a new one.
+- A head can also come back with a saved Review that a push kept from being posted. The [rules of posting](#posting) then hold as for a new `run -post`: the saved Review is posted, but when another Review was posted meanwhile, the head gets a new Round instead.
 - When GitHub cannot be reached, the watch tries again a minute later, also for the requests that come before a Round and for posting a saved Review. When a head still waits for its Round at the end of the idle time, the watch shows the last error and exits with `1`.
+- The post right after a Round is not tried again when it fails: the watch says that the Round failed. The Review stays saved, and the next `run -post` of that commit posts it without a new Round, by the [rules of posting](#posting).
 - Before a Round, only what can pass is tried again: no answer or one cut short, an error of GitHub's own (a 5xx status), or a rate limit. When GitHub refuses, for example because the token is not valid (401), or when something is wrong on your machine, such as a damaged saved result or too little free disk space, the head gets no Round. The watch shows the error, goes on, and exits with `1` at its end.
 - A head that failed, in a Round or before one, is not tried again, also when a later push brings it back. The watch waits for another head.
 - When a push or Ctrl-C cuts short the request that posts a Review, GitHub may have taken it already, and the watch says that it may have been posted. If it was, the next Round, or the next run, finds it.
