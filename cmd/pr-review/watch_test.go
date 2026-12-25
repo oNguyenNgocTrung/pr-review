@@ -673,6 +673,7 @@ func TestWatchKnowsEveryResult(t *testing.T) {
 		stopped:         {"abcdef0: Round 3 stopped, 2s", "abcdef0: stopped, no Round", meaning{}},
 		outdated:        {"abcdef0: Round 3 done, not posted: the pull request has changed, 2s", "abcdef0: the pull request has changed, no Round", meaning{askAgain: true}},
 		usageLimit:      {"abcdef0: Round 3 stopped, 2s", "abcdef0: stopped, no Round", meaning{ends: "x", headDone: true, tellErr: true}},
+		unreachable:     {"abcdef0: Round 3 failed, 2s", "abcdef0: no Round yet", meaning{retry: true}},
 		failed:          {"abcdef0: Round 3 failed, 2s", "abcdef0: failed, no Round", meaning{headDone: true, failure: true, tellErr: true}},
 	}
 	for r := range results {
@@ -696,4 +697,124 @@ func TestWatchKnowsEveryResult(t *testing.T) {
 			t.Errorf("result %d means %+v, want %+v", r, got, w.m)
 		}
 	}
+}
+
+// GitHub failing before a Round starts does not take the turn of the head: it is
+// tried again with the next poll.
+func TestWatchTriesAHeadAgainAfterAGitHubFailure(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost = true
+	f.onRead = func(n int) { f.down = n == 2 } // the read that plans the Round
+	signsOfLife(t, 20*time.Millisecond, time.Minute)
+	w := &screenWriter{}
+	c.between = []func(){w.shows(t, "watch     GitHub could not be reached since 12:00:00, stops in 30m0s")}
+	code, stdout := c.watchingOn(w, "-post")
+	if code != 0 || len(f.reviews()) != 1 || strings.Contains(w.String(), "error:") {
+		t.Fatalf("code %d, %d Reviews:\n%s%s", code, len(f.reviews()), stdout, w)
+	}
+	var lines []string // without the signs of life
+	for _, l := range watchLines(w.String()) {
+		if !strings.Contains(l, "stops in") {
+			lines = append(lines, l)
+		}
+	}
+	if want := []string{
+		"GitHub could not be reached at 12:00:00, trying again every 1m0s: status 502:",
+		f.head[:7] + ": no Round yet",
+		"GitHub answers again after 1m0s",
+		f.head[:7] + ": Round 1 started, 1 of at most 5 in this watch",
+		f.head[:7] + ": Round 1 done, 0s",
+		"waiting for a push since 12:01:00, for at most 30m0s",
+		"stopped after 1 Round: nothing was pushed for 30m0s",
+	}; !slices.Equal(lines, want) {
+		t.Errorf("the watch says %q, want %q", lines, want)
+	}
+}
+
+// When no try works, the watch stops at the idle time with the last error, and
+// says of no Round that it failed.
+func TestWatchOfAHeadThatNeverGetsARound(t *testing.T) {
+	for _, quiet := range []bool{false, true} {
+		f, c := watchable(t)
+		f.mayPost, f.loginStatus = true, 502
+		c.between = []func(){nil, func() { f.change(func() { f.loginStatus = 503 }) }}
+		args := []string{"-post", "-idle", "4m30s"}
+		if quiet {
+			args = append(args, "-quiet")
+		}
+		code, stdout, stderr := c.watching(args...)
+		if code != 1 || stdout != "" || strings.Count(stderr, "error: ") != 1 || !strings.Contains(stderr, "error: review: github: status 503: \n") ||
+			c.now().Format(time.TimeOnly) != "12:04:30" {
+			t.Errorf("code %d at %s, stdout %q:\n%s", code, c.now(), stdout, stderr)
+		}
+		if quiet {
+			continue
+		}
+		wantLines(t, stderr,
+			"GitHub could not be reached at 12:00:00, trying again every 1m0s: status 502:",
+			f.head[:7]+": no Round yet",
+			"stopped after 0 Rounds: nothing was pushed for 4m30s, and GitHub could not be reached since 12:00:00; "+f.head[:7]+" is not reviewed")
+	}
+}
+
+// A push takes the turn of a head that waits for GitHub.
+func TestWatchOfAPushWhileAHeadWaitsForGitHub(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost, f.loginStatus = true, 502
+	c.between = []func(){nil, func() { f.push(t); f.change(func() { f.loginStatus = 0 }) }}
+	code, stdout, stderr := c.watching("-post")
+	if got := reviewsOf(stdout); code != 0 || !slices.Equal(got, []string{f.head}) {
+		t.Fatalf("code %d, reviewed %q:\n%s", code, got, stderr)
+	}
+	if got, want := watchLines(stderr)[2:5], []string{"GitHub answers again after 2m0s",
+		f.head[:7] + " was pushed, its Round starts when no other push follows for 1m0s",
+		f.head[:7] + ": Round 1 started, 1 of at most 5 in this watch"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// A saved Review that GitHub did not take is posted at the next try.
+func TestWatchPostsASavedReviewAgain(t *testing.T) {
+	f, c := watchable(t)
+	if code, out := command("run", pr7URL); code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	f.mayPost, f.badPosts = true, 1
+	code, _, stderr := c.watching("-post")
+	if lines := watchLines(stderr); code != 0 || len(f.reviews()) != 1 || lines[3] != f.head[:7]+": its saved Review is posted, no Round" {
+		t.Errorf("code %d, %d Reviews:\n%s", code, len(f.reviews()), stderr)
+	}
+}
+
+// A Round that has started is not tried again, whatever made it fail.
+func TestWatchOfAGitHubFailureInARound(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost, f.badPosts = true, 1
+	code, _, stderr := c.watching("-post")
+	if code != 1 || len(f.reviews()) != 0 || strings.Count(stderr, "error: review not posted: review: github: status 502") != 1 {
+		t.Errorf("code %d, %d Reviews:\n%s", code, len(f.reviews()), stderr)
+	}
+	wantLines(t, stderr,
+		f.head[:7]+": Round 1 started, 1 of at most 5 in this watch",
+		f.head[:7]+": Round 1 failed, 0s",
+		"waiting for a push since 12:00:00, for at most 30m0s",
+		"stopped after 1 Round: nothing was pushed for 30m0s; a Round failed")
+}
+
+// What fails before a Round for another reason is not tried again, and no Round
+// is said to have failed.
+func TestWatchOfAFailureWithoutARound(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost = true
+	out := t.TempDir()
+	saved := filepath.Join(out, review.Target{Owner: "acme", Repo: "app", Number: 7, SHA: f.head}.Key(1)+".json")
+	if err := os.WriteFile(saved, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := c.watching("-post", "-out", out)
+	if code != 1 || strings.Count(stderr, "error: ") != 1 {
+		t.Errorf("code %d:\n%s", code, stderr)
+	}
+	wantLines(t, stderr, f.head[:7]+": failed, no Round", "waiting for a push since 12:00:00, for at most 30m0s",
+		"stopped after 0 Rounds: nothing was pushed for 30m0s; a head got no Round because of an error")
 }

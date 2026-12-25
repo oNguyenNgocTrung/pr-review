@@ -32,6 +32,8 @@ const (
 	outdated
 	// usageLimit: the usage check ended the Round.
 	usageLimit
+	// unreachable: GitHub failed before a Round started. Another try may work.
+	unreachable
 	failed
 
 	results // how many there are
@@ -44,10 +46,12 @@ type upshot struct {
 	err    error // why, for a result that is an error of run
 }
 
-// endedBy is the upshot of what err ended.
+// endedBy is the upshot of what err ended before a Round. run corrects it for one
+// that started.
 func endedBy(err error) upshot {
 	var limit *review.UsageLimitError
 	var notHead *review.NotHeadError
+	var gitHub *review.GitHubError
 	u := upshot{result: failed, err: err}
 	switch {
 	case errors.As(err, &limit):
@@ -56,6 +60,8 @@ func endedBy(err error) upshot {
 		u.result = stopped
 	case errors.As(err, &notHead):
 		u.result = outdated
+	case errors.As(err, &gitHub):
+		u.result = unreachable
 	}
 	return u
 }
@@ -131,7 +137,9 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 	cfg.Prior, cfg.Withdrawn = plan.Prior, plan.Withdrawn
 	starts(cfg.Round)
 	u := r.round(ctx, t, cfg, plan)
-	u.round = cfg.Round
+	if u.round = cfg.Round; u.result == unreachable {
+		u.result = failed // whatever made it, the Round has been
+	}
 	return u
 }
 

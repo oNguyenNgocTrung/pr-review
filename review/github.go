@@ -27,6 +27,21 @@ var ErrNotFound = errors.New("review: github: not found")
 // ErrUnauthorized means GitHub answered 401: it refuses the token itself.
 var ErrUnauthorized = errors.New("review: github: status 401")
 
+// GitHubError is why GitHub did not do what it was asked: it could not be
+// reached, or gave an error or an answer that cannot be read.
+type GitHubError struct{ err error }
+
+func (e *GitHubError) Error() string { return e.err.Error() }
+func (e *GitHubError) Unwrap() error { return e.err }
+
+// asGitHubError makes *err, when there is one, a *GitHubError. It is deferred by
+// each method that reads or writes something at GitHub.
+func asGitHubError(err *error) {
+	if *err != nil {
+		*err = &GitHubError{*err}
+	}
+}
+
 // Client is a read-only GitHub REST client: it only ever issues GET requests.
 type Client struct {
 	BaseURL string // defaults to https://api.github.com
@@ -197,7 +212,8 @@ func (c Client) get(ctx context.Context, rawURL string) ([]byte, http.Header, er
 }
 
 // PullRequest fetches GET /repos/{owner}/{repo}/pulls/{number}.
-func (c Client) PullRequest(ctx context.Context, t Target) (PullRequest, error) {
+func (c Client) PullRequest(ctx context.Context, t Target) (_ PullRequest, err error) {
+	defer asGitHubError(&err)
 	u := fmt.Sprintf("%s/repos/%s/%s/pulls/%d", c.base(),
 		url.PathEscape(t.Owner), url.PathEscape(t.Repo), t.Number)
 	body, _, err := c.get(ctx, u)
@@ -238,7 +254,8 @@ func (c Client) PullRequest(ctx context.Context, t Target) (PullRequest, error) 
 // file returns the content of the regular file dir/name at the commit sha, or
 // nil when there is none (a symbolic link does not count, and dir may be
 // something else than a directory, as in Prepare).
-func (c Client) file(ctx context.Context, t Target, sha, dir, name string) ([]byte, error) {
+func (c Client) file(ctx context.Context, t Target, sha, dir, name string) (_ []byte, err error) {
+	defer asGitHubError(&err)
 	repo := fmt.Sprintf("%s/repos/%s/%s", c.base(), url.PathEscape(t.Owner), url.PathEscape(t.Repo))
 	raw, _, err := c.get(ctx, fmt.Sprintf("%s/contents/%s?ref=%s", repo, url.PathEscape(dir), url.QueryEscape(sha)))
 	if errors.Is(err, ErrNotFound) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oNguyenNgocTrung/pr-review/review"
@@ -58,18 +59,28 @@ type watch struct {
 	shown     *progress
 	stderr    io.Writer // for errors
 
-	started  int        // Rounds
-	failed   bool       // one or more of them
-	lostAt   time.Time  // since when GitHub cannot be reached; zero: it can
-	told     waitingFor // what showWaiting last said
-	stopLife func()     // ends its signs of life
+	started     int  // Rounds
+	roundFailed bool // one or more of them
+	failed      bool // or something else, so that a head got no Round
+	gitHub      gitHubState
+	told        waitingFor // what showWaiting last said
+	stopLife    func()     // ends its signs of life
+}
+
+// gitHubState is what a watch knows of GitHub. A Round and the requests beside it
+// use it at the same time.
+type gitHubState struct {
+	mu      sync.Mutex
+	lostAt  time.Time // since when it cannot be reached; zero: it can
+	err     error     // why, the last time
+	blocked string    // the head that waits for it to get its Round, "" for none
 }
 
 // waitingFor is what a watch waits for between Rounds.
 type waitingFor struct {
 	head  string    // pushed at since, and to be reviewed; "" for a push
 	since time.Time // or the end of the last Round
-	lost  time.Time // watch.lostAt
+	lost  time.Time // gitHubState.lostAt
 }
 
 // run watches until there is a reason to stop, says which, and returns the exit
@@ -81,11 +92,14 @@ func (w *watch) run(ctx context.Context) int {
 	if err != nil {
 		return fail(w.stderr, err)
 	}
-	if w.failed {
+	switch {
+	case w.roundFailed:
 		why += "; a Round failed"
-		if code == 0 {
-			code = 1
-		}
+	case w.failed:
+		why += "; a head got no Round because of an error"
+	}
+	if w.failed && code == 0 {
+		code = 1
 	}
 	w.say("stopped after %s: %s", count(w.started, "Round"), why)
 	return code
@@ -117,7 +131,7 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 		case pr.HeadSHA == done:
 			next = ""
 		case pr.HeadSHA != next:
-			next, since = pr.HeadSHA, now
+			next, since, ready = pr.HeadSHA, now, false
 		}
 		switch {
 		case err == nil && next != "" && (ready || now.Sub(since) >= settleTime):
@@ -126,6 +140,14 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 			u, news := w.review(ctx, next)
 			if why, code, stop := w.after(ctx, u, news); stop {
 				return why, code, nil
+			}
+			if meanings[u.result].retry {
+				ready = true // since stays, or the watch would never stop
+				if now.Sub(since) >= w.idle {
+					why, code := w.idleReason(next)
+					return why, code, nil
+				}
+				break
 			}
 			done = "" // should it be the head again, it needs a Round
 			if meanings[u.result].headDone {
@@ -143,18 +165,12 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 				continue
 			}
 		case now.Sub(since) >= w.idle && (next == "" || err != nil):
-			why := "nothing was pushed for " + rounded(w.idle)
-			if err != nil {
-				why += ", and GitHub could not be reached since " + timeOfDay(w.lostAt)
-			}
-			if next != "" {
-				why += notReviewed(next)
-			}
-			return why, 0, nil
+			why, code := w.idleReason(next)
+			return why, code, nil
 		}
-		w.showWaiting(waitingFor{next, since, w.lostAt})
+		w.showWaiting(waitingFor{next, since, w.lostSince()})
 		d := askEvery
-		if next == "" {
+		if next == "" || w.isBlocked(next) {
 			d = min(d, max(since.Add(w.idle).Sub(w.clock.now()), 0))
 		}
 		if w.clock.wait(ctx, d) != nil {
@@ -166,12 +182,31 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 	}
 }
 
+// idleReason is why a watch stops at the idle time, and with which code. next is
+// the head that has had no Round, "" for none.
+func (w *watch) idleReason(next string) (why string, code int) {
+	w.gitHub.mu.Lock()
+	defer w.gitHub.mu.Unlock()
+	why = "nothing was pushed for " + rounded(w.idle)
+	if !w.gitHub.lostAt.IsZero() {
+		why += ", and GitHub could not be reached since " + timeOfDay(w.gitHub.lostAt)
+	}
+	if next == "" {
+		return why, 0
+	}
+	if next == w.gitHub.blocked {
+		code = fail(w.stderr, w.gitHub.err)
+	}
+	return why + notReviewed(next), code
+}
+
 // meaning is what a result means for a watch.
 type meaning struct {
 	ends     string // why the watch ends with it; "" when it goes on
 	endCode  int    // the exit code then
 	headDone bool   // the head gets no other Round
 	askAgain bool   // the pull request has changed: GitHub is asked at once
+	retry    bool   // the head keeps its turn, for the next time GitHub is asked
 	failure  bool   // the exit code of the watch is 1
 	tellErr  bool   // the error is printed
 	// round and noRound are what the watch says of the head, with a Round and
@@ -190,7 +225,8 @@ var meanings = [results]meaning{
 	outdated: {askAgain: true, round: "done, not posted: the pull request has changed", noRound: "the pull request has changed, no Round"},
 	usageLimit: {ends: "a Claude usage limit is reached or nearly reached", headDone: true, tellErr: true,
 		round: "stopped", noRound: "stopped, no Round"},
-	failed: {headDone: true, failure: true, tellErr: true, round: "failed", noRound: "failed, no Round"},
+	unreachable: {retry: true, round: "failed", noRound: "no Round yet"},
+	failed:      {headDone: true, failure: true, tellErr: true, round: "failed", noRound: "failed, no Round"},
 }
 
 // line is what a watch says of the head sha once u came of it, in that time.
@@ -258,6 +294,7 @@ func (w *watch) review(ctx context.Context, sha string) (u upshot, news *review.
 	t, start := w.target, w.clock.now()
 	t.SHA = sha
 	u = w.rounds.run(ctx, t, func(round int) {
+		w.unblock(sha)
 		w.started++
 		w.say("%.7s: Round %d started, %d of at most %d in this watch", sha, round, w.started, w.maxRounds)
 	})
@@ -265,6 +302,15 @@ func (w *watch) review(ctx context.Context, sha string) (u upshot, news *review.
 	<-asked
 	m := meanings[u.result]
 	w.failed = w.failed || m.failure
+	w.roundFailed = w.roundFailed || (m.failure && u.round != 0)
+	switch {
+	case m.retry:
+		if !w.block(sha, u.err) {
+			return u, news // it was told at the first try
+		}
+	case u.result != stopped:
+		w.unblock(sha)
+	}
 	if m.tellErr {
 		fail(w.stderr, u.err)
 	}
@@ -285,17 +331,70 @@ func (w *watch) request(ctx context.Context) (review.PullRequest, error) {
 // can again.
 func (w *watch) read(ctx context.Context) (review.PullRequest, error) {
 	pr, err := w.request(ctx)
+	if ctx.Err() != nil { // the request was cut short, which says nothing of GitHub
+		return pr, err
+	}
+	w.gitHub.mu.Lock()
+	defer w.gitHub.mu.Unlock()
 	switch {
-	case ctx.Err() != nil: // the request was cut short, which says nothing of GitHub
-	case err != nil && w.lostAt.IsZero():
-		w.lostAt = w.clock.now()
-		w.say("GitHub could not be reached at %s, trying again every %s: %s", timeOfDay(w.lostAt), rounded(askEvery),
-			strings.TrimPrefix(reason(err), "review: github: "))
-	case err == nil && !w.lostAt.IsZero():
-		w.say("GitHub answers again after %s", rounded(w.clock.now().Sub(w.lostAt)))
-		w.lostAt = time.Time{}
+	case err != nil:
+		w.lost(err)
+	case pr.State != "open" || pr.HeadSHA != w.gitHub.blocked: // else a Round has still to get its answers
+		w.found()
 	}
 	return pr, err
+}
+
+// block notes that err, of GitHub, kept the head sha from its Round. first is
+// false when it did so the time before too.
+func (w *watch) block(sha string, err error) (first bool) {
+	w.gitHub.mu.Lock()
+	defer w.gitHub.mu.Unlock()
+	w.lost(err)
+	first = w.gitHub.blocked != sha
+	w.gitHub.blocked = sha
+	return first
+}
+
+// unblock notes that GitHub gave what the head sha waited for, if it did.
+func (w *watch) unblock(sha string) {
+	w.gitHub.mu.Lock()
+	defer w.gitHub.mu.Unlock()
+	if w.gitHub.blocked == sha {
+		w.found()
+	}
+}
+
+// isBlocked is whether the head sha waits for GitHub to get its Round.
+func (w *watch) isBlocked(sha string) bool {
+	w.gitHub.mu.Lock()
+	defer w.gitHub.mu.Unlock()
+	return sha != "" && w.gitHub.blocked == sha
+}
+
+func (w *watch) lostSince() time.Time {
+	w.gitHub.mu.Lock()
+	defer w.gitHub.mu.Unlock()
+	return w.gitHub.lostAt
+}
+
+// lost says that GitHub cannot be reached, once. w.gitHub.mu is held.
+func (w *watch) lost(err error) {
+	g := &w.gitHub
+	if g.err = err; g.lostAt.IsZero() {
+		g.lostAt = w.clock.now()
+		w.say("GitHub could not be reached at %s, trying again every %s: %s", timeOfDay(g.lostAt), rounded(askEvery),
+			strings.TrimPrefix(reason(err), "review: github: "))
+	}
+}
+
+// found says that GitHub can be reached again. w.gitHub.mu is held.
+func (w *watch) found() {
+	g := &w.gitHub
+	if !g.lostAt.IsZero() {
+		w.say("GitHub answers again after %s", rounded(w.clock.now().Sub(g.lostAt)))
+	}
+	g.lostAt, g.err, g.blocked = time.Time{}, nil, ""
 }
 
 // showWaiting says what the watch waits for now, once, and has signs of life
@@ -305,9 +404,11 @@ func (w *watch) showWaiting(f waitingFor) {
 		return
 	}
 	if f.head != w.told.head || f.since != w.told.since {
-		if f.head == "" {
+		switch {
+		case w.isBlocked(f.head): // said already, and it may not have been pushed
+		case f.head == "":
 			w.say("waiting for a push since %s, for at most %s", timeOfDay(f.since), rounded(w.idle))
-		} else {
+		default:
 			w.say("%.7s was pushed, its Round starts when no other push follows for %s", f.head, rounded(settleTime))
 		}
 	}

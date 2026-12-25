@@ -147,6 +147,8 @@ type pullRequest7 struct {
 	// configStatus is the answer to a read of the base commit's .github; 0:
 	// the read fails the test.
 	configStatus int
+	loginStatus  int // the answer to the read of the token's user; 0: its login
+	badPosts     int // so many posts are refused with an error first
 	// onPost runs before the answer to a post, when set; ctx is that of the
 	// request, done once nobody waits for the answer.
 	onPost func(ctx context.Context)
@@ -272,6 +274,13 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			w.WriteHeader(f.configStatus)
 			return
 		case f.mayPost && what == "GET /user":
+			f.mu.Lock()
+			status := f.loginStatus
+			f.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
 			v = map[string]any{"login": "me"}
 		case f.mayPost && what == "GET "+pull+"/reviews":
 			reviews := []any{}
@@ -288,6 +297,12 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			}
 			json.NewDecoder(r.Body).Decode(&b)
 			f.mu.Lock()
+			if f.badPosts > 0 {
+				f.badPosts--
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 			f.posted = append(f.posted, b.Body)
 			for _, c := range b.Comments {
 				f.inline = append(f.inline, c.Body)

@@ -64,7 +64,8 @@ func truncateBytes(s string, n int) string {
 
 // CreateReview posts r as one COMMENT Review on t.SHA. A 422 answer returns an
 // error wrapping ErrUnprocessable.
-func (p Publisher) CreateReview(ctx context.Context, t Target, r Review) (PostedReview, error) {
+func (p Publisher) CreateReview(ctx context.Context, t Target, r Review) (_ PostedReview, err error) {
+	defer asGitHubError(&err)
 	type comment struct {
 		Path string `json:"path"`
 		Line int    `json:"line"`
@@ -110,7 +111,8 @@ func (r reviewJSON) posted() PostedReview {
 
 // Login returns the login of the user the token belongs to. A GitHub
 // App's token has none.
-func (p Publisher) Login(ctx context.Context) (string, error) {
+func (p Publisher) Login(ctx context.Context) (_ string, err error) {
+	defer asGitHubError(&err)
 	raw, _, err := p.do(ctx, http.MethodGet, p.client().base()+"/user", nil)
 	if err != nil {
 		return "", err
@@ -128,9 +130,10 @@ func (p Publisher) Login(ctx context.Context) (string, error) {
 }
 
 // Reviews lists every Review of the pull request.
-func (p Publisher) Reviews(ctx context.Context, t Target) ([]PostedReview, error) {
+func (p Publisher) Reviews(ctx context.Context, t Target) (_ []PostedReview, err error) {
+	defer asGitHubError(&err)
 	var out []PostedReview
-	err := p.pages(ctx, p.repoURL(t, "/pulls/%d/reviews?per_page=100", t.Number), func(raw []byte) error {
+	err = p.pages(ctx, p.repoURL(t, "/pulls/%d/reviews?per_page=100", t.Number), func(raw []byte) error {
 		var items []reviewJSON
 		if err := json.Unmarshal(raw, &items); err != nil {
 			return fmt.Errorf("review: github: decode reviews: %w", err)
@@ -144,9 +147,10 @@ func (p Publisher) Reviews(ctx context.Context, t Target) ([]PostedReview, error
 }
 
 // ReviewComments lists every inline review comment of the pull request.
-func (p Publisher) ReviewComments(ctx context.Context, t Target) ([]ThreadComment, error) {
+func (p Publisher) ReviewComments(ctx context.Context, t Target) (_ []ThreadComment, err error) {
+	defer asGitHubError(&err)
 	var out []ThreadComment
-	err := p.pages(ctx, p.repoURL(t, "/pulls/%d/comments?per_page=100", t.Number), func(raw []byte) error {
+	err = p.pages(ctx, p.repoURL(t, "/pulls/%d/comments?per_page=100", t.Number), func(raw []byte) error {
 		var items []struct {
 			ID          int64 `json:"id"`
 			ReviewID    int64 `json:"pull_request_review_id"`
