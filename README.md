@@ -286,7 +286,7 @@ It stops, and says why, when:
 - Claude used a tool outside the allowed list;
 - you press Ctrl-C, which also stops a Round under way.
 
-**Each Round of a watch costs what a run of its own does.** With the [limits of each call](#what-a-round-costs), the ceiling of a watch of 5 Rounds is 5 times that of one Round. Waiting costs nothing.
+**Each Round of a watch costs what a run of its own does.** The [limits of each call](#what-a-round-costs) add up to 170 USD for a watch of 5 Rounds without `-post`, and to 266 USD with it, when each Round after the first has 12 Findings to recheck. These are ceilings, not typical costs. Waiting costs nothing.
 
 The watch adds lines of its own to the [progress](#progress) on standard error. Times such as `since 14:07:41` are those of your machine:
 
