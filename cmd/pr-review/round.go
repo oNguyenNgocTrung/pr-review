@@ -25,9 +25,10 @@ const (
 	// forbiddenTool: a tool outside the allowed list was used. The Review is
 	// written, and never posted.
 	forbiddenTool
-	// stopped: the context was canceled.
+	// stopped: a push, a merge or a close canceled the context. Without a watch,
+	// only Ctrl-C does, and nobody asks which it was.
 	stopped
-	// interrupted is stopped by Ctrl-C, which only a watch tells apart.
+	// interrupted: Ctrl-C did. Only a watch tells it from stopped.
 	interrupted
 	// outdated: -post refused the commit, which is no longer the head of an open
 	// pull request. If a Round ran, its Review is saved.

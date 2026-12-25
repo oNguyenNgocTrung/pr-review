@@ -277,7 +277,7 @@ type ReplayResult struct {
 // loadPrompts) and are passed as an appended system prompt, since restricted
 // mode loads no project Skill; the Workspace holds no agent configuration at all.
 //
-// Once ctx is canceled the Round stops, and its error is context.Canceled to
+// Once ctx is canceled the Round ends, and its error is context.Canceled to
 // errors.Is, whatever it says, unless a usage limit ended the Round first.
 func Replay(ctx context.Context, cfg ReplayConfig, t Target) (_ ReplayResult, err error) {
 	defer func() { err = markCanceled(ctx, err) }()

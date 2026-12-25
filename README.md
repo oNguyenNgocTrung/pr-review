@@ -275,8 +275,10 @@ With `-watch`, `run` reviews the pull request's head, then stays, and reviews ea
 - It asks GitHub for the pull request every minute. A new head gets its Round once no other push has followed for a minute, so several pushes in a row get one Round.
 - A push during a Round stops that Round, whose Review nobody would read. What it has used is not given back.
 - With `-post`, each Review is posted, and the next Round rechecks its Findings. A head that already has a Review from you gets no Round. Without `-post`, each Review is saved and its path printed; the next Round does not know its Findings, because [only posted ones are rechecked](#later-rounds).
-- A head gets one Round in a watch, with `-post` and without. When a later push brings back a head that had its Round, such as a force push that undoes a commit, the watch says so and waits on. A head whose Round was stopped by a push gets a new one.
-- When a request to GitHub fails, the watch tries again a minute later. This also holds for the requests that come before a Round: the head keeps its turn. When it still has none at the end of the idle time, the watch shows the last error and exits with `1`. When a Round fails, the watch waits for the next push; the same head is not tried again.
+- A head gets one Round in a watch, with `-post` and without. When a later push brings back a head that had its Round, such as a force push that undoes a commit, the watch says so and waits on. A head whose Round was stopped by a push gets a new one, and one whose Review was not posted because of a push gets it posted.
+- When GitHub cannot be reached, the watch tries again a minute later, also for the requests that come before a Round and for posting a saved Review. When a head still waits for its Round at the end of the idle time, the watch shows the last error and exits with `1`.
+- Before a Round, only what can pass is tried again: no answer or one cut short, an error of GitHub's own (a 5xx status), or a rate limit. When GitHub refuses, for example because the token is not valid (401), or when something is wrong on your machine, such as a damaged saved result or too little free disk space, the head gets no Round. The watch shows the error, goes on, and exits with `1` at its end.
+- A head that failed, in a Round or before one, is not tried again, also when a later push brings it back. The watch waits for another head.
 - When a push or Ctrl-C cuts short the request that posts a Review, GitHub may have taken it already, and the watch says that it may have been posted. If it was, the next Round, or the next run, finds it.
 
 It stops, and says why, when:
@@ -286,7 +288,7 @@ It stops, and says why, when:
 - 5 Rounds were started and the last one has ended. `-max-rounds 10` sets another number. A Round that a push stopped counts, and so does one [skipped](#limits) because only documentation changed; a head that gets no Round, or whose saved Review is posted, does not;
 - a Round ended at a Claude [usage limit](#what-a-round-costs);
 - Claude used a tool outside the allowed list;
-- you press Ctrl-C, which also stops a Round under way.
+- you press Ctrl-C, which also interrupts a Round under way.
 
 **Each Round of a watch costs what a run of its own does.** So the ceiling of a watch is `-max-rounds` times that of the dearest Round, a later one with 12 Findings to recheck: 5 × 58 USD = 290 USD by the [limits of each call](#what-a-round-costs). The first Round of a watch can be such a Round too, when you posted earlier ones. This is a ceiling, not a typical cost. Waiting costs nothing.
 
@@ -420,7 +422,7 @@ With `-watch`:
 | Code | Meaning |
 |---|---|
 | `0` | The watch stopped for one of [its reasons](#watch-a-pull-request), a usage limit and Ctrl-C included, and nothing failed |
-| `1` | A Round failed, a head got no Round because of an error, or the watch could not start |
+| `1` | A Round failed, a head got no Round or a saved Review was not posted because of an error, or the watch could not start |
 | `2` | Claude used a tool outside the allowed list, which ends the watch |
 
 ## Settings

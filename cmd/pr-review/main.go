@@ -46,7 +46,9 @@
 // run -watch runs a Round on the head, then one on each new head, until the pull
 // request is merged or closed, nothing was pushed for -idle, -max-rounds Rounds
 // were started, the usage check ended a Round, a tool outside the allowed list
-// was used, or it is interrupted (see watch).
+// was used, or it is interrupted (see watch). A head whose Round cannot start
+// because of a failure of GitHub that can pass (see review.GitHubError) is tried
+// again every minute; any other failure is not tried again.
 //
 // maintain removes what Rounds and fetches left behind, older than
 // -older-than (at least 1h): Workspaces (see review.SweepWorkspaces),
