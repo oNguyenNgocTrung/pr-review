@@ -21,18 +21,18 @@ type contentBlock struct {
 }
 
 // decodeEvent reads line. What does not have the form it looks for is left
-// empty, so that one odd field hides nothing else.
+// empty, so that one odd field hides nothing else. It is a single decode into
+// typed fields: decoding a part of the line on its own would lose what the first
+// of two equal keys held, and with it a tool that was called.
 func decodeEvent(line json.RawMessage) streamEvent {
 	var ev struct {
 		Type    string `json:"type"`
 		Message struct {
-			Content json.RawMessage `json:"content"`
+			Content []contentBlock `json:"content"` // a plain string holds no block
 		} `json:"message"`
 	}
 	_ = json.Unmarshal(line, &ev)
-	out := streamEvent{Type: ev.Type}
-	_ = json.Unmarshal(ev.Message.Content, &out.Blocks) // a plain string holds no block
-	return out
+	return streamEvent{Type: ev.Type, Blocks: ev.Message.Content}
 }
 
 // toolCalls are the tools the model calls in the event.
