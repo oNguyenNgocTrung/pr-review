@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -672,7 +671,7 @@ func inChild(t *testing.T) bool {
 	}
 	reviewable(t)
 	t.Setenv("GH_TOKEN", "tok")
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), endSignals()...)
 	defer stop()
 	var stdout bytes.Buffer
 	code := run(ctx, []string{"run", pr7URL}, &stdout, os.Stderr)
