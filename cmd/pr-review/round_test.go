@@ -147,6 +147,9 @@ type pullRequest7 struct {
 	// configStatus is the answer to a read of the base commit's .github; 0:
 	// the read fails the test.
 	configStatus int
+	// onPost runs before the answer to a post, when set; ctx is that of the
+	// request, done once nobody waits for the answer.
+	onPost func(ctx context.Context)
 }
 
 // push adds a commit that appends a line to app/a.rb and makes it the head.
@@ -186,6 +189,13 @@ func (f *pullRequest7) pushChange(t *testing.T, change func(src string)) {
 	git("-C", src, "push", "-q", "origin", "main")
 	head := git("-C", src, "rev-parse", "HEAD")
 	f.change(func() { f.head = head })
+}
+
+// reviews are the bodies posted so far.
+func (f *pullRequest7) reviews() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.posted)
 }
 
 // change changes what GitHub answers, also while a command runs.
@@ -265,7 +275,7 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			v = map[string]any{"login": "me"}
 		case f.mayPost && what == "GET "+pull+"/reviews":
 			reviews := []any{}
-			for i, body := range f.posted {
+			for i, body := range f.reviews() {
 				reviews = append(reviews, map[string]any{"id": 5 + i, "body": body, "user": map[string]any{"login": "me", "type": "User"}})
 			}
 			v = reviews
@@ -277,12 +287,18 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 				Comments []struct{ Body string }
 			}
 			json.NewDecoder(r.Body).Decode(&b)
+			f.mu.Lock()
 			f.posted = append(f.posted, b.Body)
-			time.Sleep(f.postTakes)
 			for _, c := range b.Comments {
 				f.inline = append(f.inline, c.Body)
 			}
-			v = map[string]any{"id": 4 + len(f.posted), "html_url": "https://github.com/acme/app/pull/7#r5"}
+			id, posting := 4+len(f.posted), f.onPost
+			f.mu.Unlock()
+			if posting != nil {
+				posting(r.Context())
+			}
+			time.Sleep(f.postTakes)
+			v = map[string]any{"id": id, "html_url": "https://github.com/acme/app/pull/7#r5"}
 		default:
 			t.Errorf("unexpected request %s", what)
 		}

@@ -337,8 +337,8 @@ func TestWatchPosts(t *testing.T) {
 	f.mayPost = true
 	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), confirmed, refuted)
 	code, _, stderr := c.watching("-post", "-idle", "5m")
-	if code != 0 || len(f.posted) != 1 {
-		t.Fatalf("code %d, %d Reviews:\n%s", code, len(f.posted), stderr)
+	if code != 0 || len(f.reviews()) != 1 {
+		t.Fatalf("code %d, %d Reviews:\n%s", code, len(f.reviews()), stderr)
 	}
 
 	first := f.head
@@ -351,9 +351,9 @@ func TestWatchPosts(t *testing.T) {
 		f.recheckAnswers(t, review.Recheck{Status: "fixed", Reason: "r", Evidence: confirmed.Evidence})
 	}}
 	code, stdout, stderr := c.watching("-post", "-max-rounds", "1")
-	if code != 0 || len(f.posted) != 2 || !strings.Contains(f.posted[1], "round=2 head="+f.head) || !strings.Contains(stdout, "posted    already, round 1: ") ||
+	if code != 0 || len(f.reviews()) != 2 || !strings.Contains(f.reviews()[1], "round=2 head="+f.head) || !strings.Contains(stdout, "posted    already, round 1: ") ||
 		len(matching(`recheck   1/1 done: fixed, .*`, stderr)) != 1 || !slices.Equal(reviewsOf(stdout), []string{f.head}) {
-		t.Fatalf("code %d, %d Reviews:\n%s%s", code, len(f.posted), stdout, stderr)
+		t.Fatalf("code %d, %d Reviews:\n%s%s", code, len(f.reviews()), stdout, stderr)
 	}
 	wantLines(t, stderr,
 		first[:7]+": it already has a Review, no Round",
@@ -372,8 +372,8 @@ func TestWatchPostsASavedReview(t *testing.T) {
 	}
 	f.mayPost = true
 	code, stdout, stderr := c.watching("-post")
-	if code != 0 || len(f.posted) != 1 || !strings.Contains(stdout, "\nposted    round 1 as me: ") {
-		t.Fatalf("code %d, %d Reviews:\n%s%s", code, len(f.posted), stdout, stderr)
+	if code != 0 || len(f.reviews()) != 1 || !strings.Contains(stdout, "\nposted    round 1 as me: ") {
+		t.Fatalf("code %d, %d Reviews:\n%s%s", code, len(f.reviews()), stdout, stderr)
 	}
 	wantLines(t, stderr, f.head[:7]+": its saved Review is posted, no Round", "waiting for a push since 12:00:00, for at most 30m0s",
 		"stopped after 0 Rounds: nothing was pushed for 30m0s")
@@ -494,7 +494,7 @@ func TestWatchStopsAtAForbiddenTool(t *testing.T) {
 	}}
 	t.Setenv("FAKECLAUDE_TOOLS", "")
 	code, stdout, stderr := c.watching("-post")
-	if lines := watchLines(stderr); code != 2 || len(f.posted) != 0 || !strings.Contains(stdout, "WARNING: tools outside the allowed list were used: Bash") ||
+	if lines := watchLines(stderr); code != 2 || len(f.reviews()) != 0 || !strings.Contains(stdout, "WARNING: tools outside the allowed list were used: Bash") ||
 		lines[len(lines)-1] != "stopped after 2 Rounds: Claude used a tool outside the allowed list; a Round failed" {
 		t.Errorf("code %d:\n%s%s", code, stdout, stderr)
 	}
@@ -514,8 +514,8 @@ func TestWatchInterrupted(t *testing.T) {
 	hunting := huntRuns(t)
 	c.during = []func(){func() { hunting(); c.end() }}
 	code, stdout, stderr := c.watching("-post")
-	if code != 0 || len(f.posted) != 0 || strings.Contains(stderr, "error:") || len(reviewsOf(stdout)) != 0 {
-		t.Errorf("during a Round: code %d, %d Reviews:\n%s%s", code, len(f.posted), stdout, stderr)
+	if code != 0 || len(f.reviews()) != 0 || strings.Contains(stderr, "error:") || len(reviewsOf(stdout)) != 0 {
+		t.Errorf("during a Round: code %d, %d Reviews:\n%s%s", code, len(f.reviews()), stdout, stderr)
 	}
 	wantLines(t, stderr, f.head[:7]+": Round 1 started, 1 of at most 5 in this watch", f.head[:7]+": Round 1 stopped, 1m0s", "stopped after 1 Round: interrupted")
 }
@@ -617,8 +617,8 @@ func TestWatchOfAPushJustBeforePosting(t *testing.T) {
 			}
 		}
 		code, stdout, stderr := c.watching("-post")
-		if code != 0 || strings.Contains(stderr, "error:") || len(f.posted) != 1 || !strings.Contains(f.posted[0], "head="+pushed) {
-			t.Fatalf("at read %d: code %d, %d Reviews:\n%s%s", read, code, len(f.posted), stdout, stderr)
+		if code != 0 || strings.Contains(stderr, "error:") || len(f.reviews()) != 1 || !strings.Contains(f.reviews()[0], "head="+pushed) {
+			t.Fatalf("at read %d: code %d, %d Reviews:\n%s%s", read, code, len(f.reviews()), stdout, stderr)
 		}
 		want := []string{}
 		for _, l := range said {
