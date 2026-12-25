@@ -37,9 +37,10 @@ With -watch it then stays, and reviews each new head once nothing more is pushed
 for a minute, with the same flags. A push during a Round stops that Round. The
 watch ends when the pull request is merged or closed, when nothing is pushed for
 the time of -idle, after -max-rounds Rounds, at a Claude usage limit, when
-Claude used a tool outside the allowed list, or on Ctrl-C. While GitHub cannot
-be reached it tries again every minute; what GitHub refuses before a Round is
-not tried again. Each Round uses your Claude plan as a run of its own does.`,
+Claude used a tool outside the allowed list, on Ctrl-C, or when the terminal
+closes. While GitHub cannot be reached it tries again every minute; what GitHub
+refuses before a Round is not tried again. Each Round uses your Claude plan as a
+run of its own does.`,
 			"run https://github.com/acme/app/pull/12", runSettings, runCmd},
 		{"cases", "list the inline comments of another review bot", []string{"-repo <owner>/<repo> -bot <login> [flags]"},
 			"Prints one comment a line: pull request, commit, path, line, title and URL,\nseparated by tabs.",
