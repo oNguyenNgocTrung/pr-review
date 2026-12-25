@@ -130,9 +130,10 @@ func install(ctx context.Context, want string, stderr io.Writer) (got string, er
 	cmd.Env = append(os.Environ(), "PR_REVIEW_VERSION="+want, "PR_REVIEW_DOWNLOAD_BASE="+downloadBase())
 	cmd.Stderr = stderr
 	// Ctrl-C reaches bash and curl too, and the script removes its temporary
-	// folder. A SIGTERM to this process alone is passed on to bash, which acts on
-	// it only once curl has ended: after WaitDelay bash is killed, and the
-	// temporary folder may stay. The installed binary is whole either way.
+	// folder. A SIGTERM or a hangup to this process alone is passed on to bash as a
+	// SIGTERM, which it acts on only once curl has ended: after WaitDelay bash is
+	// killed, and the temporary folder may stay. The installed binary is whole
+	// either way.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()

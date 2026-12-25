@@ -26,9 +26,9 @@ const (
 	// written, and never posted.
 	forbiddenTool
 	// stopped: a push, a merge or a close canceled the context. Without a watch,
-	// only Ctrl-C does, and nobody asks which it was.
+	// only Ctrl-C or a closed terminal does, and nobody asks which it was.
 	stopped
-	// interrupted: Ctrl-C did. Only a watch tells it from stopped.
+	// interrupted: Ctrl-C or a closed terminal did. Only a watch tells it from stopped.
 	interrupted
 	// outdated: -post refused the commit, which is no longer the head of an open
 	// pull request. If a Round ran, its Review is saved.
