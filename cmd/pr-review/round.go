@@ -94,7 +94,7 @@ type rounds struct {
 // run runs the Round of the commit t.SHA, and with -post posts its Review. It
 // prints on stdout what came of it, but not the error of the upshot. starts is
 // given the number of the Round when one starts: it does not when the commit has
-// a Review, or a saved one is posted.
+// a Review, a saved one is posted, or the pull request cannot be read.
 func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int)) upshot {
 	cfg, observe := r.replay, r.replay.Observe
 	cfg.Round = max(r.number, 1)
@@ -137,15 +137,19 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 	}
 
 	cfg.Prior, cfg.Withdrawn = plan.Prior, plan.Withdrawn
-	starts(cfg.Round)
+	started := 0
+	cfg.Starts = func() {
+		started = cfg.Round
+		starts(started)
+	}
 	u := r.round(ctx, t, cfg, plan)
-	if u.round = cfg.Round; u.result == unreachable {
+	if u.round = started; started != 0 && u.result == unreachable {
 		u.result = failed // whatever made it, the Round has been
 	}
 	return u
 }
 
-// round is the part of run after the start of a Round.
+// round is the part of run that calls Replay, in which the Round starts.
 func (r *rounds) round(ctx context.Context, t review.Target, cfg review.ReplayConfig, plan review.PostPlan) upshot {
 	res, err := review.Replay(ctx, cfg, t)
 	if err != nil {

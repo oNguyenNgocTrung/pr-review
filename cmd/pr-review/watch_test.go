@@ -1060,3 +1060,30 @@ func TestWatchInterruptedAfterAFailedRound(t *testing.T) {
 		t.Errorf("code %d, want 1:\n%s", code, stderr)
 	}
 }
+
+// The read of the pull request that a Round begins with comes before its start
+// too, with -post and without.
+func TestWatchTriesAgainWhenTheRoundCannotReadThePullRequest(t *testing.T) {
+	for _, post := range []bool{false, true} {
+		f, c := watchable(t)
+		f.mayPost = post
+		var args []string
+		fails := 2 // the read after the watch's own
+		if post {
+			args, fails = []string{"-post"}, 3 // and after that of the plan
+		}
+		f.onRead = func(n int) { f.down = n == fails }
+		code, stdout, stderr := c.watching(args...)
+		if got := reviewsOf(stdout); code != 0 || !slices.Equal(got, []string{f.head}) || strings.Contains(stderr, "error:") {
+			t.Errorf("post %t: code %d, reviewed %q:\n%s", post, code, got, stderr)
+		}
+		wantLines(t, stderr,
+			"GitHub could not be reached at 12:00:00, trying again every 1m0s: status 502:",
+			f.head[:7]+": no Round yet",
+			"GitHub answers again after 1m0s",
+			f.head[:7]+": Round 1 started, 1 of at most 5 in this watch",
+			f.head[:7]+": Round 1 done, 0s",
+			"waiting for a push since 12:01:00, for at most 30m0s",
+			"stopped after 1 Round: nothing was pushed for 30m0s")
+	}
+}

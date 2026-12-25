@@ -63,6 +63,9 @@ type ReplayConfig struct {
 	// QueueMS is how long the Round waited before Replay was called, for a
 	// caller that queues Rounds; copied into Timing.QueueMS.
 	QueueMS int64
+	// Starts, when set, runs once, when Replay has read the pull request and
+	// goes on to its first phase. After an error before that, there was no Round.
+	Starts func()
 	// BeforeClaude, when set, runs once, right before the Round's first
 	// Claude call; its error ends the Round without one. A Round that ends
 	// earlier (see Skipped) never runs it.
@@ -331,6 +334,9 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (_ ReplayResult, er
 	pr, err := cfg.Client.PullRequest(ctx, t)
 	if err != nil {
 		return ReplayResult{}, err
+	}
+	if cfg.Starts != nil {
+		cfg.Starts()
 	}
 	// The body is today's, not the one at the reviewed commit: drop what
 	// another review bot wrote into it about the change.
