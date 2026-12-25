@@ -11,8 +11,8 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
-// How often run shows that a call is alive, on a terminal and elsewhere, and
-// how long a call may send nothing before it says so. Tests replace them.
+// How often run shows a sign of life, on a terminal and elsewhere, and how long
+// a call may send nothing before that says so. Tests replace them.
 var (
 	statusEvery = time.Second
 	lineEvery   = 30 * time.Second

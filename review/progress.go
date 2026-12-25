@@ -33,7 +33,8 @@ const (
 // different Stages are called at the same time; the Round waits for each method
 // to return.
 type Progress interface {
-	// PhaseStarted: stages is how many Stages the phase runs.
+	// PhaseStarted: stages is how many Stages the phase runs at most. One that
+	// is canceled before it starts is not told of at all.
 	PhaseStarted(p Phase, stages int)
 	// PhaseEnded: err is why the phase ended the Round, or nil.
 	PhaseEnded(p Phase, took time.Duration, err error)
