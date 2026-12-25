@@ -166,10 +166,15 @@ func events(t *testing.T, lines ...string) {
 // await fails the test when c is not closed soon.
 func await(t *testing.T, c <-chan struct{}, what string) {
 	t.Helper()
+	awaitFor(t, 5*time.Second, c, what)
+}
+
+func awaitFor(t *testing.T, d time.Duration, c <-chan struct{}, what string) {
+	t.Helper()
 	select {
 	case <-c:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("waited 5s for %s", what)
+	case <-time.After(d):
+		t.Fatalf("waited %s for %s", d, what)
 	}
 }
 

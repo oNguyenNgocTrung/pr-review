@@ -147,9 +147,10 @@ type pullRequest7 struct {
 	// configStatus is the answer to a read of the base commit's .github; 0:
 	// the read fails the test.
 	configStatus int
-	loginStatus  int // the answer to the read of the token's user; 0: its login
-	badPosts     int // so many posts are answered with an error first
-	badPost      int // the status of that answer; 0: 502
+	broken       string // a request, such as "GET /user", that is answered with status 502
+	loginStatus  int    // the answer to the read of the token's user; 0: its login
+	badPosts     int    // so many posts are answered with an error first
+	badPost      int    // the status of that answer; 0: 502
 	// onPost runs before the answer to a post, when set; ctx is that of the
 	// request, done once nobody waits for the answer.
 	onPost func(ctx context.Context)
@@ -257,7 +258,13 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 	fakeGitHub(t, remotes, func(w http.ResponseWriter, r *http.Request) {
 		const pull = "/repos/acme/app/pulls/7"
 		var v any
+		f.mu.Lock()
+		broken := f.broken
+		f.mu.Unlock()
 		switch what := r.Method + " " + r.URL.Path; {
+		case what == broken:
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		case what == "GET "+pull:
 			f.mu.Lock()
 			if f.reads++; f.onRead != nil {

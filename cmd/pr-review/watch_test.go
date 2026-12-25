@@ -947,12 +947,12 @@ func TestWatchOfAPostCutShort(t *testing.T) {
 		f.onPost = func(ctx context.Context) {
 			once.Do(func() {
 				close(posting)
-				await(t, ctx.Done(), "the post to be cut short")
+				awaitFor(t, 30*time.Second, ctx.Done(), "the post to be cut short")
 			})
 		}
 		first := f.head
 		c.during = []func(){func() {
-			await(t, posting, "a post")
+			awaitFor(t, 30*time.Second, posting, "a post") // a whole Round comes first
 			if interrupt {
 				c.end()
 				return
@@ -1185,4 +1185,59 @@ func TestWatchOfARefusalBeforeARound(t *testing.T) {
 		wantLines(t, stderr, f.head[:7]+": failed, no Round", "waiting for a push since 12:00:00, for at most 2m0s",
 			"stopped after 0 Rounds: nothing was pushed for 2m0s; a head got no Round because of an error")
 	}
+}
+
+// Whichever request before a Round fails, the head is tried again.
+func TestWatchTriesAgainWhateverRequestFails(t *testing.T) {
+	const pull = "GET /repos/acme/app/pulls/7"
+	for _, broken := range []string{"GET /user", pull + "/reviews", pull + "/comments", "GET /repos/acme/app/contents/.github"} {
+		f, c := watchable(t)
+		f.mayPost, f.configStatus = true, 404
+		came := "Round 2 done, 0s"
+		switch broken {
+		case pull + "/comments": // read when there are Findings to recheck
+			f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), confirmed, refuted)
+			if code, out := command("run", "-post", pr7URL); code != 0 {
+				t.Fatalf("code %d:\n%s", code, out)
+			}
+			none := huntAnswer("English", "s", [2]string{})
+			none["candidates"] = []any{}
+			f.answers(t, none)
+			f.recheckAnswers(t, review.Recheck{Status: "fixed", Reason: "r", Evidence: confirmed.Evidence})
+			f.push(t)
+		case "GET /repos/acme/app/contents/.github": // when the base of a saved Review has moved
+			if code, out := command("run", pr7URL); code != 0 {
+				t.Fatalf("code %d:\n%s", code, out)
+			}
+			f.base, came = strings.Repeat("b", 40), "its saved Review is posted, no Round"
+		default:
+			came = "Round 1 done, 0s"
+		}
+		posted := len(f.reviews())
+		f.broken = broken
+		c.between = []func(){func() { f.change(func() { f.broken = "" }) }}
+		code, _, stderr := c.watching("-post")
+		lines := watchLines(stderr)
+		if code != 0 || len(f.reviews()) != posted+1 || strings.Contains(stderr, "error:") ||
+			lines[0] != "GitHub could not be reached at 12:00:00, trying again every 1m0s: status 502:" ||
+			lines[1] != f.head[:7]+": no Round yet" || !slices.Contains(lines, f.head[:7]+": "+came) {
+			t.Errorf("%s: code %d, %d Reviews:\n%s", broken, code, len(f.reviews())-posted, stderr)
+		}
+	}
+}
+
+// A close that the watch learns of only when it plans the Round is no failure.
+func TestWatchOfACloseJustBeforeARound(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost = true
+	f.onRead = func(n int) {
+		if n == 2 { // the read that plans the Round
+			f.state = "closed"
+		}
+	}
+	code, stdout, stderr := c.watching("-post")
+	if code != 0 || stdout != "" || strings.Contains(stderr, "error:") {
+		t.Errorf("code %d, stdout %q:\n%s", code, stdout, stderr)
+	}
+	wantLines(t, stderr, f.head[:7]+": the pull request has changed, no Round", "stopped after 0 Rounds: the pull request is closed")
 }
