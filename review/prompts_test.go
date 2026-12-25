@@ -103,6 +103,7 @@ func TestRecheckPrompt(t *testing.T) {
 	body := builtinPrompt(t, "SKILL.md")
 	if want := "When `.pr-review/prior.json` exists"; !strings.Contains(body, want) ||
 		!strings.Contains(body, "Both are tracked separately: do not report them again as candidates.") ||
+		!strings.Contains(body, "It may also hold `accepted` entries") ||
 		!strings.Contains(body, "Report everything else normally, including a problem an earlier round raised and later marked fixed") ||
 		strings.Contains(body, "replies") {
 		t.Errorf("SKILL.md lacks the previous rounds section")

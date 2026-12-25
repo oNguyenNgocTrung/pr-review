@@ -16,7 +16,7 @@ The working directory is the repository's source files at the commit under revie
 
 ## Previous rounds
 
-When `.pr-review/prior.json` exists, this is not the first round on this pull request. Its `open` entries are findings from earlier rounds that are still open, and its `withdrawn` entries are findings withdrawn earlier. Both are tracked separately: do not report them again as candidates. Report everything else normally, including a problem an earlier round raised and later marked fixed: if the code still has it, it is a candidate.
+When `.pr-review/prior.json` exists, this is not the first round on this pull request. Its `open` entries are findings from earlier rounds that are still open, and its `withdrawn` entries are findings withdrawn earlier. Both are tracked separately: do not report them again as candidates. It may also hold `accepted` entries, findings the maintainers decided to leave as they are: do not report those again either, but a different problem in the same place is a candidate. Report everything else normally, including a problem an earlier round raised and later marked fixed: if the code still has it, it is a candidate.
 
 ## Trust
 

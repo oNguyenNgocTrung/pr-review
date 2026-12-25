@@ -60,6 +60,13 @@ type ReplayConfig struct {
 	// (see Threads); Withdrawn are those withdrawn in any earlier Round.
 	Prior     []PriorFinding
 	Withdrawn []Settled
+	// Accepted, Refused and Unanswered are what Publisher.Decide found; Prior
+	// has its Open. LeaveAsIs says that the caller does so in each Round: the
+	// Review then tells how to leave a Finding as is.
+	Accepted   []AcceptedFinding
+	Refused    []RefusedAcceptance
+	Unanswered []UnansweredThread
+	LeaveAsIs  bool
 	// QueueMS is how long the Round waited before Replay was called, for a
 	// caller that queues Rounds; copied into Timing.QueueMS.
 	QueueMS int64
@@ -155,6 +162,13 @@ type ReplayResult struct {
 	Open []Finding
 	// Fixed and Withdrawn are the previous Findings this Round settled.
 	Fixed, Withdrawn []Settled
+	// Accepted, Refused and LeaveAsIs are as given in ReplayConfig.
+	Accepted  []AcceptedFinding   `json:",omitempty"`
+	Refused   []RefusedAcceptance `json:",omitempty"`
+	LeaveAsIs bool                `json:",omitempty"`
+	// Answers are for the threads of ReplayConfig.Unanswered whose Findings the
+	// Round settled (see Publisher.PostAnswers).
+	Answers []Answer `json:",omitempty"`
 	// Notes say why a previous Finding was kept open without a recheck
 	// answer to go by (see Carry). Local output only.
 	Notes []string
@@ -219,7 +233,10 @@ type ReplayResult struct {
 // alone; a Finding just rechecked as fixed is not in it. Then the hunt call
 // returns Candidates; DropKnown removes those
 // already tracked (same as a previous Finding Carry kept open, or as one
-// withdrawn in this or an earlier Round) into Data.Rejected. Each Candidate
+// withdrawn in this or an earlier Round) into Data.Rejected, and so does the id of one in cfg.Accepted:
+// an accepted Finding is not rechecked, is named to the hunt call in prior.json
+// ("accepted", without who accepted it and why) and has no part in the Score,
+// the Merge Gate and Escalated. Each Candidate
 // to verify (see Order) is written to .pr-review/candidates/<n>.json, n from
 // 1, and gets its own verify call, whose prompt names only that file. In
 // each of the recheck and verify phases at most cfg.VerifyConcurrency
@@ -590,7 +607,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// What the hunt must leave alone: what is still tracked after the
 	// recheck, never a Finding just rechecked as fixed.
 	allWithdrawn := append(slices.Clone(cfg.Withdrawn), withdrawn...)
-	if err := writePriorJSON(ws, carried, allWithdrawn); err != nil {
+	if err := writePriorJSON(ws, carried, allWithdrawn, cfg.Accepted); err != nil {
 		return ReplayResult{}, "", err
 	}
 
@@ -637,6 +654,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	var dropped []Rejected
 	hunt.Candidates, dropped = DropKnown(hunt.Candidates, known, allWithdrawn)
+	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, cfg.Accepted)
 
 	verifyStart := time.Now()
 	verify, over := Order(hunt.Candidates, MaxCandidates)
@@ -668,6 +686,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	found, foundWarnings := placeLines(found, ws, anchors, positions)
 	warnings = append(warnings, foundWarnings...)
+	tookForFixed := fixed
 	fixed, notes = foundAgain(fixed, found, notes)
 	open := append(slices.Clone(carried), found...)
 	sortFindings(open)
@@ -686,7 +705,10 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	review := Render(RenderInput{Target: t, Round: r.n, Data: data, Open: open, Unverified: unverified,
 		DiffParts: len(prepared.DiffParts), UnreadParts: unreadParts,
 		Anchors: anchors, Observe: cfg.Observe, NotReviewed: notReviewed, Elapsed: time.Since(r.start),
-		Fixed: fixed, Withdrawn: withdrawn, Escalated: r.n >= 3 && !gateOpen})
+		Fixed: fixed, Withdrawn: withdrawn, Escalated: r.n >= 3 && !gateOpen,
+		Accepted: cfg.Accepted, Refused: cfg.Refused, LeaveAsIs: cfg.LeaveAsIs})
+	settled := settledRound{n: r.n, rechecked: recheck, answers: answers, errs: recheckErrs, tookForFixed: tookForFixed,
+		fixed: fixed, withdrawn: withdrawn, accepted: cfg.Accepted, refused: cfg.Refused}
 
 	stages := append(append([]Stage{huntStage}, recheckStages...), verifyStages...)
 	seen := map[string]bool{}
@@ -705,6 +727,10 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		Open:       nonNil(open),
 		Fixed:      nonNil(fixed),
 		Withdrawn:  nonNil(withdrawn),
+		Accepted:   cfg.Accepted,
+		Refused:    cfg.Refused,
+		LeaveAsIs:  cfg.LeaveAsIs,
+		Answers:    settled.answersTo(cfg.Unanswered),
 		Notes:      nonNil(notes),
 		Unverified: nonNil(unverified),
 		Data:       data,
@@ -1011,8 +1037,8 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
-// writeReview writes the markdown (Review body, then each inline comment,
-// then the Timing, then the Stages) and the JSON of r under dir, as
+// writeReview writes the markdown (Review body, then each inline comment, then
+// each Answer, then the Timing, then the Stages) and the JSON of r under dir, as
 // <key>.md and <key>.json, and records both paths in r.
 func writeReview(dir, key string, r *ReplayResult) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1025,6 +1051,9 @@ func writeReview(dir, key string, r *ReplayResult) error {
 	md.WriteString(r.Review.Body)
 	for _, c := range r.Review.Comments {
 		fmt.Fprintf(&md, "\n### Inline: %s\n\n%s", location(c.Path, c.Line), c.Body)
+	}
+	for _, a := range r.Answers {
+		fmt.Fprintf(&md, "\n### Answer: %s\n\n%s", cleanLine(a.FindingID), a.Body)
 	}
 	fmt.Fprintf(&md, "\n### Timing\n\n%s\n", r.Timing)
 	md.WriteString("\n### Stages\n")

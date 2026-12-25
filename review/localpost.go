@@ -19,13 +19,17 @@ import (
 // RoundRecord is what a posted Round leaves for the next one.
 type RoundRecord struct {
 	// Open are the Findings open after the Round; each has its FirstRound.
-	Open       []Finding `json:"open"`
-	Fixed      []Settled `json:"fixed"`
-	Withdrawn  []Settled `json:"withdrawn"`
-	Score      int       `json:"score"`
-	GateOpen   bool      `json:"gate_open"`
-	Unverified int       `json:"unverified"` // how many need a human check
-	Timing     Timing    `json:"timing"`
+	Open      []Finding `json:"open"`
+	Fixed     []Settled `json:"fixed"`
+	Withdrawn []Settled `json:"withdrawn"`
+	// Accepted are the Findings left as is, by this Round or an earlier one.
+	Accepted []AcceptedFinding `json:"accepted,omitempty"`
+	// Unanswered are the answers of the Round that are not known to be posted.
+	Unanswered []Answer `json:"unanswered,omitempty"`
+	Score      int      `json:"score"`
+	GateOpen   bool     `json:"gate_open"`
+	Unverified int      `json:"unverified"` // how many need a human check
+	Timing     Timing   `json:"timing"`
 	// Base is the pull request's base branch when the Round ran; "" on a
 	// Round stored before it was recorded.
 	Base string `json:"base,omitempty"`
@@ -40,6 +44,11 @@ type LocalPoster struct {
 	OutDir string
 	// Lang is the ReplayConfig.Lang of a Round run now (see Saved).
 	Lang LanguageChoice
+	// LeaveAsIs makes Plan look for acceptances and unanswered Replies (see
+	// Publisher.Decide). The caller then passes what it finds to Replay, with
+	// ReplayConfig.LeaveAsIs, and calls Answer after Post. Without it, Plan
+	// gives every previous Finding as open.
+	LeaveAsIs bool
 	// Warn, when set, gets what went wrong without stopping Post.
 	Warn func(string)
 }
@@ -54,10 +63,16 @@ type PostPlan struct {
 	// is its Round and there is nothing to do.
 	Posted *PostedReview
 	Round  int
-	// Prior and Withdrawn are for ReplayConfig.
-	Prior     []PriorFinding
-	Withdrawn []Settled
-	Warnings  []string
+	// These are for ReplayConfig.
+	Prior      []PriorFinding
+	Withdrawn  []Settled
+	Accepted   []AcceptedFinding
+	Refused    []RefusedAcceptance
+	Unanswered []UnansweredThread
+	Warnings   []string
+	// late are answers of the last Round that GitHub did not take, about
+	// Findings that this Round does not look at any more.
+	late []Answer
 	// baseSHA is the pull request's base commit, and fileLanguage reads
 	// .github/pr-review.yml there; Saved calls it only when it needs to.
 	baseSHA      string
@@ -224,6 +239,7 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 	}
 	var latest RoundRecord
 	var ids []int64
+	rounds := map[int64]int{}
 	for _, rv := range reviews {
 		at := t
 		at.SHA = rv.sha
@@ -243,29 +259,48 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 		plan.Round = rv.round + 1
 		plan.Withdrawn = append(plan.Withdrawn, rec.Withdrawn...)
 		ids = append(ids, rv.ID)
+		rounds[rv.ID] = rv.round
 		latest = rec
 	}
-	if len(latest.Open) == 0 {
-		return plan, nil
+	tracked := append(findingIDs(latest.Open), acceptedIDs(latest.Accepted)...)
+	for _, a := range latest.Unanswered {
+		if !slices.Contains(tracked, a.FindingID) {
+			plan.late = append(plan.late, a)
+		}
 	}
-	for _, f := range latest.Open {
-		plan.Prior = append(plan.Prior, PriorFinding{Finding: f})
+	if len(tracked) == 0 {
+		return plan, nil
 	}
 	comments, err := p.Pub.ReviewComments(ctx, t)
 	if err != nil {
 		return PostPlan{}, err
 	}
-	plan.Prior = Threads(plan.Prior, comments, ids)
+	d := Decisions{Open: slices.Clone(latest.Open)}
+	if p.LeaveAsIs {
+		d, err = p.Pub.Decide(ctx, t, Discussion{Open: latest.Open, Accepted: latest.Accepted, Reviews: rounds, Comments: comments, Login: login})
+		if err != nil {
+			return PostPlan{}, err
+		}
+	} else {
+		for _, a := range latest.Accepted {
+			d.Open = append(d.Open, a.Finding)
+		}
+	}
+	for _, f := range d.Open {
+		plan.Prior = append(plan.Prior, PriorFinding{Finding: f})
+	}
+	plan.Prior = Threads(plan.Prior, Replies(comments, login), ids)
+	plan.Accepted, plan.Refused, plan.Unanswered = d.Accepted, d.Refused, d.Unanswered
 	return plan, nil
 }
 
 // Saved returns the result an earlier Replay left in OutDir for plan's Round,
 // when it can be posted as it is: same commit, base branch and mode, run with
-// the same previous and withdrawn Findings, no forbidden tool used, and the
-// setting of the Review language it was made with is what p.Lang and the
+// the same previous Findings, accepted or not, and the same withdrawn ones, no
+// forbidden tool used, and the setting of the Review language it was made with is what p.Lang and the
 // reviewed repository's file give now; Language.Source of the returned result
-// says what decides it now. A Reply written since does not count: what was
-// read is what is posted. nil means the Round must be run.
+// says what decides it now. A Reply written or deleted since does not count,
+// nor does an acceptance: what was read is what is posted. nil means the Round must be run.
 func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 	key := plan.Target.Key(plan.Round)
 	path := filepath.Join(p.OutDir, key+".json")
@@ -284,7 +319,8 @@ func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 		strings.Contains(res.Review.Body, observeNote) != observe {
 		return nil, nil
 	}
-	if len(res.Forbidden) > 0 || !slices.Equal(res.PriorIDs, priorIDs(plan.Prior)) ||
+	given := sortedIDs(res.PriorIDs, acceptedIDs(res.Accepted))
+	if len(res.Forbidden) > 0 || !slices.Equal(given, sortedIDs(priorIDs(plan.Prior), acceptedIDs(plan.Accepted))) ||
 		!slices.Equal(res.WithdrawnIDs, settledIDs(plan.Withdrawn)) {
 		return nil, nil
 	}
@@ -326,6 +362,28 @@ func priorIDs(ps []PriorFinding) []string {
 	return ids
 }
 
+func findingIDs(fs []Finding) []string {
+	var ids []string
+	for _, f := range fs {
+		ids = append(ids, f.ID)
+	}
+	return ids
+}
+
+func acceptedIDs(as []AcceptedFinding) []string {
+	var ids []string
+	for _, a := range as {
+		ids = append(ids, a.ID)
+	}
+	return ids
+}
+
+func sortedIDs(a, b []string) []string {
+	ids := slices.Concat(a, b)
+	slices.Sort(ids)
+	return ids
+}
+
 func settledIDs(ss []Settled) []string {
 	var ids []string
 	for _, s := range ss {
@@ -361,6 +419,7 @@ func (p LocalPoster) Post(ctx context.Context, plan PostPlan, res ReplayResult, 
 	// finds the Review there and its record here. Without the Review on
 	// GitHub the record counts for nothing.
 	kept := postedRecord{Target: t, Round: n, Record: newRoundRecord(n, res)}
+	kept.Record.Unanswered = answersDue(plan, res)
 	if err := p.writeRecord(kept); err != nil {
 		return PostedReview{}, err
 	}
@@ -391,6 +450,41 @@ func (p LocalPoster) warn(s string) {
 	}
 }
 
+// answersDue are the answers to post with res: its own, and the late ones about
+// a Finding that did not come up again.
+func answersDue(plan PostPlan, res ReplayResult) []Answer {
+	open := findingIDs(res.Open)
+	late := slices.DeleteFunc(slices.Clone(plan.late), func(a Answer) bool { return slices.Contains(open, a.FindingID) })
+	return append(late, res.Answers...)
+}
+
+// Answer posts the answers of res, whose Review Post has posted, in the threads
+// of the previous Findings, and returns how many. What goes wrong is only
+// warned of: the next Round posts what is still due.
+func (p LocalPoster) Answer(ctx context.Context, plan PostPlan, res ReplayResult) int {
+	due := answersDue(plan, res)
+	if len(due) == 0 {
+		return 0
+	}
+	posted, failed, errs := p.Pub.PostAnswers(ctx, plan.Target, plan.Login, due)
+	for _, err := range errs {
+		p.warn("a reply was not answered, the next round does it: " + err.Error())
+	}
+	b, err := os.ReadFile(p.recordPath(plan.Target, plan.Round))
+	var kept postedRecord
+	if err == nil {
+		err = json.Unmarshal(b, &kept)
+	}
+	if err == nil {
+		kept.Record.Unanswered = failed
+		err = p.writeRecord(kept)
+	}
+	if err != nil {
+		p.warn(err.Error()) // the threads tell the next Round what is answered
+	}
+	return posted
+}
+
 // newRoundRecord is what Round n with result res leaves for the next one.
 func newRoundRecord(n int, res ReplayResult) RoundRecord {
 	open := slices.Clone(res.Open)
@@ -399,7 +493,7 @@ func newRoundRecord(n int, res ReplayResult) RoundRecord {
 			open[i].FirstRound = n
 		}
 	}
-	return RoundRecord{Open: nonNil(open), Fixed: nonNil(res.Fixed), Withdrawn: nonNil(res.Withdrawn), Score: res.Score,
+	return RoundRecord{Open: nonNil(open), Fixed: nonNil(res.Fixed), Withdrawn: nonNil(res.Withdrawn), Accepted: res.Accepted, Score: res.Score,
 		GateOpen: res.GateOpen, Unverified: len(res.Unverified), Timing: res.Timing, Base: res.BaseRef}
 }
 
@@ -409,6 +503,7 @@ func foldedReview(t Target, n int, res ReplayResult, observe bool, notReviewed [
 	return Render(RenderInput{Target: t, Round: n, Data: res.Data, Open: res.Open, Unverified: res.Unverified,
 		Anchors: Anchors{}, Observe: observe, NotReviewed: notReviewed,
 		Elapsed: time.Duration(res.Timing.TotalMS) * time.Millisecond, Fixed: res.Fixed, Withdrawn: res.Withdrawn,
+		Accepted: res.Accepted, Refused: res.Refused, LeaveAsIs: res.LeaveAsIs,
 		Escalated: n >= 3 && !res.GateOpen})
 }
 

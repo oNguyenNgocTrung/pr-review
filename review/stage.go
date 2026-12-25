@@ -154,13 +154,23 @@ func writeRechecks(ws string, prior []PriorFinding, setting string) error {
 }
 
 // writePriorJSON writes <ws>/<ContextDir>/prior.json, {"open": open,
-// "withdrawn": withdrawn}, when either is not empty: what the hunt call must
-// not report again. It holds Findings only, never a Reply.
-func writePriorJSON(ws string, open []Finding, withdrawn []Settled) error {
-	if len(open) == 0 && len(withdrawn) == 0 {
+// "withdrawn": withdrawn, "accepted": accepted}, when one is not empty: what
+// the hunt call must not report again. It holds Findings only, never a Reply:
+// who accepted a Finding, and why, is left out. Without accepted ones it has no
+// such key.
+func writePriorJSON(ws string, open []Finding, withdrawn []Settled, accepted []AcceptedFinding) error {
+	if len(open) == 0 && len(withdrawn) == 0 && len(accepted) == 0 {
 		return nil
 	}
-	return writeContextJSON(ws, "prior.json", map[string]any{"open": nonNil(open), "withdrawn": nonNil(withdrawn)})
+	doc := map[string]any{"open": nonNil(open), "withdrawn": nonNil(withdrawn)}
+	if len(accepted) > 0 {
+		var fs []Finding
+		for _, a := range accepted {
+			fs = append(fs, a.Finding)
+		}
+		doc["accepted"] = fs
+	}
+	return writeContextJSON(ws, "prior.json", doc)
 }
 
 // verifyAll makes one verify call per Candidate (base with a Prompt naming

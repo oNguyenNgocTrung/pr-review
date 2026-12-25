@@ -616,3 +616,42 @@ func TestLocalPostSavedIgnoresRepositoryCase(t *testing.T) {
 		})
 	}
 }
+
+// The Review that GitHub refuses with inline comments is rendered again with the
+// same decisions.
+func TestLocalPostFoldsWithAcceptances(t *testing.T) {
+	g, p := newLocalPoster(t)
+	g.refuseInline = true
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	res.LeaveAsIs = true
+	res.Accepted = []AcceptedFinding{{Finding: Finding{ID: "two", Severity: "P1", Title: "Two", Path: "a.go", Line: 4}, Acceptance: Acceptance{Login: "octocat", Reason: "ok"}}}
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
+		t.Fatal(err)
+	}
+	body := g.posts[1]["body"].(string)
+	for _, want := range []string{leaveAsIsNote, "## Accepted\n\n- **P1** Two (`a.go:4`), left as is by `octocat`: ok"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("folded body misses %q:\n%s", want, body)
+		}
+	}
+}
+
+// A caller that does not ask for acceptances gets every previous Finding as
+// open, also one accepted meanwhile, and causes no request it did not before.
+func TestLocalPostPlanWithoutLeaveAsIs(t *testing.T) {
+	g, p := newLocalPoster(t)
+	res := lpResult(t, p, lpSHA1, 1, "one")
+	res.Accepted = []AcceptedFinding{{Finding: Finding{ID: "two", Severity: "P1", Title: "Two", Path: "a.go", Line: 4, FirstRound: 1}, Acceptance: Acceptance{Login: "octocat", CommentID: 11}}}
+	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
+		t.Fatal(err)
+	}
+	g.comments = []map[string]any{
+		{"id": 10, "pull_request_review_id": 1, "user": map[string]any{"login": "me", "type": "User"}, "body": "x <!-- pr-review:finding id=one -->"},
+		{"id": 11, "in_reply_to_id": 10, "user": map[string]any{"login": "octocat", "type": "User"}, "body": "Left as is: ok"},
+	}
+	g.head = lpSHA2
+	plan := lpPlan(t, p, lpSHA2)
+	wantEq(t, "prior", priorIDs(plan.Prior), []string{"one", "two"})
+	wantEq(t, "replies", len(plan.Prior[0].Replies), 1)
+	wantEq(t, "decisions", len(plan.Accepted)+len(plan.Refused)+len(plan.Unanswered), 0)
+}
