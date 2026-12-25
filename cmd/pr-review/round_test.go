@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,12 +130,18 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 
 // pullRequest7 is what reviewable sets up.
 type pullRequest7 struct {
-	record    string        // of the calls to claude, see testutil.ReadCalls
-	mayPost   bool          // else a request that only -post makes fails the test
-	posted    []string      // the bodies
-	inline    []string      // the bodies of all inline comments posted
-	base      string        // the base commit GitHub gives
-	head      string        // the head commit GitHub gives; see push
+	record    string     // of the calls to claude, see testutil.ReadCalls
+	mayPost   bool       // else a request that only -post makes fails the test
+	posted    []string   // the bodies
+	inline    []string   // the bodies of all inline comments posted
+	base      string     // the base commit GitHub gives
+	mu        sync.Mutex // held to read and write what changes while a command runs
+	head      string     // the head commit GitHub gives; see push
+	state     string     // "" is open
+	merged    bool
+	reads     int           // of the pull request
+	onRead    func(n int)   // called before the answer to the n-th read, when set
+	down      bool          // GitHub answers a read of the pull request with an error
 	repo      string        // the bare repository of acme/app
 	postTakes time.Duration // how long GitHub takes to answer a post
 	// configStatus is the answer to a read of the base commit's .github; 0:
@@ -141,8 +149,25 @@ type pullRequest7 struct {
 	configStatus int
 }
 
-// push adds a commit that appends to app/a.rb and makes it the head.
+// push adds a commit that appends a line to app/a.rb and makes it the head.
 func (f *pullRequest7) push(t *testing.T) {
+	t.Helper()
+	f.pushChange(t, func(src string) {
+		file := filepath.Join(src, "app", "a.rb")
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text = fmt.Appendf(text, "puts 'page %d'\n", bytes.Count(text, []byte("\n"))+2)
+		if err := os.WriteFile(file, text, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// pushChange adds a commit with what change does to the files under src, and
+// makes it the head.
+func (f *pullRequest7) pushChange(t *testing.T, change func(src string)) {
 	t.Helper()
 	src := filepath.Join(t.TempDir(), "src")
 	git := func(args ...string) string {
@@ -155,12 +180,19 @@ func (f *pullRequest7) push(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	git("clone", "-q", f.repo, src)
-	if err := os.WriteFile(filepath.Join(src, "app", "a.rb"), []byte("puts 'page 2'\nputs 'page 3'\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git("-C", src, "commit", "-qam", "more")
+	change(src)
+	git("-C", src, "add", ".")
+	git("-C", src, "commit", "-qm", "more")
 	git("-C", src, "push", "-q", "origin", "main")
-	f.head = git("-C", src, "rev-parse", "HEAD")
+	head := git("-C", src, "rev-parse", "HEAD")
+	f.change(func() { f.head = head })
+}
+
+// change changes what GitHub answers, also while a command runs.
+func (f *pullRequest7) change(by func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	by()
 }
 
 // answers makes claude answer the hunt with data and the verify call of
@@ -214,8 +246,18 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 		var v any
 		switch what := r.Method + " " + r.URL.Path; {
 		case what == "GET "+pull:
-			v = map[string]any{"number": 7, "state": "open", "title": "T",
-				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": f.head}}
+			f.mu.Lock()
+			if f.reads++; f.onRead != nil {
+				f.onRead(f.reads)
+			}
+			state, merged, head, down := f.state, f.merged, f.head, f.down
+			f.mu.Unlock()
+			if down {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			v = map[string]any{"number": 7, "state": cmp.Or(state, "open"), "merged": merged, "title": "T",
+				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": head}}
 		case f.configStatus != 0 && what == "GET /repos/acme/app/contents/.github":
 			w.WriteHeader(f.configStatus)
 			return
