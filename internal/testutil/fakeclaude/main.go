@@ -23,14 +23,22 @@
 // Any other prompt, as the reviewer sends them, runs the default mode: a
 // success Outcome.
 //
-// Two variables apply to any run, whatever the prompt's shape:
+// These variables apply to any run, whatever the prompt's shape:
 //
 //	FAKECLAUDE_OUTCOME_FILE=<path>  the file's content is the Outcome of the
-//	                                default and success modes
+//	                                default, success, sleep and usage modes
 //	FAKECLAUDE_TOOLS=Read,Bash      one assistant message with a tool_use per
 //	                                name, before the result
+//	FAKECLAUDE_EVENTS_FILE=<path>   the file's content is printed before those
+//	                                tools: stream events, one per line. $WORKSPACE
+//	                                in it is the working directory, without links,
+//	                                as the real CLI names files
+//	FAKECLAUDE_SLEEP_MS=<n>         sleeps n milliseconds after the events of all
+//	                                these variables, before those of the mode
+//	FAKECLAUDE_MARK_DIR=<dir>       appends "start <pid>" to <dir>/marks when the
+//	                                fake starts and "end <pid>" just before it exits
 //
-// More variables, for the reviewer's kinds of call:
+// One more is for the reviewer's kinds of call:
 //
 //	FAKECLAUDE_OUTCOME_DIR=<dir>    takes precedence over FAKECLAUDE_OUTCOME_FILE.
 //	                                A prompt that is exactly "Verify the candidate
@@ -47,18 +55,14 @@
 //	                                like it but ending in .usage, holds usageSteps to
 //	                                emit before answering.
 //
-// These files are used verbatim as structured_output, whatever JSON they hold:
-// the fake checks no schema, so a test can answer with a malformed envelope
-// (say, the payload beside "data" instead of inside it).
-//
-//	FAKECLAUDE_MARK_DIR=<dir>       appends "start <pid>" to <dir>/marks when the
-//	                                fake starts and "end <pid>" just before it exits
-//	FAKECLAUDE_SLEEP_MS=<n>         sleeps n milliseconds before answering
+// The Outcome files are used verbatim as structured_output, whatever JSON they
+// hold: the fake checks no schema, so a test can answer with a malformed
+// envelope (say, the payload beside "data" instead of inside it).
 //
 // Two calls start no session and answer at once:
 //
-//	--help              -> the flags the reviewer passes, without the one named
-//	                       by FAKECLAUDE_HELP_WITHOUT
+//	--help              -> some of the flags the reviewer passes, without the one
+//	                       named by FAKECLAUDE_HELP_WITHOUT
 //	auth status --json  -> FAKECLAUDE_AUTH verbatim, exit 1 when it is not
 //	                       logged in; default a login
 //
@@ -227,6 +231,18 @@ func run() int {
 		mode = "limit"
 	} else {
 		limitAt = time.Now().Add(time.Hour).Unix()
+	}
+	if f := os.Getenv("FAKECLAUDE_EVENTS_FILE"); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "FAKECLAUDE_EVENTS_FILE:", err)
+			return 1
+		}
+		wd, _ := os.Getwd()
+		if real, err := filepath.EvalSymlinks(wd); err == nil {
+			wd = real
+		}
+		fmt.Print(strings.ReplaceAll(string(b), "$WORKSPACE", wd))
 	}
 	if names := os.Getenv("FAKECLAUDE_TOOLS"); names != "" {
 		var content []any

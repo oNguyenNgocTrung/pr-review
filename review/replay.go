@@ -67,6 +67,9 @@ type ReplayConfig struct {
 	// Claude call; its error ends the Round without one. A Round that ends
 	// earlier (see Skipped) never runs it.
 	BeforeClaude func(ctx context.Context) error
+	// Progress, when set, is told what happens in the Round while it runs. It
+	// has no part in the result.
+	Progress Progress
 }
 
 // Timing is the wall-clock time, in milliseconds, of each phase of a Round:
@@ -331,7 +334,9 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 
 	remote := strings.TrimRight(cfg.RemoteBase, "/") + "/" + t.Owner + "/" + t.Repo + ".git"
 	syncStart := time.Now()
+	endFetch := startPhase(cfg.Progress, PhaseFetch, 0)
 	mirror, err := Mirror{Dir: cfg.MirrorDir}.Sync(ctx, t, remote, cfg.Client.Token, pr.BaseSHA, t.SHA)
+	endFetch(err)
 	if err != nil {
 		return ReplayResult{}, err
 	}
@@ -348,7 +353,7 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 		return FetchBlobs(ctx, mirror, remote, cfg.Client.Token, oids)
 	}
 	r := &round{cfg: cfg, t: t, pr: pr, n: n, key: key, ws: ws, ctxOut: filepath.Join(cfg.OutDir, key+".context"),
-		maxTurns: maxTurns, models: models, prompts: ps, concurrency: concurrency, start: start}
+		maxTurns: maxTurns, models: models, prompts: ps, concurrency: concurrency, start: start, endSave: func(error) {}}
 	out, transcript, err := r.run(ctx, mirror, fetchBlobs)
 	out.BaseRef, out.BaseSHA = pr.BaseRef, pr.BaseSHA
 	out.PriorIDs, out.WithdrawnIDs = priorIDs(cfg.Prior), settledIDs(cfg.Withdrawn)
@@ -370,6 +375,7 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 	}
 	if err != nil {
 		_, where, _ := finish()
+		r.endSave(err)
 		if transcript != "" {
 			return ReplayResult{}, fmt.Errorf("%w (%s, transcript %s)", err, where, transcript)
 		}
@@ -395,6 +401,7 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 	// context copy or removal cannot lose it: those only add Warnings.
 	if err := writeReview(cfg.OutDir, key, &out); err != nil {
 		_, where, _ := finish()
+		r.endSave(err)
 		return ReplayResult{}, fmt.Errorf("%w (%s)", err, where)
 	}
 	kept, _, cleanErr := finish()
@@ -413,6 +420,7 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, erro
 	if err := writeReview(cfg.OutDir, key, &out); err != nil {
 		out.Warnings = append(out.Warnings, "final timing and warnings not written: "+err.Error())
 	}
+	r.endSave(nil)
 	return out, nil
 }
 
@@ -468,6 +476,9 @@ type round struct {
 	concurrency int       // recheck or verify calls at once
 	start       time.Time // when Replay started
 	verifyEnd   time.Time // set by run when the verify phase ends
+	// endSave ends PhaseSave, which run starts and Replay ends; it does nothing
+	// when run did not get there.
+	endSave func(error)
 }
 
 // run prepares the Workspace from the mirror, makes the Round's calls,
@@ -477,6 +488,7 @@ type round struct {
 func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.Context, []string) error) (out ReplayResult, transcript string, err error) {
 	cfg, t, ws := r.cfg, r.t, r.ws
 	prepareStart := time.Now()
+	endPrepare := startPhase(cfg.Progress, PhasePrepare, 0)
 	prepared, err := Prepare(ctx, ws, PrepareInput{
 		Target:     t,
 		PR:         r.pr,
@@ -489,6 +501,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		Companion:  companionLoader(cfg),
 		Lang:       cfg.Lang,
 	})
+	endPrepare(err)
 	if err != nil {
 		return ReplayResult{}, "", err
 	}
@@ -537,18 +550,21 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		}
 	}
 	recheckStart := time.Now()
+	endRecheck := func(error) {}
+	if len(recheck) > 0 {
+		endRecheck = startPhase(cfg.Progress, PhaseRecheck, len(recheck))
+	}
 	// Only the calls that open the Round stop on a high usage limit; later ones
 	// finish the work already paid for.
 	recheckSpec := itemSpec(RecheckSchema(), r.prompts.recheck)
 	recheckSpec.StopIfUsageHigh = true
 	answers, recheckErrs, recheckStages, limit := recheckAll(ctx, run, recheckSpec,
-		recheck, r.concurrency, cfg.OutDir, r.key)
-	if limit != nil {
-		return ReplayResult{}, "", limit
+		recheck, r.concurrency, cfg.OutDir, r.key, cfg.Progress)
+	if err := phaseError(ctx, limit); err != nil {
+		endRecheck(err)
+		return ReplayResult{}, "", err
 	}
-	if ctx.Err() != nil {
-		return ReplayResult{}, "", errors.New("review: replay: canceled")
-	}
+	endRecheck(nil)
 	var recheckTime time.Duration
 	if len(recheck) > 0 {
 		recheckTime = time.Since(recheckStart)
@@ -584,16 +600,24 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}}
 	reads := newPartReads(ws, prepared.DiffParts)
 	huntCall.observe = reads.observe
+	huntCall.report = newStageReport(cfg.Progress, ws, RunningStage{Phase: PhaseHunt, N: 1, Total: 1})
+	endHunt := startPhase(cfg.Progress, PhaseHunt, 1)
 	huntStage, res, err := runStage(ctx, run, huntCall)
 	huntTime := time.Since(huntStart)
 	transcript = huntStage.Transcript
+	var hunt Hunt
+	if err == nil {
+		if hunt, err = DecodeHunt(res.Outcome.Data); err != nil {
+			err = fmt.Errorf("review: replay: hunt: %w (top-level keys: %s)", err, topLevelKeys(res.OutcomeRaw))
+		}
+	}
 	if err != nil {
+		huntCall.report.ended(huntStage, StageEnd{}, stageError(err))
+		endHunt(err)
 		return ReplayResult{}, transcript, err
 	}
-	hunt, err := DecodeHunt(res.Outcome.Data)
-	if err != nil {
-		return ReplayResult{}, transcript, fmt.Errorf("review: replay: hunt: %w (top-level keys: %s)", err, topLevelKeys(res.OutcomeRaw))
-	}
+	huntCall.report.ended(huntStage, StageEnd{Candidates: len(hunt.Candidates)}, nil)
+	endHunt(nil)
 	language, languageWarning := usedLanguage(prepared.Language, prepared.FileLanguage, hunt.Language)
 	// A Finding rechecked as fixed is not known any more: found again, it is
 	// reported again.
@@ -609,16 +633,20 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	if err := writeCandidates(ws, verify, language.Used); err != nil {
 		return ReplayResult{}, transcript, err
 	}
+	endVerify := func(error) {}
+	if len(verify) > 0 {
+		endVerify = startPhase(cfg.Progress, PhaseVerify, len(verify))
+	}
 	verdicts, errs, verifyStages, limit := verifyAll(ctx, run, itemSpec(VerifySchema(), r.prompts.verify),
-		verify, r.concurrency, cfg.OutDir, r.key)
-	if limit != nil {
-		return ReplayResult{}, transcript, limit
+		verify, r.concurrency, cfg.OutDir, r.key, cfg.Progress)
+	if err := phaseError(ctx, limit); err != nil {
+		endVerify(err)
+		return ReplayResult{}, transcript, err
 	}
-	if ctx.Err() != nil {
-		return ReplayResult{}, transcript, errors.New("review: replay: canceled")
-	}
+	endVerify(nil)
 	r.verifyEnd = time.Now()
 	verifyTime := r.verifyEnd.Sub(verifyStart)
+	r.endSave = startPhase(cfg.Progress, PhaseSave, 0)
 
 	data := Assemble(hunt, verify, verdicts, errs, over)
 	data.Rejected = append(data.Rejected, dropped...)
@@ -697,6 +725,15 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		out.Workspace = ws
 	}
 	return out, transcript, nil
+}
+
+// phaseError is why a phase of recheck or verify calls ends the Round: limit
+// (see callAll), or that ctx was canceled.
+func phaseError(ctx context.Context, limit error) error {
+	if limit == nil && ctx.Err() != nil {
+		return errors.New("review: replay: canceled")
+	}
+	return limit
 }
 
 // contextFindings splits off the Findings whose own path lies in a loaded

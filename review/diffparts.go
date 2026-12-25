@@ -313,47 +313,33 @@ func newPartReads(ws string, parts []DiffPart) *partReads {
 // that asked for all of it (no offset past the first line, no limit under
 // its length) came back without an error.
 func (p *partReads) observe(line json.RawMessage) {
-	var ev struct {
-		Type    string `json:"type"`
-		Message struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(line, &ev) != nil || (ev.Type != "assistant" && ev.Type != "user") {
-		return
-	}
-	var content []struct {
-		Type      string `json:"type"`
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		ToolUseID string `json:"tool_use_id"`
-		IsError   bool   `json:"is_error"`
-		Input     struct {
+	ev := decodeEvent(line)
+	for _, c := range ev.toolCalls() {
+		var in struct {
 			FilePath string  `json:"file_path"`
 			Offset   float64 `json:"offset"`
 			Limit    float64 `json:"limit"`
-		} `json:"input"`
+		}
+		if c.Name != "Read" || c.ID == "" || json.Unmarshal(c.Input, &in) != nil {
+			continue
+		}
+		path := in.FilePath
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(p.ws, path) // the call's working directory
+		}
+		i, ok := p.parts[filepath.Clean(path)]
+		if ok && in.Offset <= 1 && (in.Limit == 0 || int(in.Limit) >= p.lines[i]) {
+			p.pending[c.ID] = i
+		}
 	}
-	if json.Unmarshal(ev.Message.Content, &content) != nil {
-		return // a plain string: no tool call in it
-	}
-	for _, c := range content {
-		switch {
-		case ev.Type == "assistant" && c.Type == "tool_use" && c.Name == "Read" && c.ID != "":
-			path := c.Input.FilePath
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(p.ws, path) // the call's working directory
-			}
-			i, ok := p.parts[filepath.Clean(path)]
-			if ok && c.Input.Offset <= 1 && (c.Input.Limit == 0 || int(c.Input.Limit) >= p.lines[i]) {
-				p.pending[c.ID] = i
-			}
-		case ev.Type == "user" && c.Type == "tool_result":
-			if i, ok := p.pending[c.ToolUseID]; ok {
-				delete(p.pending, c.ToolUseID)
-				if !c.IsError {
-					p.read[i] = true
-				}
+	for _, c := range ev.Blocks {
+		if ev.Type != "user" || c.Type != "tool_result" {
+			continue
+		}
+		if i, ok := p.pending[c.ToolUseID]; ok {
+			delete(p.pending, c.ToolUseID)
+			if !c.IsError {
+				p.read[i] = true
 			}
 		}
 	}

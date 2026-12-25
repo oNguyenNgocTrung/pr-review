@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
 	"github.com/oNguyenNgocTrung/pr-review/review"
@@ -127,13 +128,14 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 
 // pullRequest7 is what reviewable sets up.
 type pullRequest7 struct {
-	record  string   // of the calls to claude, see testutil.ReadCalls
-	mayPost bool     // else a request that only -post makes fails the test
-	posted  []string // the bodies
-	inline  []string // the bodies of all inline comments posted
-	base    string   // the base commit GitHub gives
-	head    string   // the head commit GitHub gives; see push
-	repo    string   // the bare repository of acme/app
+	record    string        // of the calls to claude, see testutil.ReadCalls
+	mayPost   bool          // else a request that only -post makes fails the test
+	posted    []string      // the bodies
+	inline    []string      // the bodies of all inline comments posted
+	base      string        // the base commit GitHub gives
+	head      string        // the head commit GitHub gives; see push
+	repo      string        // the bare repository of acme/app
+	postTakes time.Duration // how long GitHub takes to answer a post
 	// configStatus is the answer to a read of the base commit's .github; 0:
 	// the read fails the test.
 	configStatus int
@@ -234,6 +236,7 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			}
 			json.NewDecoder(r.Body).Decode(&b)
 			f.posted = append(f.posted, b.Body)
+			time.Sleep(f.postTakes)
 			for _, c := range b.Comments {
 				f.inline = append(f.inline, c.Body)
 			}
