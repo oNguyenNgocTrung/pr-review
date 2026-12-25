@@ -818,3 +818,67 @@ func TestWatchOfAFailureWithoutARound(t *testing.T) {
 	wantLines(t, stderr, f.head[:7]+": failed, no Round", "waiting for a push since 12:00:00, for at most 30m0s",
 		"stopped after 0 Rounds: nothing was pushed for 30m0s; a head got no Round because of an error")
 }
+
+// A head gets one Round in a watch, also without -post, whatever was pushed in
+// between. A push that brings one back counts for the idle time.
+func TestWatchReviewsAHeadOnce(t *testing.T) {
+	f, c := watchable(t)
+	first := f.head
+	c.between = []func(){func() { f.push(t) }, nil, nil, func() { f.change(func() { f.head = first }) }}
+	code, stdout, stderr := c.watching()
+	if got := reviewsOf(stdout); code != 0 || len(got) != 2 || got[0] != first || got[1] == first {
+		t.Fatalf("code %d, reviewed %q:\n%s", code, got, stderr)
+	}
+	lines := watchLines(stderr)
+	if got, want := lines[len(lines)-3:], []string{
+		first[:7] + " was pushed again: it already had its Round in this watch",
+		"waiting for a push since 12:04:00, for at most 30m0s",
+		"stopped after 2 Rounds: nothing was pushed for 30m0s"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// With -post, a head that already has a Review arrives as a push.
+func TestWatchOfAPushThatHasAReview(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost = true
+	reviewedHead := f.head
+	if code, out := command("run", "-post", pr7URL); code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	f.push(t)
+	first := f.head
+	c.between = []func(){func() { f.change(func() { f.head = reviewedHead }) }, nil, nil,
+		func() { f.change(func() { f.head = first }) }, nil, func() { f.change(func() { f.head = reviewedHead }) }}
+	code, stdout, stderr := c.watching("-post")
+	if got := reviewsOf(stdout); code != 0 || !slices.Equal(got, []string{first}) || len(f.reviews()) != 2 {
+		t.Fatalf("code %d, reviewed %q, %d Reviews:\n%s", code, got, len(f.reviews()), stderr)
+	}
+	wantLines(t, stderr,
+		first[:7]+": Round 2 started, 1 of at most 5 in this watch",
+		first[:7]+": Round 2 done, 0s",
+		"waiting for a push since 12:00:00, for at most 30m0s",
+		reviewedHead[:7]+" was pushed, its Round starts when no other push follows for 1m0s",
+		reviewedHead[:7]+": it already has a Review, no Round",
+		"waiting for a push since 12:02:00, for at most 30m0s",
+		first[:7]+" was pushed again: it already had its Round in this watch",
+		"waiting for a push since 12:04:00, for at most 30m0s",
+		reviewedHead[:7]+" was pushed again: it already had its turn in this watch",
+		"waiting for a push since 12:06:00, for at most 30m0s",
+		"stopped after 1 Round: nothing was pushed for 30m0s")
+}
+
+// At the limit, a head that already had its Round is not said to lack one.
+func TestWatchAtTheLimitOnAReviewedHead(t *testing.T) {
+	f, c := watchable(t)
+	first := f.head
+	c.between = []func(){func() {
+		f.push(t)
+		hunting := huntRuns(t)
+		c.during = []func(){func() { hunting(); f.change(func() { f.head = first }) }}
+	}}
+	code, _, stderr := c.watching("-max-rounds", "2")
+	if lines := watchLines(stderr); code != 0 || lines[len(lines)-1] != "stopped after 2 Rounds: the limit of this watch" {
+		t.Errorf("code %d:\n%s", code, stderr)
+	}
+}

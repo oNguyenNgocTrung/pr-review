@@ -63,8 +63,10 @@ type watch struct {
 	roundFailed bool // one or more of them
 	failed      bool // or something else, so that a head got no Round
 	gitHub      gitHubState
-	told        waitingFor // what showWaiting last said
-	stopLife    func()     // ends its signs of life
+	// done has the heads that get no other Round, and why.
+	done     map[string]string
+	told     waitingFor // what showWaiting last said
+	stopLife func()     // ends its signs of life
 }
 
 // gitHubState is what a watch knows of GitHub. A Round and the requests beside it
@@ -86,7 +88,7 @@ type waitingFor struct {
 // run watches until there is a reason to stop, says which, and returns the exit
 // code.
 func (w *watch) run(ctx context.Context) int {
-	w.stopLife = func() {}
+	w.stopLife, w.done = func() {}, map[string]string{}
 	why, code, err := w.loop(ctx)
 	w.stopLife()
 	if err != nil {
@@ -117,8 +119,8 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 		return "", 0, err
 	}
 	var (
-		done  string          // the head that needs no Round any more
-		next  = pr.HeadSHA    // the head that needs one, "" when there is none
+		seen  = pr.HeadSHA    // the head GitHub gave last
+		next  = pr.HeadSHA    // it too, while it needs a Round; else ""
 		since = w.clock.now() // the last push seen, or the end of the last Round
 		ready = true          // next needs no time to settle: it is the first
 	)
@@ -128,10 +130,12 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 		case err != nil:
 		case pr.State != "open":
 			return whyOver(pr), 0, nil
-		case pr.HeadSHA == done:
-			next = ""
-		case pr.HeadSHA != next:
-			next, since, ready = pr.HeadSHA, now, false
+		case pr.HeadSHA != seen:
+			seen, next, since, ready = pr.HeadSHA, pr.HeadSHA, now, false
+			if why := w.done[seen]; why != "" {
+				w.say("%.7s was pushed again: %s", seen, why)
+				next = ""
+			}
 		}
 		switch {
 		case err == nil && next != "" && (ready || now.Sub(since) >= settleTime):
@@ -149,9 +153,12 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 				}
 				break
 			}
-			done = "" // should it be the head again, it needs a Round
-			if meanings[u.result].headDone {
-				done = next
+			if !meanings[u.result].headDone {
+				seen = "" // should it be the head again, it needs a Round
+			} else if u.round == 0 {
+				w.done[next] = "it already had its turn in this watch"
+			} else {
+				w.done[next] = "it already had its Round in this watch"
 			}
 			next, since, ready = "", w.clock.now(), false
 			if meanings[u.result].askAgain && news == nil {
@@ -251,7 +258,7 @@ func (w *watch) after(ctx context.Context, u upshot, news *review.PullRequest) (
 		return whyOver(*news), 0, true
 	case w.started >= w.maxRounds:
 		why = "the limit of this watch"
-		if news != nil {
+		if news != nil && w.done[news.HeadSHA] == "" {
 			why += notReviewed(news.HeadSHA)
 		}
 		return why, 0, true
