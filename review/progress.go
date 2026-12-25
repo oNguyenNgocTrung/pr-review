@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Phase is a step of a Round that a Progress is told of.
@@ -52,7 +53,7 @@ type RunningStage struct {
 }
 
 // Activity is what a Stage is doing. It holds nothing else of what Claude wrote,
-// asked for or was given, so all of it may be shown.
+// asked for or was given, and its texts are Printable, so all of it may be shown.
 type Activity struct {
 	// Turns are the turns so far as Claude Code counts them, which is what
 	// claude.Spec.MaxTurns limits: one more than the tool calls.
@@ -69,8 +70,8 @@ type Activity struct {
 type StageEnd struct {
 	Took    time.Duration
 	CostUSD float64
-	// Err is why the Stage gave no usable answer, or nil. The rest is set only
-	// when it is nil.
+	// Err is why the Stage gave no usable answer, or nil. Its text may hold what
+	// Claude wrote, on several lines. The rest is set only when it is nil.
 	Err error
 	// Candidates is how many the hunt returned.
 	Candidates int
@@ -146,7 +147,7 @@ type activityReader struct {
 func (r *activityReader) read(ev streamEvent) {
 	for _, c := range ev.toolCalls() {
 		r.now.Turns++
-		r.now.Tool, r.now.Path = cutName(c.Name), r.path(c)
+		r.now.Tool, r.now.Path = Printable(cutName(c.Name)), Printable(r.path(c))
 	}
 }
 
@@ -229,4 +230,15 @@ func recheckResult(p PriorFinding, a Recheck, ws string) string {
 		return "withdrawn"
 	}
 	return "open"
+}
+
+// Printable is s with a "?" for every character that could move the cursor of a
+// terminal or hide text.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return '?'
+	}, s)
 }

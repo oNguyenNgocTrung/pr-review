@@ -12,16 +12,52 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
 )
 
-// paths is a Progress that keeps every path it is told.
-type paths struct{ got []string }
+// activities is a Progress that keeps every Activity it is told that names a
+// tool.
+type activities struct{ got []Activity }
 
-func (p *paths) PhaseStarted(Phase, int)                {}
-func (p *paths) PhaseEnded(Phase, time.Duration, error) {}
-func (p *paths) StageStarted(RunningStage)              {}
-func (p *paths) StageEnded(RunningStage, StageEnd)      {}
-func (p *paths) StageMoved(_ RunningStage, a Activity) {
-	if a.Path != "" && !slices.Contains(p.got, a.Path) {
-		p.got = append(p.got, a.Path)
+func (p *activities) PhaseStarted(Phase, int)                {}
+func (p *activities) PhaseEnded(Phase, time.Duration, error) {}
+func (p *activities) StageStarted(RunningStage)              {}
+func (p *activities) StageEnded(RunningStage, StageEnd)      {}
+func (p *activities) StageMoved(_ RunningStage, a Activity) {
+	if a.Tool != "" && (len(p.got) == 0 || p.got[len(p.got)-1] != a) {
+		p.got = append(p.got, a)
+	}
+}
+
+// told runs a Stage in the Workspace ws in which Claude calls tools, each an
+// element of a message, and returns what a Progress is told of them.
+func told(t *testing.T, ws string, tools ...string) []Activity {
+	t.Helper()
+	events := ""
+	for _, tool := range tools {
+		events += `{"type":"assistant","message":{"content":[` + tool + `]}}` + "\n"
+	}
+	file := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(file, []byte(events), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKECLAUDE_EVENTS_FILE", file)
+	p := &activities{}
+	if _, _, err := runStage(context.Background(), claude.Runner{Bin: testutil.FakeClaude(t)}, stageCall{name: "hunt",
+		transcript: filepath.Join(t.TempDir(), "t.jsonl"), spec: claude.Spec{Prompt: "x", Workspace: ws, Timeout: time.Minute},
+		report: newStageReport(p, ws, RunningStage{Phase: PhaseHunt, N: 1, Total: 1})}); err != nil {
+		t.Fatal(err)
+	}
+	return p.got
+}
+
+// What a Progress is told can be shown as it is.
+func TestProgressIsToldPrintableText(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "a\x1b[2J\r\n.rb"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := told(t, ws, `{"type":"tool_use","name":"Re\u001b[2J\r\n\u202ead"}`,
+		`{"type":"tool_use","name":"Read","input":{"file_path":"a\u001b[2J\r\n.rb"}}`)
+	if want := []Activity{{Turns: 2, Tool: "Re?[2J???ad"}, {Turns: 3, Tool: "Read", Path: "a?[2J??.rb"}}; !slices.Equal(got, want) {
+		t.Errorf("told %q, want %q", got, want)
 	}
 }
 
@@ -38,22 +74,16 @@ func TestProgressIsToldNoPathThatLeadsOut(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	events := ""
+	var tools, got []string
 	for _, path := range []string{"out/key", "key", "out", "$WORKSPACE/key", "in.rb", "$WORKSPACE/a.rb"} {
-		events += `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"` + path + `"}}]}}` + "\n"
+		tools = append(tools, `{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"`+path+`"}}`)
 	}
-	file := filepath.Join(t.TempDir(), "events.jsonl")
-	if err := os.WriteFile(file, []byte(events), 0o644); err != nil {
-		t.Fatal(err)
+	for _, a := range told(t, ws, tools...) {
+		if a.Path != "" {
+			got = append(got, a.Path)
+		}
 	}
-	t.Setenv("FAKECLAUDE_EVENTS_FILE", file)
-	told := &paths{}
-	if _, _, err := runStage(context.Background(), claude.Runner{Bin: testutil.FakeClaude(t)}, stageCall{name: "hunt",
-		transcript: filepath.Join(t.TempDir(), "t.jsonl"), spec: claude.Spec{Prompt: "x", Workspace: ws, Timeout: time.Minute},
-		report: newStageReport(told, ws, RunningStage{Phase: PhaseHunt, N: 1, Total: 1})}); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"in.rb", "a.rb"}; !slices.Equal(told.got, want) {
-		t.Errorf("told the paths %q, want %q", told.got, want)
+	if want := []string{"in.rb", "a.rb"}; !slices.Equal(got, want) {
+		t.Errorf("told the paths %q, want %q", got, want)
 	}
 }

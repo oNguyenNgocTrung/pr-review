@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/oNguyenNgocTrung/pr-review/review"
 )
@@ -286,7 +285,7 @@ func (p *progress) life(now time.Time) string {
 		facts = append(facts, "no output for "+rounded(silent))
 	}
 	if on.Tool != "" {
-		facts = append(facts, strings.TrimSpace(printable(on.Tool+" "+on.Path)))
+		facts = append(facts, strings.TrimSpace(on.Tool+" "+on.Path))
 	}
 	return labelled(string(p.phase), strings.Join(facts, ", "))
 }
@@ -323,7 +322,7 @@ func rounded(d time.Duration) string { return d.Round(time.Second).String() }
 
 // reason is err on one line, without control characters.
 func reason(err error) string {
-	return shortened(printable(strings.Join(strings.Fields(err.Error()), " ")), maxReasonChars)
+	return shortened(review.Printable(strings.Join(strings.Fields(err.Error()), " ")), maxReasonChars)
 }
 
 // shortened is s, or its first n characters and a mark when it is longer.
@@ -332,14 +331,4 @@ func shortened(s string, n int) string {
 		return string(r[:n]) + "…"
 	}
 	return s
-}
-
-// printable replaces what could move the cursor or hide text.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsPrint(r) {
-			return r
-		}
-		return '?'
-	}, s)
 }
