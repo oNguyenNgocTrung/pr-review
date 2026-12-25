@@ -593,23 +593,30 @@ func (m Mirror) Repack(ctx context.Context, t Target) (err error) {
 const minGitMinor = 45
 
 var (
-	gitVersionOnce sync.Once
-	gitVersionErr  error
-	gitVersionRe   = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
+	gitVersionMu      sync.Mutex
+	gitVersionChecked bool // gitVersionErr holds the answer
+	gitVersionErr     error
+	gitVersionRe      = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
 )
 
 // checkGitVersion fails when the installed git is older than 2.45. It runs
-// `git version` once per process.
+// `git version` once per process, and again only when ctx ended it: the next
+// Round of the process must not fail for that.
 func checkGitVersion(ctx context.Context) error {
-	gitVersionOnce.Do(func() {
-		out, err := git(ctx, gitEnv(), "version")
-		if err != nil {
-			gitVersionErr = err
-			return
-		}
-		gitVersionErr = checkGitVersionString(string(out))
-	})
-	return gitVersionErr
+	gitVersionMu.Lock()
+	defer gitVersionMu.Unlock()
+	if gitVersionChecked {
+		return gitVersionErr
+	}
+	out, err := git(ctx, gitEnv(), "version")
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
+	if err == nil {
+		err = checkGitVersionString(string(out))
+	}
+	gitVersionChecked, gitVersionErr = true, err
+	return err
 }
 
 // checkGitVersionString checks the output of `git version`.

@@ -2303,3 +2303,69 @@ func TestReplayRechecksAtMostMaxRecheck(t *testing.T) {
 		t.Errorf("last note = %q", last)
 	}
 }
+
+// cancelAt is a Progress that cancels a Round at a phase, once its first Stage
+// has started when it has one.
+type cancelAt struct {
+	activities
+	phase  Phase
+	cancel func()
+}
+
+func (p *cancelAt) PhaseStarted(phase Phase, stages int) {
+	if phase == p.phase && stages == 0 {
+		p.cancel()
+	}
+}
+
+func (p *cancelAt) StageStarted(s RunningStage) {
+	if s.Phase == p.phase {
+		p.cancel()
+	}
+}
+
+// A caller can tell a Round it stopped from one that failed, wherever it was.
+func TestReplayCanceled(t *testing.T) {
+	const underWay = "a fetch under way"
+	for _, phase := range []Phase{PhaseFetch, underWay, PhasePrepare, PhaseRecheck, PhaseHunt, PhaseVerify} {
+		t.Run(string(phase), func(t *testing.T) {
+			e := newReplayEnv(t)
+			setTwoCandidates(t)
+			if phase == PhaseRecheck {
+				e.cfg.Round, e.cfg.Prior = 2, []PriorFinding{priorFinding("nil-user", "P1", 1)}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			e.cfg.Progress = &cancelAt{phase: phase, cancel: cancel}
+			if phase == underWay { // git is killed, and its error does not say why
+				netStarted = func(int) { cancel() }
+				defer func() { netStarted = nil }()
+			}
+			_, err := Replay(ctx, e.cfg, e.target)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+			assertNoReviewFiles(t, e)
+		})
+	}
+	e := newReplayEnv(t)
+	t.Setenv("FAKECLAUDE_OUTCOME_FILE", "")
+	t.Setenv("FAKECLAUDE_OUTCOME_DIR", t.TempDir()) // no answer
+	if _, err := Replay(context.Background(), e.cfg, e.target); err == nil || errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want a failure that is no cancellation", err)
+	}
+}
+
+// What ended with the context of one Round says nothing about the next.
+func TestGitVersionIsCheckedAgainAfterACancel(t *testing.T) {
+	gitVersionChecked = false
+	t.Cleanup(func() { gitVersionChecked = false })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := checkGitVersion(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if err := checkGitVersion(context.Background()); err != nil {
+		t.Errorf("after a canceled check: %v", err)
+	}
+}
