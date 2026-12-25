@@ -27,6 +27,10 @@ var ErrNotFound = errors.New("review: github: not found")
 // ErrUnauthorized means GitHub answered 401: it refuses the token itself.
 var ErrUnauthorized = errors.New("review: github: status 401")
 
+// ErrForbidden means GitHub answered 403 for another reason than a rate limit:
+// the token may not do that.
+var ErrForbidden = errors.New("review: github: status 403")
+
 // GitHubError is why GitHub did not do what it was asked: it could not be
 // reached, or gave an error or an answer that cannot be read.
 type GitHubError struct{ err error }
@@ -225,8 +229,11 @@ func sendGitHub(ctx context.Context, hc *http.Client, static string, tokenFn fun
 			return nil, nil, fmt.Errorf("%w: %s", ErrUnprocessable, msg)
 		}
 		err := fmt.Errorf("review: github: status %d: %s", resp.StatusCode, msg)
-		if statusCanPass(resp.StatusCode, resp.Header, msg) {
+		switch {
+		case statusCanPass(resp.StatusCode, resp.Header, msg):
 			err = &passingError{err}
+		case resp.StatusCode == http.StatusForbidden:
+			err = fmt.Errorf("%w: %s", ErrForbidden, msg)
 		}
 		return nil, nil, err
 	}
