@@ -168,8 +168,14 @@ func (p LocalPoster) HasRecords(t Target) bool {
 	return false
 }
 
+// NotHeadError refuses to post on a commit, or to plan its Round, because the
+// pull request is no longer open or has another head.
+type NotHeadError struct{ why string }
+
+func (e *NotHeadError) Error() string { return "review: post: " + e.why }
+
 // checkOpen reads t's pull request and refuses one that is closed or whose
-// head is not t.SHA.
+// head is not t.SHA, with a *NotHeadError.
 func (p LocalPoster) checkOpen(ctx context.Context, t Target) (PullRequest, error) {
 	c := p.Pub.client()
 	c.TokenFunc = p.Pub.TokenFunc
@@ -178,9 +184,9 @@ func (p LocalPoster) checkOpen(ctx context.Context, t Target) (PullRequest, erro
 	case err != nil:
 		return pr, err
 	case pr.State != "open":
-		return pr, errors.New("review: post: the pull request is not open")
+		return pr, &NotHeadError{"the pull request is not open"}
 	case !strings.EqualFold(pr.HeadSHA, t.SHA):
-		return pr, fmt.Errorf("review: post: %.7s is not the pull request's head (%.7s)", t.SHA, pr.HeadSHA)
+		return pr, &NotHeadError{fmt.Sprintf("%.7s is not the pull request's head (%.7s)", t.SHA, pr.HeadSHA)}
 	}
 	return pr, nil
 }
