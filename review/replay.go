@@ -273,7 +273,11 @@ type ReplayResult struct {
 // The system prompts come from cfg.PromptsDir or the package itself (see
 // loadPrompts) and are passed as an appended system prompt, since restricted
 // mode loads no project Skill; the Workspace holds no agent configuration at all.
-func Replay(ctx context.Context, cfg ReplayConfig, t Target) (ReplayResult, error) {
+//
+// Once ctx is canceled the Round stops, and its error is context.Canceled to
+// errors.Is, whatever it says, unless a usage limit ended the Round first.
+func Replay(ctx context.Context, cfg ReplayConfig, t Target) (_ ReplayResult, err error) {
+	defer func() { err = markCanceled(ctx, err) }()
 	start := time.Now()
 	if err := cfg.Allow.Check(t); err != nil {
 		return ReplayResult{}, err
@@ -727,11 +731,31 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	return out, transcript, nil
 }
 
+// errCanceled is why a call, or a phase of calls, ended because its context was
+// canceled.
+var errCanceled = canceledError{errors.New("review: replay: canceled")}
+
+// canceledError is context.Canceled to errors.Is, and says what error says.
+type canceledError struct{ error }
+
+func (e canceledError) Unwrap() []error { return []error{e.error, context.Canceled} }
+
+// markCanceled makes err, which ended a Round, a canceledError when ctx was
+// canceled. Not every step keeps the error of its context: a git command that
+// is killed ends with "signal: killed".
+func markCanceled(ctx context.Context, err error) error {
+	var limit *UsageLimitError
+	if err == nil || !errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) || errors.As(err, &limit) {
+		return err
+	}
+	return canceledError{err}
+}
+
 // phaseError is why a phase of recheck or verify calls ends the Round: limit
 // (see callAll), or that ctx was canceled.
 func phaseError(ctx context.Context, limit error) error {
 	if limit == nil && ctx.Err() != nil {
-		return errors.New("review: replay: canceled")
+		return errCanceled
 	}
 	return limit
 }
@@ -938,7 +962,7 @@ func runFailure(res claude.Result) error {
 	case res.TimedOut:
 		return errors.New("review: replay: claude timed out")
 	case res.Canceled:
-		return errors.New("review: replay: canceled")
+		return errCanceled
 	case res.IsError:
 		return fmt.Errorf("review: replay: claude returned an error: %s", res.ResultText)
 	case res.Outcome == nil:

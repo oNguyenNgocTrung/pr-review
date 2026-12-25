@@ -165,8 +165,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if t.Number <= 0 || *round <= 0 {
 		return fs.bad("-pr and -round must be positive")
 	}
-	roundSet := set["round"]
-	if *post && roundSet {
+	if *post && set["round"] {
 		return fs.bad("-post picks the Round itself; leave out -round")
 	}
 	language, err := languageChoice(*lang, set["lang"], st.language)
@@ -206,94 +205,40 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		defer shown.stop()
 		stdout, stderr = shown.beside(stdout), shown.errors(stderr)
 	}
-	poster := review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
-		BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}}
-	var plan review.PostPlan
-	if *post {
-		if plan, err = poster.Plan(ctx, t); err != nil {
-			return fail(stderr, err)
-		}
-		for _, w := range plan.Warnings {
-			fmt.Fprintf(stdout, "warning   %s\n", w)
-		}
-		if plan.Posted != nil {
-			fmt.Fprintf(stdout, "posted    already, round %d: %s\n", plan.Round, plan.Posted.URL)
-			return 0
-		}
-		*round = plan.Round
-		if len(companions) == 0 {
-			saved, err := poster.Saved(plan, *observe)
-			if err != nil {
-				return fail(stderr, err)
-			}
-			if saved != nil {
-				fmt.Fprintf(stdout, "saved     %s: posting it, no new review\n", saved.JSONOut)
-				fmt.Fprintf(stdout, "language  %s\n", languageText(saved.Language))
-				return postReview(ctx, shown, poster, plan, *saved, *observe, stdout, stderr)
-			}
-		}
-		fmt.Fprintf(stdout, "round     %d: no saved result, reviewing now and posting\n", plan.Round)
-	} else if !roundSet && poster.HasRecords(t) {
-		// The Round -post would run, so that its result can be read first.
-		next, err := poster.Plan(ctx, t)
-		switch {
-		case err != nil:
-			fmt.Fprintf(stdout, "warning   reviewing as round 1, without earlier rounds: %v\n", err)
-		case next.Posted != nil:
-			fmt.Fprintf(stdout, "posted    already, round %d: %s\n", next.Round, next.Posted.URL)
-			return 0
-		default:
-			plan, *round = next, next.Round
-			for _, w := range plan.Warnings {
-				fmt.Fprintf(stdout, "warning   %s\n", w)
-			}
-			fmt.Fprintf(stdout, "round     %d: %d earlier findings to recheck\n", plan.Round, len(plan.Prior))
-		}
-	}
+	r := &rounds{
+		replay: review.ReplayConfig{
+			Client:     c,
+			Allow:      st.allowed(t.Owner, t.Repo),
+			RemoteBase: remoteBase,
+			Runner:     claude.Runner{Bin: claudeBin, PausePercent: st.pausePercent},
+			PromptsDir: st.promptsDir,
+			Models:     st.models,
+			WorkDir:    dirs.work,
+			OutDir:     dirs.out,
+			MirrorDir:  dirs.mirror,
+			Observe:    *observe,
 
-	res, err := review.Replay(ctx, review.ReplayConfig{
-		Client:     c,
-		Allow:      st.allowed(t.Owner, t.Repo),
-		RemoteBase: remoteBase,
-		Runner:     claude.Runner{Bin: claudeBin, PausePercent: st.pausePercent},
-		PromptsDir: st.promptsDir,
-		Models:     st.models,
-		WorkDir:    dirs.work,
-		OutDir:     dirs.out,
-		MirrorDir:  dirs.mirror,
-		Round:      *round,
-		Observe:    *observe,
-
-		KeepWorkspace:     *keep,
-		MinFreeBytes:      st.minFreeBytes,
-		VerifyConcurrency: st.verifyConcurrency,
-		Companions:        companions,
-		Lang:              language,
-		Prior:             plan.Prior,
-		Withdrawn:         plan.Withdrawn,
-		Progress:          shown.observer(),
-	}, t)
-	if err != nil {
-		return fail(stderr, err)
+			KeepWorkspace:     *keep,
+			MinFreeBytes:      st.minFreeBytes,
+			VerifyConcurrency: st.verifyConcurrency,
+			Companions:        companions,
+			Lang:              language,
+			Progress:          shown.observer(),
+		},
+		poster: review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
+			BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}},
+		post:   *post,
+		stdout: stdout,
+		shown:  shown,
 	}
-
-	code = report(stdout, res, *keep)
-	if !*post || res.Skipped != "" || code != 0 {
-		return code
+	if set["round"] {
+		r.number = *round
 	}
-	return postReview(ctx, shown, poster, plan, res, *observe, stdout, stderr)
-}
-
-// postReview posts res and prints where it is.
-func postReview(ctx context.Context, shown *progress, p review.LocalPoster, plan review.PostPlan, res review.ReplayResult, observe bool, stdout, stderr io.Writer) int {
-	end := shown.step("post")
-	rv, err := p.Post(ctx, plan, res, observe)
-	end(err)
-	if err != nil {
-		return fail(stderr, fmt.Errorf("review not posted: %w", err))
+	o := r.run(ctx, t)
+	if o.err != nil {
+		fail(stderr, o.err)
 	}
-	fmt.Fprintf(stdout, "posted    round %d as %s: %s\n", plan.Round, plan.Login, rv.URL)
-	return 0
+	return o.exitCode()
 }
 
 // report prints the summary of res.
