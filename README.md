@@ -326,7 +326,7 @@ save      started
 save      done, 0s
 ```
 
-- Each phase has a line when it starts and one when it ends, with the time it took. `recheck` comes before the hunt in a [later Round](#later-rounds), `verify` only when there are Candidates, and `post` only with `-post`.
+- Each phase has a line when it starts and one when it ends, with the time it took. `recheck` comes before the hunt in a [later Round](#later-rounds), and `verify` only when there are Candidates. With `-post`, posting the Review is shown in the same way, as `post`.
 - Each Claude call has a line when it starts, which names its Transcript, and one when it ends. `1/2` says which call it is, not how many are done: calls run at the same time and end in any order. A call that failed says why. To follow a call in detail, run `tail -f` on its Transcript.
 - `confirmed` is the answer of the verify call. The evidence gate comes after it, so such a Candidate can still end as Unverified.
 
@@ -344,6 +344,8 @@ verify    3/7 done, 4 running, 1m20s, no output for 1m12s
 - `no output for` appears once a call has sent nothing for more than a minute; of several calls, it is the one silent longest. Such a call is not stopped before its [own limit](#what-a-round-costs): a slow answer is not an error.
 
 A Round never waits for progress to be read. While standard error takes no output, for example because the terminal is paused with Ctrl-S, signs of life are left out. Up to 200 other lines are kept for later, and a line then says how many more were not shown. When the command ends, it waits for them for about a second.
+
+The error a failed `run` ends with is different: the command waits until standard error takes it. If you press Ctrl-C instead, it ends after about a second and that error is lost.
 
 `-quiet` turns all of this off. Standard error then holds only errors.
 

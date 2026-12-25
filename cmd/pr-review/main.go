@@ -39,8 +39,9 @@
 //
 // While a Round runs, run says on stderr which phase it is in, which Claude
 // calls started and ended and, in between, that it is alive: a status line on a
-// terminal, a line every 30 seconds elsewhere. A stderr that takes no output
-// holds nothing up. -quiet turns that off. stdout is the same either way.
+// terminal, a line every 30 seconds elsewhere. -quiet turns that off. stdout is
+// the same either way. A Round never waits for a stderr that takes no output;
+// the error run ends with does, until stderr takes it or run is interrupted.
 //
 // maintain removes what Rounds and fetches left behind, older than
 // -older-than (at least 1h): Workspaces (see review.SweepWorkspaces),
