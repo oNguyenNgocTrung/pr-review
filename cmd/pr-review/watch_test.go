@@ -961,3 +961,102 @@ func TestWatchOfAHeadThatIsNoCommit(t *testing.T) {
 			"stopped after 1 Round: nothing was pushed for 30m0s")
 	}
 }
+
+// The idle time counts from the end of the last Round, not from its start.
+func TestWatchIdleTimeStartsAfterTheRound(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost = true
+	twoMinutes := make(chan struct{})
+	f.onPost = func(context.Context) { await(t, twoMinutes, "the clock") }
+	c.during = []func(){nil, func() { close(twoMinutes) }}
+	code, _, stderr := c.watching("-post")
+	if now := c.now().Format(time.TimeOnly); code != 0 || now != "12:32:00" {
+		t.Errorf("code %d at %s, want 0 at 12:32:00:\n%s", code, now, stderr)
+	}
+	if want := f.head[:7] + ": Round 1 done, 2m0s"; watchLines(stderr)[1] != want {
+		t.Errorf("no line %q:\n%s", want, stderr)
+	}
+}
+
+// The watch stops at its idle time, also between two requests to GitHub.
+func TestWatchIdleTimeOfNoWholeMinutes(t *testing.T) {
+	_, c := watchable(t)
+	code, _, stderr := c.watching("-idle", "90s")
+	if now := c.now().Format(time.TimeOnly); code != 0 || now != "12:01:30" {
+		t.Errorf("code %d at %s, want 0 at 12:01:30:\n%s", code, now, stderr)
+	}
+}
+
+// A head whose Round was stopped gets one when it comes back.
+func TestWatchOfAStoppedHeadThatComesBack(t *testing.T) {
+	f, c := watchable(t)
+	first, hunting := f.head, huntRuns(t)
+	c.during = []func(){func() { hunting(); f.push(t) }}
+	c.between = []func(){func() { f.change(func() { f.head = first }) }}
+	code, stdout, stderr := c.watching()
+	if got := reviewsOf(stdout); code != 0 || !slices.Equal(got, []string{first}) || !strings.Contains(stderr, "stopped after 2 Rounds: nothing") {
+		t.Errorf("code %d, reviewed %q:\n%s", code, got, stderr)
+	}
+}
+
+// A head whose Review -post refused, because of a push, is posted when it comes
+// back.
+func TestWatchOfAnOutdatedHeadThatComesBack(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost = true
+	first := f.head
+	f.push(t)
+	pushed := f.head
+	f.head = first
+	f.onRead = func(n int) {
+		if n == 4 { // the one before the Review is posted
+			f.head = pushed
+		}
+	}
+	c.between = []func(){func() { f.change(func() { f.head = first }) }}
+	code, _, stderr := c.watching("-post")
+	if reviews := f.reviews(); code != 0 || len(reviews) != 1 || !strings.Contains(reviews[0], "head="+first) {
+		t.Errorf("code %d, %d Reviews:\n%s", code, len(reviews), stderr)
+	}
+}
+
+// In one watch with -post, Round 2 rechecks what Round 1 posted.
+func TestWatchRechecksItsOwnFindings(t *testing.T) {
+	f, c := watchable(t)
+	f.mayPost = true
+	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), confirmed, refuted)
+	c.between = []func(){func() {
+		none := huntAnswer("English", "s", [2]string{})
+		none["candidates"] = []any{}
+		f.answers(t, none)
+		f.recheckAnswers(t, review.Recheck{Status: "fixed", Reason: "r", Evidence: confirmed.Evidence})
+		f.push(t)
+	}}
+	code, _, stderr := c.watching("-post")
+	if reviews := f.reviews(); code != 0 || len(reviews) != 2 || !strings.Contains(reviews[1], "round=2 head="+f.head) ||
+		len(matching(`recheck   1/1 done: fixed, .*`, stderr)) != 1 {
+		t.Errorf("code %d, %d Reviews:\n%s", code, len(reviews), stderr)
+	}
+}
+
+// A merge while the watch waits for more pushes stops it before the Round.
+func TestWatchOfAMergeRightAfterAPush(t *testing.T) {
+	f, c := watchable(t)
+	first := f.head
+	c.between = []func(){func() { f.push(t) }, func() { f.change(func() { f.state, f.merged = "closed", true }) }}
+	code, stdout, stderr := c.watching()
+	lines := watchLines(stderr)
+	if got := reviewsOf(stdout); code != 0 || !slices.Equal(got, []string{first}) || lines[len(lines)-1] != "stopped after 1 Round: the pull request is merged" {
+		t.Errorf("code %d, reviewed %q:\n%s", code, got, stderr)
+	}
+}
+
+func TestWatchInterruptedAfterAFailedRound(t *testing.T) {
+	f, c := watchable(t)
+	f.answers(t, map[string]any{"candidates": "none"})
+	c.between = []func(){func() { c.end() }}
+	code, _, stderr := c.watching()
+	if lines := watchLines(stderr); code != 1 || lines[len(lines)-1] != "stopped after 1 Round: interrupted; a Round failed" {
+		t.Errorf("code %d, want 1:\n%s", code, stderr)
+	}
+}
