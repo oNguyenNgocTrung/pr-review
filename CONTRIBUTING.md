@@ -26,6 +26,8 @@ With no arguments it prints its usage. `pr-review run` on a real pull request us
 
 - Tests never call Claude or GitHub, so they cost nothing and need no login. They use a fake Claude, a fake GitHub API and local git repositories. Keep it that way in new tests.
 - Test what a user sees: files written, lines printed, requests made, and exit codes. Prefer running the command with arguments over testing its internals.
+- The comment at the top of `internal/testutil/fakeclaude/main.go` lists what the fake Claude can do. With `FAKECLAUDE_EVENTS_FILE`, for example, it prints the stream events of a file.
+- Do not wait for the real intervals of [progress](README.md#progress), such as the 30 seconds between two lines or the minute before `no output for`. They are variables: `signsOfLife` in `cmd/pr-review/progress_test.go` shortens them for one test.
 - A bug fix comes with a test that fails without it.
 - `install.sh` is tested as a program, in a scratch home folder, against archives that `scripts/build-release.sh` builds. It must run on bash 3.2, the one of macOS.
 

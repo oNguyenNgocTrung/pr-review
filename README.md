@@ -330,7 +330,7 @@ save      done, 0s
 - Each Claude call has a line when it starts, which names its Transcript, and one when it ends. `1/2` says which call it is, not how many are done: calls run at the same time and end in any order. A call that failed says why. To follow a call in detail, run `tail -f` on its Transcript.
 - `confirmed` is the answer of the verify call. The evidence gate comes after it, so such a Candidate can still end as Unverified.
 
-In between there is a sign of life. On a terminal it is one line at the bottom, rewritten once a second. In a file, a pipe or a CI log it is a new line every 30 seconds, cut at 200 characters:
+In between there is a sign of life. On a terminal it is one line at the bottom, rewritten once a second and cut to the terminal's width. In a file, a pipe or a CI log it is a new line every 30 seconds, cut at 200 characters:
 
 ```text
 fetch     1m30s
