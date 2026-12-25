@@ -230,6 +230,31 @@ func TestRunCountsParallelCalls(t *testing.T) {
 	}
 }
 
+// Of several calls, the one silent longest gives the silence.
+func TestRunShowsTheLongestSilence(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("FAKECLAUDE_SLEEP_MS", "1800")
+	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), refuted, refuted)
+	// The first call sends something every 200 ms while the second is silent.
+	if err := os.WriteFile(filepath.Join(os.Getenv("FAKECLAUDE_OUTCOME_DIR"), "verify-1.usage"),
+		[]byte("0,0"+strings.Repeat(";0,0", 8)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	signsOfLife(t, 50*time.Millisecond, 700*time.Millisecond)
+	code, _, stderr := streams("run", pr7URL)
+	both := matching(`verify    0/2 done, 2 running, .*`, stderr)
+	first := slices.IndexFunc(both, func(l string) bool { return strings.Contains(l, "no output for") })
+	if code != 0 || first < 0 {
+		t.Fatalf("code %d, no silence of a call beside one that sends:\n%s", code, stderr)
+	}
+	for _, l := range both[first:] {
+		if !strings.Contains(l, "no output for") {
+			t.Errorf("the silence is that of another call: %q after %q", l, both[first])
+		}
+	}
+}
+
 // The line of a failed call says why, and the Round goes on without it.
 func TestRunShowsAFailedCall(t *testing.T) {
 	f := reviewable(t)
@@ -320,6 +345,7 @@ func TestRunShowsOnlyToolsAndPaths(t *testing.T) {
 		"a path outside":      {tool("Read", `{"file_path":"/home/SECRET/key"}`), "Read"},
 		"a path above":        {tool("Read", `{"file_path":"../SECRET"}`), "Read"},
 		"a command line":      {tool("Bash", `{"command":"cat SECRET","path":"SECRET","file_path":"SECRET"}`), "Bash"},
+		"a tool not allowed":  {tool("Bash", `{"path":"app","file_path":"app/a.rb"}`), "Bash"},
 		"a file written":      {tool("Write", `{"file_path":"SECRET","content":"SECRET"}`), "Write"},
 		"a home folder":       {tool("Read", `{"file_path":"~/SECRET"}`), "Read"},
 		"a user's home":       {tool("Read", `{"file_path":"~root/SECRET"}`), "Read"},
@@ -551,10 +577,12 @@ func TestPrintingBesideAStatusLine(t *testing.T) {
 	terminal := &alertWriter{seen: make(chan struct{})} // for stdout and stderr
 	p := startProgress(context.Background(), terminal)
 	stdout, stderr := p.beside(terminal), p.errors(terminal)
+	pause := func() { time.Sleep(3 * time.Millisecond) } // for a status line to come back
 	end := p.alive("post", func() string { return "working" })
 	for i := range 20 {
-		time.Sleep(3 * time.Millisecond)
+		pause()
 		fmt.Fprintf(stdout, "warning   %d\n", i)
+		pause()
 		fmt.Fprintf(stderr, "error: %d\n", i)
 	}
 	end()
