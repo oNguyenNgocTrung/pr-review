@@ -115,10 +115,22 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), endSignals()...)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// endSignals are the signals that end the command. main cancels the context of
+// the command on each, which stops its Claude calls and fetches. A hangup, sent
+// when the terminal closes, is one of them unless it was ignored at the start, as
+// under nohup: asking to be notified of it would end that.
+func endSignals() []os.Signal {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signals
 }
 
 func fail(stderr io.Writer, err error) int {

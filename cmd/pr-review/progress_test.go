@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -665,17 +664,24 @@ func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken") 
 
 // inChild is what a test runs in a process of its own: a Round whose stderr is
 // the real one of that process, and which a signal can interrupt. It prints the
-// exit code, then the Round's stdout. See childRound.
+// exit code, then the Round's stdout. PR_REVIEW_TEST_FLAGS holds more flags of
+// run. With PR_REVIEW_TEST_MAIN the child is the command itself: main prints and
+// ends as it always does. See childRound.
 func inChild(t *testing.T) bool {
 	if os.Getenv("PR_REVIEW_TEST_CHILD") == "" {
 		return false
 	}
 	reviewable(t)
 	t.Setenv("GH_TOKEN", "tok")
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	args := append([]string{"run", pr7URL}, strings.Fields(os.Getenv("PR_REVIEW_TEST_FLAGS"))...)
+	if os.Getenv("PR_REVIEW_TEST_MAIN") != "" {
+		os.Args = append([]string{"pr-review"}, args...)
+		main()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), endSignals()...)
 	defer stop()
 	var stdout bytes.Buffer
-	code := run(ctx, []string{"run", pr7URL}, &stdout, os.Stderr)
+	code := run(ctx, args, &stdout, os.Stderr)
 	fmt.Printf("code %d\n%s", code, stdout.String())
 	return true
 }

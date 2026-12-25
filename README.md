@@ -270,7 +270,15 @@ The tool works out the Round number itself. It needs the `*.posted.json` files i
 pr-review run -watch -post https://github.com/acme/app/pull/12
 ```
 
-With `-watch`, `run` reviews the pull request's head, then stays, and reviews each new head as if you had run the command again with the same flags. Leave it running in a terminal: it is not a service, and it ends with the terminal. To end it yourself, press Ctrl-C: when the terminal is closed during a Round, a Claude call under way can go on for a while.
+With `-watch`, `run` reviews the pull request's head, then stays, and reviews each new head as if you had run the command again with the same flags. Leave it running in a terminal: it is not a service, and it ends with the terminal. To end it yourself, press Ctrl-C.
+
+Closing the terminal, or losing the SSH connection it runs over, stops any `run` as Ctrl-C does, and the Claude calls under way with it. To let one go on after that, start it with `nohup`:
+
+```bash
+nohup pr-review run -watch -post https://github.com/acme/app/pull/12
+```
+
+Its output then goes to the file `nohup.out`. Ctrl-C still stops it, and so does `kill` with its process id. After `kill -9`, or a crash of `pr-review`, a Claude call under way goes on until it ends by itself.
 
 - It asks GitHub for the pull request every minute. A new head gets its Round once no other push has followed for a minute, so several pushes in a row get one Round.
 - A push during a Round stops that Round, whose Review nobody would read. What it has used is not given back.
@@ -290,7 +298,7 @@ It stops, and says why, when:
 - 5 Rounds were started and the last one has ended. `-max-rounds 10` sets another number. A Round that a push stopped counts, and so does one [skipped](#limits) because only documentation changed; a head that gets no Round, or whose saved Review is posted, does not;
 - a Round ended at a Claude [usage limit](#what-a-round-costs);
 - Claude used a tool outside the allowed list;
-- you press Ctrl-C, which also interrupts a Round under way.
+- you press Ctrl-C or close the terminal, which also interrupts a Round under way.
 
 **Each Round of a watch costs what a run of its own does.** So the ceiling of a watch is `-max-rounds` times that of the dearest Round, a later one with 12 Findings to recheck: 5 × 58 USD = 290 USD by the [limits of each call](#what-a-round-costs). The first Round of a watch can be such a Round too, when you posted earlier ones. This is a ceiling, not a typical cost. Waiting costs nothing.
 
