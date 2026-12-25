@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,10 +55,8 @@ type watch struct {
 	idle      time.Duration
 	maxRounds int
 	clock     clock
-	// ask is how often GitHub is asked, and settle how long a head must stay.
-	ask, settle time.Duration
-	shown       *progress
-	stderr      io.Writer // for errors
+	shown     *progress
+	stderr    io.Writer // for errors
 
 	started  int        // Rounds
 	failed   bool       // one or more of them
@@ -116,25 +113,26 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 		switch {
 		case err != nil:
 		case pr.State != "open":
-			return closed(pr), 0, nil
+			return whyOver(pr), 0, nil
 		case pr.HeadSHA == done:
 			next = ""
 		case pr.HeadSHA != next:
 			next, since = pr.HeadSHA, now
 		}
 		switch {
-		case err == nil && next != "" && (ready || now.Sub(since) >= w.settle):
+		case err == nil && next != "" && (ready || now.Sub(since) >= settleTime):
 			w.stopLife()
 			w.told = waitingFor{}
-			o, news := w.review(ctx, next)
-			if why, code, stop := w.after(ctx, o, news); stop {
+			u, news := w.review(ctx, next)
+			if why, code, stop := w.after(ctx, u, news); stop {
 				return why, code, nil
 			}
-			done, next, since, ready = next, "", w.clock.now(), false
-			if o.result == stopped || o.result == outdated {
-				done = "" // should it be the head again, it still needs a Round
+			done = "" // should it be the head again, it needs a Round
+			if meanings[u.result].headDone {
+				done = next
 			}
-			if o.result == outdated && news == nil {
+			next, since, ready = "", w.clock.now(), false
+			if meanings[u.result].askAgain && news == nil {
 				if pr, err = w.read(ctx); ctx.Err() != nil {
 					return interrupted, 0, nil
 				}
@@ -155,7 +153,7 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 			return why, 0, nil
 		}
 		w.showWaiting(waitingFor{next, since, w.lostAt})
-		d := w.ask
+		d := askEvery
 		if next == "" {
 			d = min(d, max(since.Add(w.idle).Sub(w.clock.now()), 0))
 		}
@@ -168,18 +166,53 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 	}
 }
 
-// after says whether the watch ends with a Round that came to o, and why. news
-// is the pull request that made the watch stop that Round, if any.
-func (w *watch) after(ctx context.Context, o outcome, news *review.PullRequest) (why string, code int, stop bool) {
+// meaning is what a result means for a watch.
+type meaning struct {
+	ends     string // why the watch ends with it; "" when it goes on
+	endCode  int    // the exit code then
+	headDone bool   // the head gets no other Round
+	askAgain bool   // the pull request has changed: GitHub is asked at once
+	failure  bool   // the exit code of the watch is 1
+	tellErr  bool   // the error is printed
+	// round and noRound are what the watch says of the head, with a Round and
+	// without.
+	round, noRound string
+}
+
+// meanings has a row for each result.
+var meanings = [results]meaning{
+	reviewed:        {headDone: true, round: "done", noRound: "its saved Review is posted, no Round"},
+	alreadyReviewed: {headDone: true, round: "done", noRound: "it already has a Review, no Round"},
+	nothingToReview: {headDone: true, round: "done, nothing to review", noRound: "nothing to review, no Round"},
+	forbiddenTool: {ends: "Claude used a tool outside the allowed list", endCode: 2, headDone: true,
+		round: "done", noRound: "a tool outside the allowed list was used, no Round"},
+	stopped:  {round: "stopped", noRound: "stopped, no Round"},
+	outdated: {askAgain: true, round: "done, not posted: the pull request has changed", noRound: "the pull request has changed, no Round"},
+	usageLimit: {ends: "a Claude usage limit is reached or nearly reached", headDone: true, tellErr: true,
+		round: "stopped", noRound: "stopped, no Round"},
+	failed: {headDone: true, failure: true, tellErr: true, round: "failed", noRound: "failed, no Round"},
+}
+
+// line is what a watch says of the head sha once u came of it, in that time.
+func (u upshot) line(sha string, took time.Duration) string {
+	m := meanings[u.result]
+	if u.round == 0 {
+		return fmt.Sprintf("%.7s: %s", sha, m.noRound)
+	}
+	return fmt.Sprintf("%.7s: Round %d %s, %s", sha, u.round, m.round, rounded(took))
+}
+
+// after says whether the watch ends with what came of a head, and why. news is
+// the pull request that made the watch stop that Round, if any.
+func (w *watch) after(ctx context.Context, u upshot, news *review.PullRequest) (why string, code int, stop bool) {
+	m := meanings[u.result]
 	switch {
-	case o.result == forbiddenTool:
-		return "Claude used a tool outside the allowed list", o.exitCode(), true
-	case o.result == usageLimit:
-		return "a Claude usage limit is reached or nearly reached", 0, true
+	case m.ends != "":
+		return m.ends, m.endCode, true
 	case ctx.Err() != nil:
 		return interrupted, 0, true
 	case news != nil && news.State != "open":
-		return closed(*news), 0, true
+		return whyOver(*news), 0, true
 	case w.started >= w.maxRounds:
 		why = "the limit of this watch"
 		if news != nil {
@@ -192,7 +225,8 @@ func (w *watch) after(ctx context.Context, o outcome, news *review.PullRequest) 
 
 func notReviewed(sha string) string { return fmt.Sprintf("; %.7s is not reviewed", sha) }
 
-func closed(pr review.PullRequest) string {
+// whyOver says how pr ended, which is not open.
+func whyOver(pr review.PullRequest) string {
 	if pr.Merged {
 		return "the pull request is merged"
 	}
@@ -201,18 +235,18 @@ func closed(pr review.PullRequest) string {
 
 // review runs the Round of the head sha, and stops it when the pull request gets
 // another head or is no longer open: news is the pull request then.
-func (w *watch) review(ctx context.Context, sha string) (o outcome, news *review.PullRequest) {
+func (w *watch) review(ctx context.Context, sha string) (u upshot, news *review.PullRequest) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	ended := make(chan struct{})
+	asked := make(chan struct{}) // closed when GitHub is asked no more
 	go func() {
-		defer close(ended)
-		for w.clock.wait(ctx, w.ask) == nil {
+		defer close(asked)
+		for w.clock.wait(ctx, askEvery) == nil {
 			pr, err := w.read(ctx)
 			if err != nil || ctx.Err() != nil || (pr.State == "open" && pr.HeadSHA == sha) {
 				continue // also when the Round has just ended: the loop asks again
 			}
-			what := closed(pr)
+			what := whyOver(pr)
 			if pr.State == "open" {
 				what = fmt.Sprintf("%.7s was pushed", pr.HeadSHA)
 			}
@@ -223,44 +257,19 @@ func (w *watch) review(ctx context.Context, sha string) (o outcome, news *review
 	}()
 	t, start := w.target, w.clock.now()
 	t.SHA = sha
-	round := 0 // until one starts
-	o = w.rounds.run(ctx, t, func(n int) {
+	u = w.rounds.run(ctx, t, func(round int) {
 		w.started++
-		round = n
-		w.say("%.7s: Round %d started, %d of at most %d in this watch", sha, n, w.started, w.maxRounds)
+		w.say("%.7s: Round %d started, %d of at most %d in this watch", sha, round, w.started, w.maxRounds)
 	})
 	stop()
-	<-ended
-	if o.result == failed {
-		w.failed = true
+	<-asked
+	m := meanings[u.result]
+	w.failed = w.failed || m.failure
+	if m.tellErr {
+		fail(w.stderr, u.err)
 	}
-	if o.result == failed || o.result == usageLimit {
-		fail(w.stderr, o.err)
-	}
-	if round == 0 {
-		w.say("%.7s: %s, no Round", sha, withoutRound[o.result])
-	} else {
-		w.say("%.7s: Round %d %s, %s", sha, round, cmp.Or(howRoundEnded[o.result], "done"), rounded(w.clock.now().Sub(start)))
-	}
-	return o, news
-}
-
-// howRoundEnded is what a watch says of a Round that ended other than "done".
-var howRoundEnded = map[result]string{
-	nothingToReview: "done, nothing to review",
-	outdated:        "done, not posted: the pull request has changed",
-	stopped:         "stopped",
-	usageLimit:      "stopped",
-	failed:          "failed",
-}
-
-// withoutRound is what a watch says of a head for which no Round started.
-var withoutRound = map[result]string{
-	reviewed:        "its saved Review is posted",
-	alreadyReviewed: "it already has a Review",
-	outdated:        "the pull request has changed",
-	stopped:         "stopped",
-	failed:          "failed",
+	w.say("%s", u.line(sha, w.clock.now().Sub(start)))
+	return u, news
 }
 
 // request asks GitHub for the pull request.
@@ -280,7 +289,7 @@ func (w *watch) read(ctx context.Context) (review.PullRequest, error) {
 	case ctx.Err() != nil: // the request was cut short, which says nothing of GitHub
 	case err != nil && w.lostAt.IsZero():
 		w.lostAt = w.clock.now()
-		w.say("GitHub could not be reached at %s, trying again every %s: %s", timeOfDay(w.lostAt), rounded(w.ask),
+		w.say("GitHub could not be reached at %s, trying again every %s: %s", timeOfDay(w.lostAt), rounded(askEvery),
 			strings.TrimPrefix(reason(err), "review: github: "))
 	case err == nil && !w.lostAt.IsZero():
 		w.say("GitHub answers again after %s", rounded(w.clock.now().Sub(w.lostAt)))
@@ -299,7 +308,7 @@ func (w *watch) showWaiting(f waitingFor) {
 		if f.head == "" {
 			w.say("waiting for a push since %s, for at most %s", timeOfDay(f.since), rounded(w.idle))
 		} else {
-			w.say("%.7s was pushed, its Round starts when no other push follows for %s", f.head, rounded(w.settle))
+			w.say("%.7s was pushed, its Round starts when no other push follows for %s", f.head, rounded(settleTime))
 		}
 	}
 	w.told = f
@@ -309,7 +318,7 @@ func (w *watch) showWaiting(f waitingFor) {
 		case !f.lost.IsZero():
 			return fmt.Sprintf("GitHub could not be reached since %s, stops in %s", timeOfDay(f.lost), left(w.idle))
 		case f.head != "":
-			return fmt.Sprintf("%.7s was pushed, its Round starts in %s", f.head, left(w.settle))
+			return fmt.Sprintf("%.7s was pushed, its Round starts in %s", f.head, left(settleTime))
 		}
 		return fmt.Sprintf("waiting for a push, %s, stops in %s", rounded(w.clock.now().Sub(f.since)), left(w.idle))
 	})

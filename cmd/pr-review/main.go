@@ -253,15 +253,14 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		r.number = *round
 	}
 	if *watching {
-		w := &watch{rounds: r, target: t, idle: *idle, maxRounds: *maxRounds, clock: watchClock,
-			ask: askEvery, settle: settleTime, shown: shown, stderr: stderr}
+		w := &watch{rounds: r, target: t, idle: *idle, maxRounds: *maxRounds, clock: watchClock, shown: shown, stderr: stderr}
 		return w.run(ctx)
 	}
-	o := r.run(ctx, t, func(int) {})
-	if o.err != nil {
-		fail(stderr, o.err)
+	u := r.run(ctx, t, func(int) {})
+	if u.err != nil {
+		fail(stderr, u.err)
 	}
-	return o.exitCode()
+	return u.exitCode()
 }
 
 // report prints the summary of res.

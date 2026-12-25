@@ -9,12 +9,12 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
-// result is what came of one Round at one commit.
+// result is what came of a commit that run was given.
 type result int
 
 const (
-	// reviewed: the Round wrote its Review, or a saved one was there, and -post
-	// posted it.
+	// reviewed: a Round wrote a Review, or a saved one was there, and -post posted
+	// it.
 	reviewed result = iota
 	// alreadyReviewed: the commit has a Review on the pull request, so there was
 	// no Round.
@@ -25,44 +25,47 @@ const (
 	// forbiddenTool: a tool outside the allowed list was used. The Review is
 	// written, and never posted.
 	forbiddenTool
-	// stopped: the context of the Round was canceled.
+	// stopped: the context was canceled.
 	stopped
 	// outdated: -post refused the commit, which is no longer the head of an open
-	// pull request. A Round may have run, and its Review is saved then.
+	// pull request. If a Round ran, its Review is saved.
 	outdated
 	// usageLimit: the usage check ended the Round.
 	usageLimit
 	failed
+
+	results // how many there are
 )
 
-// outcome is how a Round ended. err says why, and is set for stopped,
-// outdated, usageLimit and failed only.
-type outcome struct {
+// upshot is what came of a commit that run was given.
+type upshot struct {
 	result result
-	err    error
+	round  int   // the Round that ran, 0 when none did
+	err    error // why, for a result that is an error of run
 }
 
-// ended is the outcome of a Round that err ended.
-func ended(err error) outcome {
+// endedBy is the upshot of what err ended.
+func endedBy(err error) upshot {
 	var limit *review.UsageLimitError
 	var notHead *review.NotHeadError
+	u := upshot{result: failed, err: err}
 	switch {
 	case errors.As(err, &limit):
-		return outcome{usageLimit, err}
+		u.result = usageLimit
 	case errors.Is(err, context.Canceled):
-		return outcome{stopped, err}
+		u.result = stopped
 	case errors.As(err, &notHead):
-		return outcome{outdated, err}
+		u.result = outdated
 	}
-	return outcome{failed, err}
+	return u
 }
 
-// exitCode is that of a run of this one Round.
-func (o outcome) exitCode() int {
+// exitCode is that of a run without -watch.
+func (u upshot) exitCode() int {
 	switch {
-	case o.err != nil:
+	case u.err != nil:
 		return 1
-	case o.result == forbiddenTool:
+	case u.result == forbiddenTool:
 		return 2
 	}
 	return 0
@@ -81,17 +84,17 @@ type rounds struct {
 }
 
 // run runs the Round of the commit t.SHA, and with -post posts its Review. It
-// prints on stdout what came of it, but not the error of the outcome. starts is
+// prints on stdout what came of it, but not the error of the upshot. starts is
 // given the number of the Round when one starts: it does not when the commit has
 // a Review, or a saved one is posted.
-func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int)) outcome {
+func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int)) upshot {
 	cfg, observe := r.replay, r.replay.Observe
 	cfg.Round = max(r.number, 1)
 	var plan review.PostPlan
 	if r.post {
 		var err error
 		if plan, err = r.poster.Plan(ctx, t); err != nil {
-			return ended(err)
+			return endedBy(err)
 		}
 		r.warn(plan.Warnings)
 		if plan.Posted != nil {
@@ -100,7 +103,7 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 		if len(cfg.Companions) == 0 {
 			saved, err := r.poster.Saved(plan, observe)
 			if err != nil {
-				return ended(err)
+				return endedBy(err)
 			}
 			if saved != nil {
 				fmt.Fprintf(r.stdout, "saved     %s: posting it, no new review\n", saved.JSONOut)
@@ -127,17 +130,24 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 
 	cfg.Prior, cfg.Withdrawn = plan.Prior, plan.Withdrawn
 	starts(cfg.Round)
+	u := r.round(ctx, t, cfg, plan)
+	u.round = cfg.Round
+	return u
+}
+
+// round is the part of run after the start of a Round.
+func (r *rounds) round(ctx context.Context, t review.Target, cfg review.ReplayConfig, plan review.PostPlan) upshot {
 	res, err := review.Replay(ctx, cfg, t)
 	if err != nil {
-		return ended(err)
+		return endedBy(err)
 	}
 	switch code := report(r.stdout, res, cfg.KeepWorkspace); {
 	case code != 0:
-		return outcome{result: forbiddenTool}
+		return upshot{result: forbiddenTool}
 	case res.Skipped != "":
-		return outcome{result: nothingToReview}
+		return upshot{result: nothingToReview}
 	case !r.post:
-		return outcome{result: reviewed}
+		return upshot{result: reviewed}
 	}
 	return r.postReview(ctx, plan, res)
 }
@@ -148,19 +158,19 @@ func (r *rounds) warn(warnings []string) {
 	}
 }
 
-func (r *rounds) alreadyPosted(plan review.PostPlan) outcome {
+func (r *rounds) alreadyPosted(plan review.PostPlan) upshot {
 	fmt.Fprintf(r.stdout, "posted    already, round %d: %s\n", plan.Round, plan.Posted.URL)
-	return outcome{result: alreadyReviewed}
+	return upshot{result: alreadyReviewed}
 }
 
 // postReview posts res and prints where it is.
-func (r *rounds) postReview(ctx context.Context, plan review.PostPlan, res review.ReplayResult) outcome {
+func (r *rounds) postReview(ctx context.Context, plan review.PostPlan, res review.ReplayResult) upshot {
 	end := r.shown.step("post")
 	rv, err := r.poster.Post(ctx, plan, res, r.replay.Observe)
 	end(err)
 	if err != nil {
-		return ended(fmt.Errorf("review not posted: %w", err))
+		return endedBy(fmt.Errorf("review not posted: %w", err))
 	}
 	fmt.Fprintf(r.stdout, "posted    round %d as %s: %s\n", plan.Round, plan.Login, rv.URL)
-	return outcome{result: reviewed}
+	return upshot{result: reviewed}
 }

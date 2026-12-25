@@ -659,3 +659,41 @@ func TestWallClock(t *testing.T) {
 		t.Errorf("err = %v after %s", err, time.Since(start))
 	}
 }
+
+// Every result has a meaning for a watch, and a line with and without a Round.
+func TestWatchKnowsEveryResult(t *testing.T) {
+	want := map[result]struct {
+		round, noRound string
+		m              meaning // without its texts, but for whether ends is set
+	}{
+		reviewed:        {"abcdef0: Round 3 done, 2s", "abcdef0: its saved Review is posted, no Round", meaning{headDone: true}},
+		alreadyReviewed: {"abcdef0: Round 3 done, 2s", "abcdef0: it already has a Review, no Round", meaning{headDone: true}},
+		nothingToReview: {"abcdef0: Round 3 done, nothing to review, 2s", "abcdef0: nothing to review, no Round", meaning{headDone: true}},
+		forbiddenTool:   {"abcdef0: Round 3 done, 2s", "abcdef0: a tool outside the allowed list was used, no Round", meaning{ends: "x", endCode: 2, headDone: true}},
+		stopped:         {"abcdef0: Round 3 stopped, 2s", "abcdef0: stopped, no Round", meaning{}},
+		outdated:        {"abcdef0: Round 3 done, not posted: the pull request has changed, 2s", "abcdef0: the pull request has changed, no Round", meaning{askAgain: true}},
+		usageLimit:      {"abcdef0: Round 3 stopped, 2s", "abcdef0: stopped, no Round", meaning{ends: "x", headDone: true, tellErr: true}},
+		failed:          {"abcdef0: Round 3 failed, 2s", "abcdef0: failed, no Round", meaning{headDone: true, failure: true, tellErr: true}},
+	}
+	for r := range results {
+		w, ok := want[r]
+		if !ok || meanings[r].round == "" || meanings[r].noRound == "" {
+			t.Errorf("result %d has no row", r)
+			continue
+		}
+		const sha = "abcdef0123456789"
+		if got := (upshot{result: r, round: 3}).line(sha, 2*time.Second); got != w.round {
+			t.Errorf("result %d with a Round: %q, want %q", r, got, w.round)
+		}
+		if got := (upshot{result: r}).line(sha, 2*time.Second); got != w.noRound {
+			t.Errorf("result %d without a Round: %q, want %q", r, got, w.noRound)
+		}
+		got := meanings[r]
+		if got.round, got.noRound = "", ""; got.ends != "" {
+			got.ends = "x"
+		}
+		if got != w.m {
+			t.Errorf("result %d means %+v, want %+v", r, got, w.m)
+		}
+	}
+}
