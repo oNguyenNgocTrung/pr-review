@@ -23,7 +23,8 @@ type signalled struct {
 }
 
 // startSignalled starts a childRound, under nohup or not. Neither it nor a
-// Claude call of it outlives the test.
+// Claude call of it outlives the test. Its temporary files are in a folder of the
+// test, since a child that a signal kills, or that runs main, removes none.
 func startSignalled(t *testing.T, nohup bool, env ...string) *signalled {
 	t.Helper()
 	// A hangup that is ignored here, as when the tests run under nohup, would be
@@ -39,7 +40,7 @@ func startSignalled(t *testing.T, nohup bool, env ...string) *signalled {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	s.cmd, s.out = childRound(t, w, append(env, "FAKECLAUDE_MARK_DIR="+dir)...)
+	s.cmd, s.out = childRound(t, w, append(env, "FAKECLAUDE_MARK_DIR="+dir, "TMPDIR="+dir)...)
 	if nohup { // what it does, but for moving the output of a terminal to a file
 		s.cmd.Args = append([]string{"sh", "-c", `trap "" HUP; exec "$@"`, "sh"}, s.cmd.Args...)
 		s.cmd.Path = "/bin/sh"
@@ -149,6 +150,21 @@ func TestHangupWhileAWatchWaits(t *testing.T) {
 	s.send(t, syscall.SIGHUP)
 	stdout, stderr := s.ends(t)
 	if !strings.HasPrefix(stdout, "code 0\ntarget ") || !strings.HasSuffix(stderr, "\nwatch     stopped after 1 Round: interrupted\n") {
+		t.Errorf("after a hangup:\n%s%s", stdout, stderr)
+	}
+}
+
+// The other tests give a Round a context of their own; this one runs main, with
+// the one it makes.
+func TestHangupOfTheCommandItself(t *testing.T) {
+	if inChild(t) {
+		return
+	}
+	s := startSignalled(t, false, "PR_REVIEW_TEST_MAIN=1", "PR_REVIEW_TEST_FLAGS=-watch", "FAKECLAUDE_SLEEP_MS=50000")
+	s.shows(t, s.marks, "start ")
+	s.send(t, syscall.SIGHUP)
+	stdout, stderr := s.ends(t)
+	if stdout != "" || !strings.HasSuffix(stderr, "\nwatch     stopped after 1 Round: interrupted\n") {
 		t.Errorf("after a hangup:\n%s%s", stdout, stderr)
 	}
 }
