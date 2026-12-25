@@ -408,7 +408,7 @@ func TestWatchOutlastsAGitHubFailure(t *testing.T) {
 	c.between = []func(){func() { f.push(t) }, down(true)}
 	code, stdout, stderr = c.watching("-idle", "10m")
 	lines := watchLines(stderr)
-	if got := reviewsOf(stdout); code != 0 || !slices.Equal(got, []string{first}) || c.now().Format(time.TimeOnly) != "12:11:00" ||
+	if got := reviewsOf(stdout); code != 1 || !slices.Equal(got, []string{first}) || c.now().Format(time.TimeOnly) != "12:11:00" || strings.Count(stderr, "error: review: github: status 502: \n") != 1 ||
 		lines[len(lines)-1] != "stopped after 1 Round: nothing was pushed for 10m0s, and GitHub could not be reached since 12:02:00; "+f.head[:7]+" is not reviewed" {
 		t.Errorf("code %d at %s, reviewed %q:\n%s", code, c.now(), got, stderr)
 	}
@@ -1085,5 +1085,38 @@ func TestWatchTriesAgainWhenTheRoundCannotReadThePullRequest(t *testing.T) {
 			f.head[:7]+": Round 1 done, 0s",
 			"waiting for a push since 12:01:00, for at most 30m0s",
 			"stopped after 1 Round: nothing was pushed for 30m0s")
+	}
+}
+
+// GitHub down at the idle time is an error only when a head waits for its Round.
+// The watch stops at the idle time either way.
+func TestWatchIdleWhileGitHubIsDown(t *testing.T) {
+	for _, quiet := range []bool{false, true} {
+		for _, pushed := range []bool{false, true} {
+			f, c := watchable(t)
+			first, down, now := f.head, func() { f.change(func() { f.down = true }) }, "12:01:30"
+			c.between = []func(){down}
+			wantCode, errs := 0, 0
+			last := "stopped after 1 Round: nothing was pushed for 1m30s, and GitHub could not be reached since 12:01:00"
+			if pushed {
+				c.between = []func(){func() { f.push(t) }, down}
+				wantCode, errs, now = 1, 1, "12:02:30"
+			}
+			args := []string{"-idle", "90s"}
+			if quiet {
+				args = append(args, "-quiet")
+			}
+			code, stdout, stderr := c.watching(args...)
+			if pushed {
+				last = strings.Replace(last, "12:01:00", "12:02:00", 1) + "; " + f.head[:7] + " is not reviewed"
+			}
+			if got := reviewsOf(stdout); code != wantCode || !slices.Equal(got, []string{first}) || c.now().Format(time.TimeOnly) != now ||
+				strings.Count(stderr, "error: review: github: status 502: \n") != errs {
+				t.Errorf("quiet %t, pushed %t: code %d at %s, reviewed %q:\n%s", quiet, pushed, code, c.now(), got, stderr)
+			}
+			if lines := watchLines(stderr); !quiet && lines[len(lines)-1] != last {
+				t.Errorf("pushed %t: %q, want %q last", pushed, lines, last)
+			}
+		}
 	}
 }

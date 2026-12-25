@@ -177,7 +177,7 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 		}
 		w.showWaiting(waitingFor{next, since, w.lostSince()})
 		d := askEvery
-		if next == "" || w.isBlocked(next) {
+		if next == "" || err != nil || w.isBlocked(next) {
 			d = min(d, max(since.Add(w.idle).Sub(w.clock.now()), 0))
 		}
 		if w.clock.wait(ctx, d) != nil {
@@ -190,7 +190,7 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 }
 
 // idleReason is why a watch stops at the idle time, and with which code. next is
-// the head that has had no Round, "" for none.
+// the head that has had no Round, because GitHub could not be reached; "" for none.
 func (w *watch) idleReason(next string) (why string, code int) {
 	w.gitHub.mu.Lock()
 	defer w.gitHub.mu.Unlock()
@@ -201,10 +201,7 @@ func (w *watch) idleReason(next string) (why string, code int) {
 	if next == "" {
 		return why, 0
 	}
-	if next == w.gitHub.blocked {
-		code = fail(w.stderr, w.gitHub.err)
-	}
-	return why + notReviewed(next), code
+	return why + notReviewed(next), fail(w.stderr, w.gitHub.err)
 }
 
 // meaning is what a result means for a watch.
