@@ -35,8 +35,9 @@ is rewritten, elsewhere in a line every 30 seconds. -quiet turns that off.
 With -watch it then stays, and reviews each new head once nothing more is pushed
 for a minute, with the same flags. A push during a Round stops that Round. The
 watch ends when the pull request is merged or closed, when nothing is pushed for
-the time of -idle, after -max-rounds Rounds, at a Claude usage limit, or on
-Ctrl-C. Each Round uses your Claude plan as a run of its own does.`,
+the time of -idle, after -max-rounds Rounds, at a Claude usage limit, when
+Claude used a tool outside the allowed list, or on Ctrl-C. Each Round uses your
+Claude plan as a run of its own does.`,
 			"run https://github.com/acme/app/pull/12", runSettings, runCmd},
 		{"cases", "list the inline comments of another review bot", []string{"-repo <owner>/<repo> -bot <login> [flags]"},
 			"Prints one comment a line: pull request, commit, path, line, title and URL,\nseparated by tabs.",

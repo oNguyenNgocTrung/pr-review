@@ -45,7 +45,8 @@
 //
 // run -watch runs a Round on the head, then one on each new head, until the pull
 // request is merged or closed, nothing was pushed for -idle, -max-rounds Rounds
-// were started, the usage check ended a Round, or it is interrupted (see watch).
+// were started, the usage check ended a Round, a tool outside the allowed list
+// was used, or it is interrupted (see watch).
 //
 // maintain removes what Rounds and fetches left behind, older than
 // -older-than (at least 1h): Workspaces (see review.SweepWorkspaces),
@@ -91,8 +92,9 @@
 // turns it off).
 //
 // Exit code of run: 0 done, 2 when a tool outside the allowed list was used,
-// 1 on error. With -watch: 0 when it stopped for one of the reasons above and no
-// Round failed, 1 when one did or the watch could not start, 2 as without it.
+// 1 on error. With -watch: 0 when it stopped for one of the reasons above and
+// nothing failed, 1 when a Round failed, a head got none because of an error or
+// the watch could not start, 2 as without it.
 package main
 
 import (

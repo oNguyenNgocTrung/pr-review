@@ -232,7 +232,7 @@ Both models are `claude-opus-5-6` by default. You can choose others in the [sett
 
 Opus 5.6 is not available to every organisation with zero data retention. Claude Code's message for this is `In order to access this model, your organization or workspace must have data retention enabled.` If your organisation cannot use it, set both `PR_REVIEW_MODEL_HUNT` and `PR_REVIEW_MODEL_VERIFY` to `claude-opus-5-5`.
 
-The tool is built not to spend paid extra usage. It ends a Round at its first Claude calls when a usage limit is already 95% used, and it stops any call as soon as Claude Code reports that extra usage is paying for it. A Round stopped this way writes no Review. Change the threshold with `USAGE_PAUSE_PERCENT`; `0` turns both checks off.
+The tool is built not to spend paid extra usage. It ends a Round at its first Claude calls when a usage limit is already 95% used, and it stops any call as soon as Claude Code reports that extra usage is paying for it. A Round ended this way writes no Review. Change the threshold with `USAGE_PAUSE_PERCENT`; `0` turns both checks off.
 
 ## How a Round works
 
@@ -274,19 +274,21 @@ With `-watch`, `run` reviews the pull request's head, then stays, and reviews ea
 
 - It asks GitHub for the pull request every minute. A new head gets its Round once no other push has followed for a minute, so several pushes in a row get one Round.
 - A push during a Round stops that Round, whose Review nobody would read. What it has used is not given back.
-- With `-post`, each Review is posted, and the next Round rechecks its Findings. A head that already has a Review from you is skipped. Without `-post`, each Review is saved and its path printed; the next Round does not know its Findings, because [only posted ones are rechecked](#later-rounds).
-- When a request to GitHub fails, the watch tries again a minute later. When a Round fails, it waits for the next push; the same head is not tried again.
+- With `-post`, each Review is posted, and the next Round rechecks its Findings. A head that already has a Review from you gets no Round. Without `-post`, each Review is saved and its path printed; the next Round does not know its Findings, because [only posted ones are rechecked](#later-rounds).
+- A head gets one Round in a watch, with `-post` and without. When a later push brings back a head that had its Round, such as a force push that undoes a commit, the watch says so and waits on. A head whose Round was stopped by a push gets a new one.
+- When a request to GitHub fails, the watch tries again a minute later. This also holds for the requests that come before a Round: the head keeps its turn. When it still has none at the end of the idle time, the watch shows the last error and exits with `1`. When a Round fails, the watch waits for the next push; the same head is not tried again.
+- When a push or Ctrl-C cuts short the request that posts a Review, GitHub may have taken it already, and the watch says that it may have been posted. If it was, the next Round, or the next run, finds it.
 
 It stops, and says why, when:
 
 - the pull request is merged or closed, also during a Round, or was so before the watch began;
 - nothing was pushed for 30 minutes, counted from the last push or the end of the last Round, whichever is later. `-idle 2h` sets another time;
-- 5 Rounds were started and the last one has ended. `-max-rounds 10` sets another number. A Round that a push stopped counts; a head that was skipped, or whose saved Review was posted, does not;
+- 5 Rounds were started and the last one has ended. `-max-rounds 10` sets another number. A Round that a push stopped counts, and so does one [skipped](#limits) because only documentation changed; a head that gets no Round, or whose saved Review is posted, does not;
 - a Round ended at a Claude [usage limit](#what-a-round-costs);
 - Claude used a tool outside the allowed list;
 - you press Ctrl-C, which also stops a Round under way.
 
-**Each Round of a watch costs what a run of its own does.** The [limits of each call](#what-a-round-costs) add up to 170 USD for a watch of 5 Rounds without `-post`, and to 266 USD with it, when each Round after the first has 12 Findings to recheck. These are ceilings, not typical costs. Waiting costs nothing.
+**Each Round of a watch costs what a run of its own does.** So the ceiling of a watch is `-max-rounds` times that of the dearest Round, a later one with 12 Findings to recheck: 5 × 58 USD = 290 USD by the [limits of each call](#what-a-round-costs). The first Round of a watch can be such a Round too, when you posted earlier ones. This is a ceiling, not a typical cost. Waiting costs nothing.
 
 The watch adds lines of its own to the [progress](#progress) on standard error. Times such as `since 14:07:41` are those of your machine:
 
@@ -417,8 +419,8 @@ With `-watch`:
 
 | Code | Meaning |
 |---|---|
-| `0` | The watch stopped for one of [its reasons](#watch-a-pull-request), a usage limit and Ctrl-C included, and no Round failed |
-| `1` | A Round failed, or the watch could not start |
+| `0` | The watch stopped for one of [its reasons](#watch-a-pull-request), a usage limit and Ctrl-C included, and nothing failed |
+| `1` | A Round failed, a head got no Round because of an error, or the watch could not start |
 | `2` | Claude used a tool outside the allowed list, which ends the watch |
 
 ## Settings
