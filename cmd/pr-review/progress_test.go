@@ -163,6 +163,16 @@ func events(t *testing.T, lines ...string) {
 	t.Setenv("FAKECLAUDE_EVENTS_FILE", p)
 }
 
+// await fails the test when c is not closed soon.
+func await(t *testing.T, c <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("waited 5s for %s", what)
+	}
+}
+
 func matching(pattern, text string) []string {
 	return regexp.MustCompile(`(?m)^`+pattern+`$`).FindAllString(text, -1)
 }
@@ -469,7 +479,7 @@ func TestProgressOfTheCommand(t *testing.T) {
 	left := 4
 	p.line("watch", "started")
 	end := p.alive("watch", func() string { left--; return fmt.Sprintf("%d left, and more than fits", left) })
-	<-stderr.seen
+	await(t, stderr.seen, "the second sign of life")
 	end()
 	time.Sleep(100 * time.Millisecond)
 	p.line("watch", "done")
@@ -735,7 +745,7 @@ func TestProgressWhileStderrIsPaused(t *testing.T) {
 	case <-time.After(1500 * time.Millisecond):
 	}
 	close(w.resume)
-	<-written
+	await(t, written, "the error, once stderr takes output")
 	p.line("watch", "done")
 	p.stop()
 	got := strings.Split(strings.TrimSuffix(w.all.String(), "\n"), "\n")
