@@ -21,9 +21,10 @@ type contentBlock struct {
 }
 
 // decodeEvent reads line. What does not have the form it looks for is left
-// empty, so that one odd field hides nothing else. It is a single decode into
-// typed fields: decoding a part of the line on its own would lose what the first
-// of two equal keys held, and with it a tool that was called.
+// empty, so that an odd value hides nothing else. It is a single decode into
+// typed fields, so it sees every tool that a straight typed decode of the line
+// sees: decoding a part of the line on its own would see fewer when a key comes
+// twice.
 func decodeEvent(line json.RawMessage) streamEvent {
 	var ev struct {
 		Type    string `json:"type"`

@@ -72,7 +72,8 @@ type StageEnd struct {
 	Took    time.Duration
 	CostUSD float64
 	// Err is why the Stage gave no usable answer, or nil. Its text may hold what
-	// Claude wrote, on several lines. The rest is set only when it is nil.
+	// Claude wrote, on several lines. Candidates and Result are set only when it
+	// is nil.
 	Err error
 	// Candidates is how many the hunt returned.
 	Candidates int
@@ -233,8 +234,9 @@ func recheckResult(p PriorFinding, a Recheck, ws string) string {
 	return "open"
 }
 
-// Printable is s with a "?" for every character that could move the cursor of a
-// terminal or hide text.
+// Printable is s with a "?" for every character that unicode.IsPrint refuses:
+// control and formatting characters, which could move the cursor of a terminal
+// or hide text, and every space but the plain one. Combining marks stay.
 func Printable(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsPrint(r) {

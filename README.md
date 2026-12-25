@@ -326,7 +326,7 @@ save      started
 save      done, 0s
 ```
 
-- Each phase has a line when it starts and one when it ends, with the time it took. `recheck` comes before the hunt in a [later Round](#later-rounds), and `verify` only when there are Candidates. With `-post`, posting the Review is shown in the same way, as `post`.
+- Each phase has a line when it starts and one when it ends, with the time it took; for the hunt, the lines of its only call are both. `recheck` comes before the hunt in a [later Round](#later-rounds), and `verify` only when there are Candidates. With `-post`, posting the Review is shown in the same way, as `post`.
 - Each Claude call has a line when it starts, which names its Transcript, and one when it ends. `1/2` says which call it is, not how many are done: calls run at the same time and end in any order. A call that failed says why. To follow a call in detail, run `tail -f` on its Transcript.
 - `confirmed` is the answer of the verify call. The evidence gate comes after it, so such a Candidate can still end as Unverified.
 

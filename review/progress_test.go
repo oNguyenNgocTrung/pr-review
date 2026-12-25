@@ -12,8 +12,8 @@ import (
 	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
 )
 
-// activities is a Progress that keeps every Activity it is told that names a
-// tool.
+// activities is a Progress that keeps each Activity it is told that names a
+// tool, once when it is told the same several times in a row.
 type activities struct{ got []Activity }
 
 func (p *activities) PhaseStarted(Phase, int)                {}
@@ -48,8 +48,8 @@ func told(t *testing.T, ws string, tools ...string) []Activity {
 	return p.got
 }
 
-// What a Progress is told can be shown as it is.
-func TestProgressIsToldPrintableText(t *testing.T) {
+// The texts of an Activity can be shown as they are.
+func TestActivityIsPrintable(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "a\x1b[2J\r\n.rb"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestProgressIsToldPrintableText(t *testing.T) {
 	got := told(t, ws, `{"type":"tool_use","name":"Re\u001b[2J\r\n\u202ead"}`,
 		`{"type":"tool_use","name":"Read","input":{"file_path":"a\u001b[2J\r\n.rb"}}`)
 	if want := []Activity{{Turns: 2, Tool: "Re?[2J???ad"}, {Turns: 3, Tool: "Read", Path: "a?[2J??.rb"}}; !slices.Equal(got, want) {
-		t.Errorf("told %q, want %q", got, want)
+		t.Errorf("told %#v, want %#v", got, want)
 	}
 }
 

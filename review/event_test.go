@@ -42,8 +42,8 @@ func missed(line string) (names []string) {
 	return names
 }
 
-// A key that comes twice hides no tool: what the first one held is kept where
-// the second does not replace it.
+// Of a key that comes twice, what the first one held is kept where the second
+// does not replace it, as in typedToolUses.
 func TestToolUsesWithADoubledKey(t *testing.T) {
 	const call = `[{"type":"tool_use","name":"Bash"}]`
 	for name, line := range map[string]string{
