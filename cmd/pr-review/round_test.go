@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,21 +130,51 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 
 // pullRequest7 is what reviewable sets up.
 type pullRequest7 struct {
-	record    string        // of the calls to claude, see testutil.ReadCalls
-	mayPost   bool          // else a request that only -post makes fails the test
-	posted    []string      // the bodies
-	inline    []string      // the bodies of all inline comments posted
-	base      string        // the base commit GitHub gives
-	head      string        // the head commit GitHub gives; see push
+	record    string     // of the calls to claude, see testutil.ReadCalls
+	mayPost   bool       // else a request that only -post makes fails the test
+	posted    []string   // the bodies
+	inline    []string   // the bodies of all inline comments posted
+	base      string     // the base commit GitHub gives
+	mu        sync.Mutex // held to read and write what changes while a command runs
+	head      string     // the head commit GitHub gives; see push
+	state     string     // "" is open
+	merged    bool
+	reads     int           // of the pull request
+	onRead    func(n int)   // called before the answer to the n-th read, when set
+	down      bool          // GitHub answers a read of the pull request with an error
 	repo      string        // the bare repository of acme/app
 	postTakes time.Duration // how long GitHub takes to answer a post
 	// configStatus is the answer to a read of the base commit's .github; 0:
 	// the read fails the test.
 	configStatus int
+	broken       string // a request, such as "GET /user", that is answered with status 502
+	loginStatus  int    // the answer to the read of the token's user; 0: its login
+	badPosts     int    // so many posts are answered with an error first
+	badPost      int    // the status of that answer; 0: 502
+	// onPost runs before the answer to a post, when set; ctx is that of the
+	// request, done once nobody waits for the answer.
+	onPost func(ctx context.Context)
 }
 
-// push adds a commit that appends to app/a.rb and makes it the head.
+// push adds a commit that appends a line to app/a.rb and makes it the head.
 func (f *pullRequest7) push(t *testing.T) {
+	t.Helper()
+	f.pushChange(t, func(src string) {
+		file := filepath.Join(src, "app", "a.rb")
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text = fmt.Appendf(text, "puts 'page %d'\n", bytes.Count(text, []byte("\n"))+2)
+		if err := os.WriteFile(file, text, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// pushChange adds a commit with what change does to the files under src, and
+// makes it the head.
+func (f *pullRequest7) pushChange(t *testing.T, change func(src string)) {
 	t.Helper()
 	src := filepath.Join(t.TempDir(), "src")
 	git := func(args ...string) string {
@@ -155,12 +187,26 @@ func (f *pullRequest7) push(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	git("clone", "-q", f.repo, src)
-	if err := os.WriteFile(filepath.Join(src, "app", "a.rb"), []byte("puts 'page 2'\nputs 'page 3'\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git("-C", src, "commit", "-qam", "more")
+	change(src)
+	git("-C", src, "add", ".")
+	git("-C", src, "commit", "-qm", "more")
 	git("-C", src, "push", "-q", "origin", "main")
-	f.head = git("-C", src, "rev-parse", "HEAD")
+	head := git("-C", src, "rev-parse", "HEAD")
+	f.change(func() { f.head = head })
+}
+
+// reviews are the bodies posted so far.
+func (f *pullRequest7) reviews() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.posted)
+}
+
+// change changes what GitHub answers, also while a command runs.
+func (f *pullRequest7) change(by func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	by()
 }
 
 // answers makes claude answer the hunt with data and the verify call of
@@ -212,18 +258,41 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 	fakeGitHub(t, remotes, func(w http.ResponseWriter, r *http.Request) {
 		const pull = "/repos/acme/app/pulls/7"
 		var v any
+		f.mu.Lock()
+		broken := f.broken
+		f.mu.Unlock()
 		switch what := r.Method + " " + r.URL.Path; {
+		case what == broken:
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		case what == "GET "+pull:
-			v = map[string]any{"number": 7, "state": "open", "title": "T",
-				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": f.head}}
+			f.mu.Lock()
+			if f.reads++; f.onRead != nil {
+				f.onRead(f.reads)
+			}
+			state, merged, head, down := f.state, f.merged, f.head, f.down
+			f.mu.Unlock()
+			if down {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			v = map[string]any{"number": 7, "state": cmp.Or(state, "open"), "merged": merged, "title": "T",
+				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": head}}
 		case f.configStatus != 0 && what == "GET /repos/acme/app/contents/.github":
 			w.WriteHeader(f.configStatus)
 			return
 		case f.mayPost && what == "GET /user":
+			f.mu.Lock()
+			status := f.loginStatus
+			f.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
 			v = map[string]any{"login": "me"}
 		case f.mayPost && what == "GET "+pull+"/reviews":
 			reviews := []any{}
-			for i, body := range f.posted {
+			for i, body := range f.reviews() {
 				reviews = append(reviews, map[string]any{"id": 5 + i, "body": body, "user": map[string]any{"login": "me", "type": "User"}})
 			}
 			v = reviews
@@ -235,12 +304,25 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 				Comments []struct{ Body string }
 			}
 			json.NewDecoder(r.Body).Decode(&b)
+			f.mu.Lock()
+			if f.badPosts > 0 {
+				f.badPosts--
+				status := cmp.Or(f.badPost, http.StatusBadGateway)
+				f.mu.Unlock()
+				w.WriteHeader(status)
+				return
+			}
 			f.posted = append(f.posted, b.Body)
-			time.Sleep(f.postTakes)
 			for _, c := range b.Comments {
 				f.inline = append(f.inline, c.Body)
 			}
-			v = map[string]any{"id": 4 + len(f.posted), "html_url": "https://github.com/acme/app/pull/7#r5"}
+			id, posting := 4+len(f.posted), f.onPost
+			f.mu.Unlock()
+			if posting != nil {
+				posting(r.Context())
+			}
+			time.Sleep(f.postTakes)
+			v = map[string]any{"id": id, "html_url": "https://github.com/acme/app/pull/7#r5"}
 		default:
 			t.Errorf("unexpected request %s", what)
 		}

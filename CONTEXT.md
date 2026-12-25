@@ -62,7 +62,13 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Progress**: what is told of a Round while it goes on: that a phase or a Stage started or ended, and the Activity of each Stage. `run` puts it on standard error, as a line for each start and end (for the hunt, those of its only Stage) and signs of life in between, with lines of its own for posting. It is not part of the result.
 
-**Sign of life**: what `run` shows while a phase goes on, to tell work from a standstill: the Activity of the hunt, how many Stages of a recheck or verify phase are done and running, or, for a phase without Claude calls and for `post`, how long it has taken. On a terminal it is the **status line**, which rewrites itself; elsewhere it is a line every 30 seconds.
+**Sign of life**: what `run` shows while a phase goes on, to tell work from a standstill: the Activity of the hunt, how many Stages of a recheck or verify phase are done and running, for a phase without Claude calls and for `post`, how long it has taken, or, while a watch waits, what for and when it stops. On a terminal it is the **status line**, which rewrites itself; elsewhere it is a line every 30 seconds.
+
+**Watch**: a run that stays after its Round and starts another for each new head of the pull request, until it has a reason to stop. Each of its Rounds is as one of a run of its own. A Round that ends because a push came, or the pull request was merged or closed, is **stopped**, which is not a failure. One that ends for another reason is not called so: Ctrl-C **interrupts** it, and at a usage limit it **ends**. A watch gives each head one Round: a head that already has a Review, or whose Round in this watch was done or failed, gets none, nor does one that failed before its Round. A head whose Round was stopped gets a new one when it comes back. One whose saved Review was not posted because the pull request had changed gets it posted then, or a new Round when another Review was posted meanwhile.
+
+**Head**: the last commit of the pull request, which is the one a Round reviews when no other is named.
+
+**Idle time**: how long a watch waits without a push before it stops. It counts from the last push it saw or the end of its last Round, whichever is later.
 
 **Stage**: one Claude call of a Round: the hunt, one verify call or one recheck call.
 

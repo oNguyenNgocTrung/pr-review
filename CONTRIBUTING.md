@@ -27,7 +27,10 @@ With no arguments it prints its usage. `pr-review run` on a real pull request us
 - Tests never call Claude or GitHub, so they cost nothing and need no login. They use a fake Claude, a fake GitHub API and local git repositories. Keep it that way in new tests.
 - Test what a user sees: files written, lines printed, requests made, and exit codes. Prefer running the command with arguments over testing its internals.
 - The comment at the top of `internal/testutil/fakeclaude/main.go` lists what the fake Claude can do. With `FAKECLAUDE_EVENTS_FILE`, for example, it prints the stream events of a file.
-- Do not wait for the real intervals of [progress](README.md#progress), such as the 30 seconds between two lines or the minute before `no output for`. They are variables: `signsOfLife` in `cmd/pr-review/progress_test.go` shortens them for one test.
+- Do not wait for the real intervals of [progress](README.md#progress), such as the 30 seconds between two lines or the minute before `no output for`. They are variables: `signsOfLife` in `cmd/pr-review/progress_test.go` shortens them for one test. Nor for those of [a watch](README.md#watch-a-pull-request), whose clock is a variable too.
+- To test a watch, start with `watchable` in `cmd/pr-review/watch_test.go`. It gives a fake GitHub and a `fakeClock` on which no wait takes time. The test puts what happens in each wait in two lists: `between` for the waits between Rounds, `during` for those while a Round runs. After its last step, a wait between Rounds just passes, and a wait during a Round lasts until that Round ends.
+- The fake GitHub (`pullRequest7` in `cmd/pr-review/round_test.go`) can change while a command runs: `push` makes a new head, `state` and `merged` close the pull request, `down` makes every read of it fail, `broken` fails one kind of request, and `onPost` can hold back the answer to a post. Set such a field inside `change`, which holds the lock.
+- When a test must wait for something real, such as a Claude call that has started, let it look for that and give up after a bounded time, as `huntRuns` and `shows` do.
 - A bug fix comes with a test that fails without it.
 - `install.sh` is tested as a program, in a scratch home folder, against archives that `scripts/build-release.sh` builds. It must run on bash 3.2, the one of macOS.
 

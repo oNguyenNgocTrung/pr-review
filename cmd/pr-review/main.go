@@ -1,7 +1,7 @@
 // pr-review reviews a pull request at one commit with Claude and writes the
 // Review to local files. It posts to GitHub only with run -post.
 //
-//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-quiet] [-lang <language>] [-companion <owner>/<repo>:<path>]...
+//	pr-review run   <pull request URL> [-sha <sha>] [-round 1] [-observe] [-out <dir>] [-work <dir>] [-mirror <dir>] [-keep] [-post] [-quiet] [-watch [-idle 30m] [-max-rounds 5]] [-lang <language>] [-companion <owner>/<repo>:<path>]...
 //	pr-review cases -repo <owner>/<repo> -bot 'review-bot[bot]' [-since 2026-09-01]
 //	pr-review maintain [-out <dir>] [-work <dir>] [-mirror <dir>] [-older-than 6h]
 //	pr-review doctor
@@ -42,6 +42,13 @@
 // terminal, a line every 30 seconds elsewhere. -quiet turns that off. stdout is
 // the same either way. A Round never waits for a stderr that takes no output;
 // the error run ends with does, until stderr takes it or run is interrupted.
+//
+// run -watch runs a Round on the head, then one on each new head, until the pull
+// request is merged or closed, nothing was pushed for -idle, -max-rounds Rounds
+// were started, the usage check ended a Round, a tool outside the allowed list
+// was used, or it is interrupted (see watch). A head whose Round cannot start
+// because of a failure of GitHub that can pass (see review.GitHubError) is tried
+// again every minute; any other failure is not tried again.
 //
 // maintain removes what Rounds and fetches left behind, older than
 // -older-than (at least 1h): Workspaces (see review.SweepWorkspaces),
@@ -87,7 +94,9 @@
 // turns it off).
 //
 // Exit code of run: 0 done, 2 when a tool outside the allowed list was used,
-// 1 on error.
+// 1 on error. With -watch: 0 when it stopped for one of the reasons above and
+// nothing failed, 1 when a Round failed, a head got none because of an error or
+// the watch could not start, 2 as without it.
 package main
 
 import (
@@ -139,6 +148,9 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	post := fs.Bool("post", false, "post the Review on the pull request as the token's user")
 	lang := fs.String("lang", "", "Review `<language>`: auto, or a name or code such as Japanese or vi")
 	quiet := fs.Bool("quiet", false, "do not show on standard error what the Round is doing")
+	watching := fs.Bool("watch", false, "after the Round, wait for pushes and review each new head")
+	idle := fs.Duration("idle", defaultIdle, "with -watch: stop when nothing is pushed for this `<duration>`")
+	maxRounds := fs.Int("max-rounds", defaultMaxRounds, "with -watch: stop after this many Rounds, `<n>`")
 	var companions []review.CompanionSpec
 	fs.Func("companion", "load another repository as context: `<owner>/<repo>:<path>` (repeatable)", func(v string) error {
 		c, err := review.ParseCompanionFlag(v)
@@ -165,9 +177,18 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if t.Number <= 0 || *round <= 0 {
 		return fs.bad("-pr and -round must be positive")
 	}
-	roundSet := set["round"]
-	if *post && roundSet {
+	if *post && set["round"] {
 		return fs.bad("-post picks the Round itself; leave out -round")
+	}
+	switch {
+	case *watching && (set["sha"] || set["round"]):
+		return fs.bad("-watch reviews each head of the pull request; leave out -sha and -round")
+	case !*watching && (set["idle"] || set["max-rounds"]):
+		return fs.bad("-idle and -max-rounds go with -watch")
+	case *idle <= 0:
+		return fs.bad("-idle must be positive")
+	case *maxRounds <= 0:
+		return fs.bad("-max-rounds must be positive")
 	}
 	language, err := languageChoice(*lang, set["lang"], st.language)
 	if err != nil {
@@ -189,14 +210,14 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	t.SHA = *sha
-	if t.SHA == "" {
+	if t.SHA == "" && !*watching {
 		p, err := c.PullRequest(ctx, t)
 		if err != nil {
 			return fail(stderr, err)
 		}
 		t.SHA = p.HeadSHA
 	}
-	if _, err := review.ParseArgs(t.String()); err != nil {
+	if _, err := review.ParseArgs(t.String()); err != nil && !*watching {
 		return fs.bad("-sha must be a full 40-character lowercase commit sha")
 	}
 
@@ -206,94 +227,44 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		defer shown.stop()
 		stdout, stderr = shown.beside(stdout), shown.errors(stderr)
 	}
-	poster := review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
-		BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}}
-	var plan review.PostPlan
-	if *post {
-		if plan, err = poster.Plan(ctx, t); err != nil {
-			return fail(stderr, err)
-		}
-		for _, w := range plan.Warnings {
-			fmt.Fprintf(stdout, "warning   %s\n", w)
-		}
-		if plan.Posted != nil {
-			fmt.Fprintf(stdout, "posted    already, round %d: %s\n", plan.Round, plan.Posted.URL)
-			return 0
-		}
-		*round = plan.Round
-		if len(companions) == 0 {
-			saved, err := poster.Saved(plan, *observe)
-			if err != nil {
-				return fail(stderr, err)
-			}
-			if saved != nil {
-				fmt.Fprintf(stdout, "saved     %s: posting it, no new review\n", saved.JSONOut)
-				fmt.Fprintf(stdout, "language  %s\n", languageText(saved.Language))
-				return postReview(ctx, shown, poster, plan, *saved, *observe, stdout, stderr)
-			}
-		}
-		fmt.Fprintf(stdout, "round     %d: no saved result, reviewing now and posting\n", plan.Round)
-	} else if !roundSet && poster.HasRecords(t) {
-		// The Round -post would run, so that its result can be read first.
-		next, err := poster.Plan(ctx, t)
-		switch {
-		case err != nil:
-			fmt.Fprintf(stdout, "warning   reviewing as round 1, without earlier rounds: %v\n", err)
-		case next.Posted != nil:
-			fmt.Fprintf(stdout, "posted    already, round %d: %s\n", next.Round, next.Posted.URL)
-			return 0
-		default:
-			plan, *round = next, next.Round
-			for _, w := range plan.Warnings {
-				fmt.Fprintf(stdout, "warning   %s\n", w)
-			}
-			fmt.Fprintf(stdout, "round     %d: %d earlier findings to recheck\n", plan.Round, len(plan.Prior))
-		}
-	}
+	r := &rounds{
+		replay: review.ReplayConfig{
+			Client:     c,
+			Allow:      st.allowed(t.Owner, t.Repo),
+			RemoteBase: remoteBase,
+			Runner:     claude.Runner{Bin: claudeBin, PausePercent: st.pausePercent},
+			PromptsDir: st.promptsDir,
+			Models:     st.models,
+			WorkDir:    dirs.work,
+			OutDir:     dirs.out,
+			MirrorDir:  dirs.mirror,
+			Observe:    *observe,
 
-	res, err := review.Replay(ctx, review.ReplayConfig{
-		Client:     c,
-		Allow:      st.allowed(t.Owner, t.Repo),
-		RemoteBase: remoteBase,
-		Runner:     claude.Runner{Bin: claudeBin, PausePercent: st.pausePercent},
-		PromptsDir: st.promptsDir,
-		Models:     st.models,
-		WorkDir:    dirs.work,
-		OutDir:     dirs.out,
-		MirrorDir:  dirs.mirror,
-		Round:      *round,
-		Observe:    *observe,
-
-		KeepWorkspace:     *keep,
-		MinFreeBytes:      st.minFreeBytes,
-		VerifyConcurrency: st.verifyConcurrency,
-		Companions:        companions,
-		Lang:              language,
-		Prior:             plan.Prior,
-		Withdrawn:         plan.Withdrawn,
-		Progress:          shown.observer(),
-	}, t)
-	if err != nil {
-		return fail(stderr, err)
+			KeepWorkspace:     *keep,
+			MinFreeBytes:      st.minFreeBytes,
+			VerifyConcurrency: st.verifyConcurrency,
+			Companions:        companions,
+			Lang:              language,
+			Progress:          shown.observer(),
+		},
+		poster: review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
+			BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}},
+		post:   *post,
+		stdout: stdout,
+		shown:  shown,
 	}
-
-	code = report(stdout, res, *keep)
-	if !*post || res.Skipped != "" || code != 0 {
-		return code
+	if set["round"] {
+		r.number = *round
 	}
-	return postReview(ctx, shown, poster, plan, res, *observe, stdout, stderr)
-}
-
-// postReview posts res and prints where it is.
-func postReview(ctx context.Context, shown *progress, p review.LocalPoster, plan review.PostPlan, res review.ReplayResult, observe bool, stdout, stderr io.Writer) int {
-	end := shown.step("post")
-	rv, err := p.Post(ctx, plan, res, observe)
-	end(err)
-	if err != nil {
-		return fail(stderr, fmt.Errorf("review not posted: %w", err))
+	if *watching {
+		w := &watch{rounds: r, target: t, idle: *idle, maxRounds: *maxRounds, clock: watchClock, shown: shown, stderr: stderr}
+		return w.run(ctx)
 	}
-	fmt.Fprintf(stdout, "posted    round %d as %s: %s\n", plan.Round, plan.Login, rv.URL)
-	return 0
+	u := r.run(ctx, t, func(int) {})
+	if u.err != nil {
+		fail(stderr, u.err)
+	}
+	return u.exitCode()
 }
 
 // report prints the summary of res.

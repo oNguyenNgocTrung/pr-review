@@ -25,12 +25,21 @@ type subcommand struct {
 
 func commands() []subcommand {
 	return []subcommand{
-		{"run", "review a pull request", []string{"[flags] <pull request URL>", "[flags] -repo <owner>/<repo> -pr <n>"},
+		{"run", "review a pull request", []string{"[flags] <pull request URL>", "[flags] -repo <owner>/<repo> -pr <n>",
+			"-watch [-idle 30m] [-max-rounds 5] [flags] <pull request URL>"},
 			`Reviews the pull request at one commit, with your own Claude Code and GitHub
 login, and prints the path of the Review. It posts nothing without -post.
 While it works, it says on standard error which phase and which Claude calls
 start and end and, in between, that it is alive: on a terminal in one line that
-is rewritten, elsewhere in a line every 30 seconds. -quiet turns that off.`,
+is rewritten, elsewhere in a line every 30 seconds. -quiet turns that off.
+
+With -watch it then stays, and reviews each new head once nothing more is pushed
+for a minute, with the same flags. A push during a Round stops that Round. The
+watch ends when the pull request is merged or closed, when nothing is pushed for
+the time of -idle, after -max-rounds Rounds, at a Claude usage limit, when
+Claude used a tool outside the allowed list, or on Ctrl-C. While GitHub cannot
+be reached it tries again every minute; what GitHub refuses before a Round is
+not tried again. Each Round uses your Claude plan as a run of its own does.`,
 			"run https://github.com/acme/app/pull/12", runSettings, runCmd},
 		{"cases", "list the inline comments of another review bot", []string{"-repo <owner>/<repo> -bot <login> [flags]"},
 			"Prints one comment a line: pull request, commit, path, line, title and URL,\nseparated by tabs.",

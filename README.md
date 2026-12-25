@@ -212,6 +212,8 @@ A review uses your Claude plan. Read [what a Round costs](#what-a-round-costs) f
    pr-review run -post https://github.com/acme/app/pull/12
    ```
 
+To have each new push reviewed too, add [`-watch`](#watch-a-pull-request).
+
 ## What a Round costs
 
 One run reviews one commit and is called a Round. **Every Round uses your own Claude plan**, or your API credit if that is how Claude Code is logged in. `run` prints the cost Claude Code reports.
@@ -230,7 +232,7 @@ Both models are `claude-opus-5-6` by default. You can choose others in the [sett
 
 Opus 5.6 is not available to every organisation with zero data retention. Claude Code's message for this is `In order to access this model, your organization or workspace must have data retention enabled.` If your organisation cannot use it, set both `PR_REVIEW_MODEL_HUNT` and `PR_REVIEW_MODEL_VERIFY` to `claude-opus-5-5`.
 
-The tool is built not to spend paid extra usage. It ends a Round at its first Claude calls when a usage limit is already 95% used, and it stops any call as soon as Claude Code reports that extra usage is paying for it. A Round stopped this way writes no Review. Change the threshold with `USAGE_PAUSE_PERCENT`; `0` turns both checks off.
+The tool is built not to spend paid extra usage. It ends a Round at its first Claude calls when a usage limit is already 95% used, and it stops any call as soon as Claude Code reports that extra usage is paying for it. A Round ended this way writes no Review. Change the threshold with `USAGE_PAUSE_PERCENT`; `0` turns both checks off.
 
 ## How a Round works
 
@@ -262,11 +264,64 @@ After you post a Review and new commits arrive, run the tool again. It is the ne
 
 The tool works out the Round number itself. It needs the `*.posted.json` files in its output folder to know the earlier Findings. If they are lost, or the earlier Round was posted from another machine, it does not recheck those Findings. With `-post` it prints a warning; without `-post`, and with no such file for the pull request, it reviews as Round 1.
 
+### Watch a pull request
+
+```bash
+pr-review run -watch -post https://github.com/acme/app/pull/12
+```
+
+With `-watch`, `run` reviews the pull request's head, then stays, and reviews each new head as if you had run the command again with the same flags. Leave it running in a terminal: it is not a service, and it ends with the terminal. To end it yourself, press Ctrl-C: when the terminal is closed during a Round, a Claude call under way can go on for a while.
+
+- It asks GitHub for the pull request every minute. A new head gets its Round once no other push has followed for a minute, so several pushes in a row get one Round.
+- A push during a Round stops that Round, whose Review nobody would read. What it has used is not given back.
+- With `-post`, each Review is posted, and the next Round rechecks its Findings. A head that already has a Review from you gets no Round. Without `-post`, each Review is saved and its path printed; the next Round does not know its Findings, because [only posted ones are rechecked](#later-rounds).
+- A head gets one Round in a watch, with `-post` and without. When a later push brings back a head that had its Round, such as a force push that undoes a commit, the watch says so and waits on. A head whose Round was stopped by a push gets a new one.
+- A head can also come back with a saved Review that a push kept from being posted. The [rules of posting](#posting) then hold as for a new `run -post`: the saved Review is posted, but when another Review was posted meanwhile, the head gets a new Round instead.
+- When GitHub cannot be reached, the watch tries again a minute later, also for the requests that come before a Round and for posting a saved Review. When a head still waits for its Round at the end of the idle time, the watch shows the last error and exits with `1`.
+- The post right after a Round is not tried again when it fails: the watch says that the Round failed. The Review stays saved, and the next `run -post` of that commit posts it without a new Round, by the [rules of posting](#posting).
+- Before a Round, only what can pass is tried again: no answer or one cut short, an error of GitHub's own (a 5xx status), or a rate limit. When GitHub refuses, for example because the token is not valid (401), or when something is wrong on your machine, such as a damaged saved result or too little free disk space, the head gets no Round. The watch shows the error, goes on, and exits with `1` at its end.
+- A head that failed, in a Round or before one, is not tried again, also when a later push brings it back. The watch waits for another head.
+- When a push or Ctrl-C cuts short the request that posts a Review, GitHub may have taken it already, and the watch says that it may have been posted. If it was, the next Round, or the next run, finds it.
+
+It stops, and says why, when:
+
+- the pull request is merged or closed, also during a Round, or was so before the watch began;
+- nothing was pushed for 30 minutes, counted from the last push or the end of the last Round, whichever is later. `-idle 2h` sets another time;
+- 5 Rounds were started and the last one has ended. `-max-rounds 10` sets another number. A Round that a push stopped counts, and so does one [skipped](#limits) because only documentation changed; a head that gets no Round, or whose saved Review is posted, does not;
+- a Round ended at a Claude [usage limit](#what-a-round-costs);
+- Claude used a tool outside the allowed list;
+- you press Ctrl-C, which also interrupts a Round under way.
+
+**Each Round of a watch costs what a run of its own does.** So the ceiling of a watch is `-max-rounds` times that of the dearest Round, a later one with 12 Findings to recheck: 5 × 58 USD = 290 USD by the [limits of each call](#what-a-round-costs). The first Round of a watch can be such a Round too, when you posted earlier ones. This is a ceiling, not a typical cost. Waiting costs nothing.
+
+The watch adds lines of its own to the [progress](#progress) on standard error. Times such as `since 14:07:41` are those of your machine:
+
+```text
+watch     3f2a91c: Round 1 started, 1 of at most 5 in this watch
+watch     3f2a91c: Round 1 done, 7m12s
+watch     waiting for a push since 14:07:41, for at most 30m0s
+watch     b81d0e4 was pushed, its Round starts when no other push follows for 1m0s
+watch     b81d0e4: Round 2 started, 2 of at most 5 in this watch
+watch     b81d0e4: Round 2 done, 6m3s
+watch     waiting for a push since 14:20:02, for at most 30m0s
+watch     stopped after 2 Rounds: the pull request is merged
+```
+
+While it waits, its sign of life says for how long, and when it stops:
+
+```text
+watch     waiting for a push, 12m3s, stops in 17m57s
+watch     GitHub could not be reached since 14:31:02, stops in 9m0s
+```
+
+Standard output has the report of each Round, one after the other. See also the [exit codes](#exit-codes-of-run).
+
 ## Commands and flags
 
 ```text
 pr-review run [flags] <pull request URL>
 pr-review run [flags] -repo acme/app -pr 12
+pr-review run -watch [-idle 30m] [-max-rounds 5] [flags] <pull request URL>
 pr-review cases -repo acme/app -bot 'review-bot[bot]' [-since 2026-09-01]
 pr-review maintain [-older-than 6h] [-work DIR] [-mirror DIR] [-out DIR]
 pr-review doctor
@@ -287,6 +342,9 @@ Flags of `run`, given before or after the URL:
 | `-post` | off | Post the Review on the pull request |
 | `-lang` | see [Review language](#review-language) | Language of the Review |
 | `-round` | the next Round after one you posted, otherwise 1 | Round number. Cannot be used with `-post` |
+| `-watch` | off | After the Round, stay and review each new head: see [Watch a pull request](#watch-a-pull-request). Cannot be used with `-sha` or `-round` |
+| `-idle` | `30m` | With `-watch`: stop when nothing is pushed for this long, such as `90m` or `2h` |
+| `-max-rounds` | `5` | With `-watch`: stop after this many Rounds |
 | `-observe` | off | Say in the Review that its Findings should not hold back a merge |
 | `-companion` | | Load another repository as context: `acme/api:api`. The repository must also be in `PR_REVIEW_REPOS`. Can be repeated |
 | `-quiet` | off | Do not show [progress](#progress) |
@@ -347,6 +405,8 @@ A Round never waits for progress to be read. While standard error takes no outpu
 
 The error a failed `run` ends with is different: the command waits until standard error takes it. If you press Ctrl-C instead, it ends after about a second and that error is lost.
 
+With [`-watch`](#watch-a-pull-request), the watch has lines and signs of life of its own between the Rounds.
+
 `-quiet` turns all of this off. Standard error then holds only errors.
 
 ### Exit codes of `run`
@@ -358,6 +418,14 @@ The error a failed `run` ends with is different: the command waits until standar
 | `2` | Claude used a tool outside the allowed list. The Review is written but never posted |
 
 Findings do not change the exit code.
+
+With `-watch`:
+
+| Code | Meaning |
+|---|---|
+| `0` | The watch stopped for one of [its reasons](#watch-a-pull-request), a usage limit and Ctrl-C included, and nothing failed |
+| `1` | A Round failed, a head got no Round or a saved Review was not posted because of an error, or the watch could not start |
+| `2` | Claude used a tool outside the allowed list, which ends the watch |
 
 ## Settings
 
@@ -437,7 +505,7 @@ Submodules follow the same rule, and are read at the commit the repository pins.
 
 **To Claude**, through your Claude Code login: the pull request's title and description, its diff, the Checklist, the Spec, the source files Claude opens, and, in later Rounds, earlier Findings and the replies to them. This includes files from the companions and submodules you allowed. Check that you may send this code to Claude before you run the tool.
 
-**To GitHub**: requests to read the pull request and its comments, and to fetch commits. `doctor` reads the account of your token, and `doctor` and `update` ask for the latest release, without the token. Nothing is written without `-post`.
+**To GitHub**: requests to read the pull request and its comments, and to fetch commits. `-watch` reads the pull request every minute. `doctor` reads the account of your token, and `doctor` and `update` ask for the latest release, without the token. Nothing is written without `-post`.
 
 **On your disk**, under `~/.pr-review`: mirrors, which are kept to make later Rounds faster, and results. The results include the Transcripts of the Claude calls, which contain source code. Delete them when you no longer need them, but keep the `*.posted.json` files of open pull requests.
 
