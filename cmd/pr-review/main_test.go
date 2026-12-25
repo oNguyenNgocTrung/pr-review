@@ -239,7 +239,7 @@ func TestRunPostRounds(t *testing.T) {
 			v = map[string]any{"number": 7, "state": "open", "base": map[string]any{"ref": "main", "sha": sha2}, "head": map[string]any{"sha": head}}
 		case "GET /repos/o/r/pulls/7/reviews":
 			v = reviews
-		case "GET /repos/o/r/pulls/7/comments":
+		case "GET /repos/o/r/pulls/7/comments", "GET /repos/o/r/issues/7/comments": // the Finding has no thread
 			v = []any{}
 		case "POST /repos/o/r/pulls/7/reviews":
 			posts++
