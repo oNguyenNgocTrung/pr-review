@@ -252,7 +252,7 @@ Findings have a severity:
 - **P1**: a real bug on a path that can be reached.
 - **P2**: real but small.
 
-The Review opens with a Confidence Score from 1 to 5, computed from the open Findings. Things the tool could not settle are listed under "Needs a human check". Changed files it could not see are listed under "Not reviewed".
+The Review opens with a Confidence Score from 1 to 5, computed from the open Findings. Findings that a person [left as is](#leave-a-finding-as-is) are listed under "Accepted" and do not count. Things the tool could not settle are listed under "Needs a human check". Changed files it could not see are listed under "Not reviewed".
 
 ### Later Rounds
 
@@ -261,8 +261,44 @@ After you post a Review and new commits arrive, run the tool again. It is the ne
 - Each open Finding from earlier Rounds is rechecked against the new code. The replies in its thread are read as claims to check, not as proof.
 - A Finding is marked fixed or withdrawn only when a quote from the code shows it. Otherwise it stays open.
 - The whole diff is hunted again, not only the new commits.
+- A P1 or P2 that somebody [left as is](#leave-a-finding-as-is) is not rechecked, and not reported again.
+- With `-post`, the tool [answers](#posting) in the thread of each earlier Finding that has a new reply.
 
 The tool works out the Round number itself. It needs the `*.posted.json` files in its output folder to know the earlier Findings. If they are lost, or the earlier Round was posted from another machine, it does not recheck those Findings. With `-post` it prints a warning; without `-post`, and with no such file for the pull request, it reviews as Round 1.
+
+### Leave a Finding as is
+
+To live with a P1 or P2, reply in the thread of its inline comment:
+
+```text
+Left as is: page 2 is a placeholder until the redesign.
+```
+
+From the next Round on, the Finding is Accepted:
+
+- It does not count for the score, the Merge Gate or the line that says a person needs to decide, and it is neither rechecked nor reported again.
+- Each Review lists it under "Accepted", with your login and your reason, so that nobody takes it for fixed.
+- It stays so until the pull request ends, **also when the code around it changes**: nobody looks at it again. To open it again, delete the reply, or edit those words away. A later reply does not undo it.
+
+What counts:
+
+- The reply starts with `Left as is:`, in any letter case, and a reason follows. In a quoted line (`> Left as is: …`) it does not count. Resolving the thread and reactions mean nothing.
+- You have write access to the repository. The author of the pull request needs it too, and has no other rights. A GitHub App cannot accept a Finding.
+- A P0 cannot be left as is. It has to be fixed, or shown to be wrong.
+
+When it does not count, the next Review says why on the line of the Finding. One reason can be that your write access "could not be confirmed": GitHub tells the permission of others only to a token that itself has push access to the repository, so the account that runs the tool needs it too.
+
+A Finding outside the diff has no thread. For such a one, write a comment on the pull request that quotes its line of the Review, with the words below the quote:
+
+```text
+> 2. **P1** Breaks the export (`app/export.rb:12`, outside the diff)
+
+Left as is: the export is removed next week.
+```
+
+One comment can hold several such quotes, each with its own `Left as is:` below it. If a quote fits several Findings by title, the one whose path and line it holds is meant; if that does not decide it, none is.
+
+A reply takes effect in the next Round. It does not start one. Why it works this way: [ADR 1](docs/adr/0001-a-person-can-leave-a-finding-as-is.md).
 
 ### Watch a pull request
 
@@ -347,7 +383,7 @@ Flags of `run`, given before or after the URL:
 |---|---|---|
 | `-repo`, `-pr` | | The repository and pull request number, instead of a URL |
 | `-sha` | the pull request's head | Commit to review, as a full 40-character SHA in lowercase |
-| `-post` | off | Post the Review on the pull request |
+| `-post` | off | Post the Review, and answers to replies, on the pull request |
 | `-lang` | see [Review language](#review-language) | Language of the Review |
 | `-round` | the next Round after one you posted, otherwise 1 | Round number. Cannot be used with `-post` |
 | `-watch` | off | After the Round, stay and review each new head: see [Watch a pull request](#watch-a-pull-request). Cannot be used with `-sha` or `-round` |
@@ -392,7 +428,7 @@ save      started
 save      done, 0s
 ```
 
-- Each phase has a line when it starts and one when it ends, with the time it took; for the hunt, the lines of its only call are both. `recheck` comes before the hunt in a [later Round](#later-rounds), and `verify` only when there are Candidates. With `-post`, posting the Review is shown in the same way, as `post`.
+- Each phase has a line when it starts and one when it ends, with the time it took; for the hunt, the lines of its only call are both. `recheck` comes before the hunt in a [later Round](#later-rounds), and `verify` only when there are Candidates. With `-post`, posting the Review and the answers to replies is shown in the same way, as `post`.
 - Each Claude call has a line when it starts, which names its Transcript, and one when it ends. `1/2` says which call it is, not how many are done: calls run at the same time and end in any order. A call that failed says why. To follow a call in detail, run `tail -f` on its Transcript.
 - `confirmed` is the answer of the verify call. The evidence gate comes after it, so such a Candidate can still end as Unverified.
 
@@ -462,7 +498,7 @@ The Review can be written in any language. Give it as a name or a code, such as 
 3. the `PR_REVIEW_LANG` variable,
 4. `auto`.
 
-`auto` means the language of the pull request's title and description. If they are empty, mixed or unclear, the Review is in English. When an earlier Finding is rechecked under `auto`, the answer is in that Finding's language.
+`auto` means the language of the pull request's title and description. If they are empty, mixed or unclear, the Review is in English. When an earlier Finding is rechecked under `auto`, the reason is in that Finding's language. The [answer](#posting) in its thread gives that reason, and the state in English.
 
 Any other setting is used as you gave it: the tool does not check that it names a real language. A value may hold only letters, spaces and hyphens, at most 40 characters. A bad `-lang` or `PR_REVIEW_LANG` stops the run before it starts. A bad `language:` in the repository's file is ignored, `run` reports it on its `config` line, and the next source decides.
 
@@ -472,7 +508,9 @@ Code, paths, identifiers, quoted evidence, severities and the Review's section h
 
 With `-post`, the Review appears on GitHub under the name of the token's user: one review, with an inline comment for each new Finding on a line in the diff.
 
-- If a Review of this commit is already saved, it is posted as it is. If there is none, the tool reviews the commit and posts straight away. It also does so when the saved Review was made with another Review language setting (`vi` and `Vietnamese` count as different, and so do `auto` and a fixed language), and whenever companions are given with `-companion` or `PR_REVIEW_COMPANIONS`.
+In a later Round the tool then answers in the thread of each earlier Finding that has a reply newer than the last one it answered: one comment that says whether the Finding is still open, fixed, withdrawn or accepted, and why. Threads nobody wrote in get none, nor does a Finding whose recheck failed or that was not rechecked because of the limit of 12: it is answered in a later Round. An answer that GitHub does not take is only a warning, and the next Round posts it. `run` prints how many threads it answered. Without `-post`, the saved Review file shows the answers.
+
+- If a Review of this commit is already saved, it is posted as it is, with its answers: a reply written or deleted after it was made counts from the next Round. If there is none, the tool reviews the commit and posts straight away. It also does so when the saved Review was made with another Review language setting (`vi` and `Vietnamese` count as different, and so do `auto` and a fixed language), and whenever companions are given with `-companion` or `PR_REVIEW_COMPANIONS`.
 - `run -post` needs Claude Code installed even when it only posts a saved Review.
 - To be sure you post the commit you read, give its SHA with `-sha`.
 - The tool does not post when the pull request is closed, the commit is no longer its head, or the commit already has a Review from you or from a bot running this tool.
@@ -511,9 +549,9 @@ Submodules follow the same rule, and are read at the commit the repository pins.
 
 ## What is sent where
 
-**To Claude**, through your Claude Code login: the pull request's title and description, its diff, the Checklist, the Spec, the source files Claude opens, and, in later Rounds, earlier Findings and the replies to them. This includes files from the companions and submodules you allowed. Check that you may send this code to Claude before you run the tool.
+**To Claude**, through your Claude Code login: the pull request's title and description, its diff, the Checklist, the Spec, the source files Claude opens, and, in later Rounds, earlier Findings and the replies to those still open. This includes files from the companions and submodules you allowed. Check that you may send this code to Claude before you run the tool.
 
-**To GitHub**: requests to read the pull request and its comments, and to fetch commits. `-watch` reads the pull request every minute. `doctor` reads the account of your token, and `doctor` and `update` ask for the latest release, without the token. Nothing is written without `-post`.
+**To GitHub**: requests to read the pull request and its comments, and to fetch commits. In later Rounds, also the comments of the pull request's conversation, when a Finding has no thread, and the permission on the repository of each person who [left a Finding as is](#leave-a-finding-as-is), once for each such comment while it does not change and counts. `-watch` reads the pull request every minute. `doctor` reads the account of your token, and `doctor` and `update` ask for the latest release, without the token. Nothing is written without `-post`; with it, the Review with its inline comments, and the [answers](#posting) in the threads of earlier Findings.
 
 **On your disk**, under `~/.pr-review`: mirrors, which are kept to make later Rounds faster, and results. The results include the Transcripts of the Claude calls, which contain source code. Delete them when you no longer need them, but keep the `*.posted.json` files of open pull requests.
 

@@ -10,9 +10,9 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Candidate**: a claim that something is wrong, made by the hunt and not yet checked. It is not a Finding.
 
-**Finding**: a problem that was confirmed and passed the evidence gate. It has a place in the code and says what breaks. It stays open until it is fixed or withdrawn.
+**Finding**: a problem that was confirmed and passed the evidence gate. It has a place in the code and says what breaks. It stays open until it is fixed, withdrawn or Accepted.
 
-**Rejected**: a Candidate that is not reported: refuted with a reason, confirmed but rated not worth reporting when the hunt called it P2, or about a Finding already open or withdrawn. `run` prints how many there are as `rejected`; the Review does not list them.
+**Rejected**: a Candidate that is not reported: refuted with a reason, confirmed but rated not worth reporting when the hunt called it P2, or about a Finding already open, withdrawn or Accepted. `run` prints how many there are as `rejected`; the Review does not list them.
 
 **Unverified**: a claim a person should check, because the tool could not settle it. The Review lists it under "Needs a human check". It does not affect the score. A claim becomes Unverified when:
 
@@ -28,7 +28,13 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Recheck**: a check, in a later Round, of a Finding that is still open. The answer is `open`, `fixed` or `withdrawn`. When in doubt it is `open`.
 
-**Reply**: a comment in the thread of a Finding's inline comment on GitHub. A recheck reads it as a claim to check; it settles nothing alone.
+**Reply**: a comment in the thread of a Finding's inline comment on GitHub, other than an Answer. A recheck reads it as a claim to check; it settles nothing alone, with one exception: an acceptance.
+
+**Accepted**: a Finding, P1 or P2, that a person with write access to the repository decided to leave as is. It is a state beside open, fixed and withdrawn: it does not count for the Confidence Score, the Merge Gate or Escalated, and is neither rechecked nor reported again. The Review lists it with the person's login and reason.
+
+**Acceptance**: the comment that makes a Finding Accepted: a Reply that starts with `Left as is:` followed by a reason or, for a Finding without a thread, a comment on the pull request that quotes the Finding's line and has those words below the quote. It lasts as long as the comment is there with these words.
+
+**Answer**: a comment this tool writes in the thread of an earlier Finding, after somebody wrote a Reply there: the state of the Finding after the Round, and why. It is not a Reply, and carries a hidden marker that tells the two apart.
 
 **Reviewer**: this tool, as the reader of a change and the author of a Review. It is never a person.
 
@@ -42,9 +48,9 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **P0**, **P1**, **P2**: the severity of a Finding. P0 breaks production, loses or corrupts data, or opens a security hole. P1 is a real bug on a path that can be reached. P2 is real but small.
 
-**Confidence Score**: how safe the pull request is to merge, from 1 to 5, computed from the open Findings. It does not say how sure the tool is of each Finding.
+**Confidence Score**: how safe the pull request is to merge, from 1 to 5, computed from the open Findings. Accepted ones are not among them. It does not say how sure the tool is of each Finding.
 
-**Merge Gate**: closed while a P0 or P1 Finding is open, otherwise open. The tool only reports it; it does not stop anyone from merging.
+**Merge Gate**: closed while a P0 or P1 Finding is open, otherwise open. An Accepted P1 does not close it. The tool only reports it; it does not stop anyone from merging.
 
 **Escalated**: a pull request whose Merge Gate is still closed at the end of Round 3 or later. A person should decide what to do next.
 
