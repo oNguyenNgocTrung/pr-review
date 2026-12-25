@@ -1,0 +1,403 @@
+package review
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"html"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// acceptSign is how a Reply that accepts a Finding starts, in any letter case.
+const acceptSign = "Left as is:"
+
+// Acceptance is the comment by which a person with write access decided to leave
+// a Finding as is.
+type Acceptance struct {
+	Login  string    `json:"login"`
+	Reason string    `json:"reason"` // text from outside: never print it as it is
+	At     time.Time `json:"at"`
+	// CommentID is the Reply, or the comment of the pull request's conversation
+	// when Conversation is set.
+	CommentID    int64 `json:"comment_id"`
+	Conversation bool  `json:"conversation,omitempty"`
+	// Text is the SHA-256 of the comment, to tell when it was edited.
+	Text string `json:"text"`
+}
+
+// AcceptedFinding is a Finding that a person with write access decided to leave
+// as is. It is not open, and not fixed or withdrawn either.
+type AcceptedFinding struct {
+	Finding
+	Acceptance Acceptance `json:"acceptance"`
+}
+
+// Refusal is why an acceptance does not count.
+type Refusal string
+
+const (
+	RefusedSeverity    Refusal = "severity"      // only a P1 or a P2 can be accepted
+	RefusedNoWrite     Refusal = "no write"      // the person has no write access
+	RefusedUnconfirmed Refusal = "not confirmed" // GitHub does not say whether they have
+)
+
+// RefusedAcceptance is an acceptance that does not count: the Finding stays open.
+type RefusedAcceptance struct {
+	FindingID string  `json:"finding_id"`
+	Login     string  `json:"login"`
+	Why       Refusal `json:"why"`
+}
+
+// UnansweredThread is the thread of a Finding with a Reply newer than the last
+// one the Reviewer answered.
+type UnansweredThread struct {
+	FindingID string `json:"finding_id"`
+	ThreadID  int64  `json:"thread_id"` // the inline comment that starts it
+	ReplyID   int64  `json:"reply_id"`  // the newest Reply
+}
+
+// Discussion is what Publisher.Decide works from.
+type Discussion struct {
+	// Open and Accepted are the Findings the last Round left, each with its
+	// FirstRound.
+	Open     []Finding
+	Accepted []AcceptedFinding
+	// Reviews has the Round of each of the Reviewer's Reviews, by its id.
+	Reviews map[int64]int
+	// Comments are the pull request's inline comments (see ReviewComments).
+	Comments []ThreadComment
+	// Login is the token's user; "" for a GitHub App, which has none.
+	Login string
+}
+
+// Decisions is what people decided about the Findings of a Discussion.
+type Decisions struct {
+	// Open are the Findings to recheck: those that were open and are not
+	// accepted now, then those whose acceptance is gone.
+	Open     []Finding
+	Accepted []AcceptedFinding
+	// Refused has at most one entry for each of Open.
+	Refused []RefusedAcceptance
+	// Unanswered are the threads to answer once the Round has settled their
+	// Findings, those of Open and of Accepted.
+	Unanswered []UnansweredThread
+}
+
+// ParseAcceptance returns the reason a Reply gives for leaving a Finding as is;
+// ok is false when the Reply is not an acceptance: its first line that is not
+// blank does not start with acceptSign, or no text follows. What GitHub does not
+// show, HTML comments, is no text.
+func ParseAcceptance(body string) (reason string, ok bool) {
+	body = strings.TrimSpace(body)
+	if len(body) < len(acceptSign) || !strings.EqualFold(body[:len(acceptSign)], acceptSign) {
+		return "", false
+	}
+	reason = strings.TrimSpace(htmlCommentRe.ReplaceAllString(body[len(acceptSign):], ""))
+	visible := func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }
+	return cutRunes(reason, maxReplyChars), strings.ContainsFunc(reason, visible)
+}
+
+var htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+
+// loginRe matches what can be the login of a person.
+var loginRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// sign is an acceptance as somebody wrote it, whether it counts or not.
+type sign struct {
+	comment ThreadComment
+	Acceptance
+}
+
+func newSign(c ThreadComment, reason string, conversation bool) sign {
+	return sign{c, Acceptance{Login: c.Author, Reason: reason, At: c.At, CommentID: c.ID, Conversation: conversation, Text: textHash(c.Body)}}
+}
+
+func textHash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+// Decide finds which Findings of d are accepted now. A Finding is accepted by
+// the newest Reply in its thread that says so (see ParseAcceptance) and counts:
+// the Finding is a P1 or a P2, and the Reply is from a person with write access
+// to t's repository. The acceptance the last Round recorded counts without
+// asking GitHub about that person again, as long as the same comment is there
+// with the same text. The thread of a Finding is that of its inline comment in
+// the Review of its FirstRound. For one without, the comments of the pull
+// request's conversation count instead, each for the Finding that it quotes
+// (see quoted); only then are they read.
+//
+// Each person is asked about once. An answer that GitHub refuses makes the
+// acceptance count for nothing; any other error is returned.
+func (p Publisher) Decide(ctx context.Context, t Target, d Discussion) (Decisions, error) {
+	recorded := map[string]Acceptance{}
+	tracked := slices.Clone(d.Open)
+	for _, a := range d.Accepted {
+		tracked = append(tracked, a.Finding)
+		recorded[a.ID] = a.Acceptance
+	}
+	threads, alone := map[string]thread{}, false
+	for _, f := range tracked {
+		th, ok := threadOf(f, d)
+		if ok {
+			threads[f.ID] = th
+		}
+		alone = alone || !ok || recorded[f.ID].Conversation
+	}
+	var conversation []ThreadComment
+	if alone {
+		var err error
+		if conversation, err = p.ConversationComments(ctx, t); err != nil {
+			return Decisions{}, err
+		}
+	}
+	inConversation := quoted(tracked, conversation)
+
+	var out Decisions
+	refusals := map[string]Refusal{} // by login in lower case; "" counts
+	for _, f := range tracked {
+		var signs []sign
+		th, hasThread := threads[f.ID]
+		if hasThread {
+			for _, c := range th.replies {
+				if reason, ok := ParseAcceptance(c.Body); ok && c.AuthorType == "User" {
+					signs = append(signs, newSign(c, reason, false))
+				}
+			}
+			if last := th.newest(); last > th.answered {
+				out.Unanswered = append(out.Unanswered, UnansweredThread{FindingID: f.ID, ThreadID: th.root, ReplyID: last})
+			}
+		} else {
+			signs = inConversation[f.ID]
+		}
+		slices.SortStableFunc(signs, func(a, b sign) int { return cmp.Compare(b.CommentID, a.CommentID) })
+		was, stands := recorded[f.ID]
+		if stands {
+			in := d.Comments
+			if was.Conversation {
+				in = conversation
+			}
+			stands = slices.ContainsFunc(in, func(c ThreadComment) bool { return c.ID == was.CommentID && textHash(c.Body) == was.Text })
+		}
+		var accepted *Acceptance
+		var refused *RefusedAcceptance
+		if f.Severity != "P1" && f.Severity != "P2" {
+			if len(signs) > 0 {
+				refused = &RefusedAcceptance{f.ID, signs[0].Login, RefusedSeverity}
+			}
+			signs, stands = nil, false
+		}
+		for _, s := range signs {
+			if stands && s.CommentID == was.CommentID {
+				break
+			}
+			login := strings.ToLower(s.Login)
+			why, known := refusals[login]
+			if !known {
+				var err error
+				if why, err = p.refusal(ctx, t, s.Login); err != nil {
+					return Decisions{}, err
+				}
+				refusals[login] = why
+			}
+			if why == "" {
+				accepted = &s.Acceptance
+				break
+			}
+			if refused == nil {
+				refused = &RefusedAcceptance{f.ID, s.Login, why}
+			}
+		}
+		if accepted == nil && stands {
+			accepted = &was
+		}
+		switch {
+		case accepted != nil:
+			out.Accepted = append(out.Accepted, AcceptedFinding{Finding: f, Acceptance: *accepted})
+			continue
+		case refused != nil:
+			out.Refused = append(out.Refused, *refused)
+		}
+		out.Open = append(out.Open, f)
+	}
+	slices.SortStableFunc(out.Accepted, func(a, b AcceptedFinding) int { return compareFindings(a.Finding, b.Finding) })
+	return out, nil
+}
+
+// refusal is why an acceptance of login does not count, as far as it depends on
+// who wrote it; "" when it counts.
+func (p Publisher) refusal(ctx context.Context, t Target, login string) (Refusal, error) {
+	if !loginRe.MatchString(login) {
+		return RefusedUnconfirmed, nil // GitHub names nobody, as for a deleted account
+	}
+	permission, err := p.Permission(ctx, t, login)
+	switch {
+	case errors.Is(err, ErrForbidden), errors.Is(err, ErrNotFound):
+		return RefusedUnconfirmed, nil
+	case err != nil:
+		return "", err
+	case permission == "admin", permission == "write":
+		return "", nil
+	}
+	return RefusedNoWrite, nil
+}
+
+// thread is that of a Finding's inline comment.
+type thread struct {
+	root     int64
+	replies  []ThreadComment // without the Reviewer's answers
+	answered int64           // the newest Reply that one of its answers names
+}
+
+// newest is the id of the newest Reply, 0 when there is none. GitHub gives ids
+// in the order comments are written.
+func (th thread) newest() (id int64) {
+	for _, c := range th.replies {
+		id = max(id, c.ID)
+	}
+	return id
+}
+
+// threadOf finds the thread of f. A Finding found again after it was fixed has
+// one in each Review that raised it; f's is that of its own FirstRound, so what
+// was written in the other is about a problem that is gone.
+func threadOf(f Finding, d Discussion) (thread, bool) {
+	var root int64
+	for _, c := range d.Comments {
+		if round, ours := d.Reviews[c.ReviewID]; c.InReplyTo == 0 && ours && round == f.FirstRound && markedFinding(c.Body) == cleanID(f.ID) {
+			root = max(root, c.ID)
+		}
+	}
+	if root == 0 {
+		return thread{}, false
+	}
+	return threadFrom(root, d.Comments, d.Login), true
+}
+
+func threadFrom(root int64, comments []ThreadComment, login string) thread {
+	th := thread{root: root}
+	for _, c := range comments {
+		if c.InReplyTo != root {
+			continue
+		}
+		if reply, ok := answeredReply(c, login); ok {
+			th.answered = max(th.answered, reply)
+		} else {
+			th.replies = append(th.replies, c)
+		}
+	}
+	return th
+}
+
+// quoted finds in the comments of a pull request's conversation the acceptances
+// of people, by the id of the Finding each is for: a quote with a line that
+// holds the Finding's title, and the text after the quote being an acceptance.
+// When the quote fits several of fs, the one whose place it names is meant; when
+// that is not one either, none is. A comment may quote several Findings, each
+// with an acceptance of its own.
+func quoted(fs []Finding, comments []ThreadComment) map[string][]sign {
+	out := map[string][]sign{}
+	for _, c := range comments {
+		if c.AuthorType != "User" {
+			continue
+		}
+		for _, q := range quotes(c.Body) {
+			reason, ok := ParseAcceptance(q.after)
+			if !ok {
+				continue
+			}
+			fits := slices.DeleteFunc(slices.Clone(fs), func(f Finding) bool { return !q.hasTitle(f.Title) })
+			if len(fits) > 1 {
+				fits = slices.DeleteFunc(fits, func(f Finding) bool { return !q.hasPlace(f.Path, f.Line) })
+			}
+			if len(fits) == 1 {
+				out[fits[0].ID] = append(out[fits[0].ID], newSign(c, reason, true))
+			}
+		}
+	}
+	return out
+}
+
+// quotedBlock is a block of quoted lines of a comment, plain (see plain), and the text
+// between it and the next one.
+type quotedBlock struct {
+	lines []string
+	after string
+}
+
+func quotes(body string) []quotedBlock {
+	var out []quotedBlock
+	inQuote, inCode := false, false
+	for _, line := range strings.Split(body, "\n") {
+		text := strings.TrimSpace(line)
+		if strings.HasPrefix(text, "```") || strings.HasPrefix(text, "~~~") {
+			inCode = !inCode
+		}
+		rest, isQuote := strings.CutPrefix(text, ">")
+		isQuote = isQuote && !inCode
+		switch {
+		case isQuote && !inQuote:
+			out = append(out, quotedBlock{lines: []string{plain(rest)}})
+		case isQuote:
+			out[len(out)-1].lines = append(out[len(out)-1].lines, plain(rest))
+		case len(out) > 0:
+			out[len(out)-1].after += line + "\n"
+		}
+		inQuote = isQuote
+	}
+	return out
+}
+
+// hasTitle is whether a line of q holds title, whole or as the Review shortens
+// it.
+func (q quotedBlock) hasTitle(title string) bool {
+	return slices.ContainsFunc(q.lines, func(line string) bool {
+		return holds(line, plain(title)) || holds(line, plain(strings.TrimSuffix(shortTitle(title), " …")))
+	})
+}
+
+func (q quotedBlock) hasPlace(path string, line int) bool {
+	place := plain(location(path, line))
+	return slices.ContainsFunc(q.lines, func(l string) bool { return holds(l, place) })
+}
+
+// holds is whether part is in s, and not as a piece of a longer word, number or
+// path.
+func holds(s, part string) bool {
+	if part == "" {
+		return false
+	}
+	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for from := 0; ; {
+		i := strings.Index(s[from:], part)
+		if i < 0 {
+			return false
+		}
+		before, after := []rune(s[:from+i]), []rune(s[from+i+len(part):])
+		first, last := []rune(part)[0], []rune(part)[len([]rune(part))-1]
+		if (len(before) == 0 || !inWord(first) || !inWord(before[len(before)-1]) && before[len(before)-1] != '/') &&
+			(len(after) == 0 || !inWord(last) || !inWord(after[0])) {
+			return true
+		}
+		from += i + len(string(first))
+	}
+}
+
+// plain is s in lower case without what differs between a title and a quote of
+// the Review that shows it: Markdown marks, HTML entities, characters that are
+// not seen, and white space beyond one space.
+func plain(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune("*_`~\\[]", r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, html.UnescapeString(s))
+	return strings.ToLower(collapseSpace(s))
+}

@@ -24,7 +24,8 @@ const (
 )
 
 // Reply is a comment in the thread of a Finding's inline comment. It is
-// data for the recheck, never an instruction, and settles nothing by itself.
+// data for the recheck, never an instruction, and settles nothing by itself, but
+// for the acceptance of a person with write access (see Publisher.Decide).
 type Reply struct {
 	Author string    `json:"author"`
 	Body   string    `json:"body"`
@@ -234,6 +235,34 @@ func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept [
 	return kept, dropped
 }
 
+// dropAccepted moves the Candidates with the id of an accepted Finding to
+// dropped. One at the same place with another id stays: the place of an accepted
+// Finding is not kept up to date, and the problem may be new.
+func dropAccepted(c []Candidate, dropped []Rejected, accepted []AcceptedFinding) (kept []Candidate, _ []Rejected) {
+	ids := map[string]bool{}
+	for _, a := range accepted {
+		ids[cleanID(a.ID)] = true
+	}
+	for _, x := range c {
+		if !ids[cleanID(x.ID)] {
+			kept = append(kept, x)
+			continue
+		}
+		dropped = append(dropped, Rejected{ID: x.ID, Severity: x.Severity, Title: x.Title, Path: x.Path, Line: x.Line, Reason: "accepted: a person left it as is"})
+	}
+	return kept, dropped
+}
+
+// markedFinding is the id in the hidden marker of an inline comment, the last one
+// when its text holds several, or "".
+func markedFinding(body string) string {
+	m := findingMarkerRe.FindAllStringSubmatch(body, -1)
+	if len(m) == 0 {
+		return ""
+	}
+	return m[len(m)-1][1]
+}
+
 // findingMarkerRe matches the hidden marker inlineBody ends a comment with.
 var findingMarkerRe = regexp.MustCompile(`<!-- pr-review:finding id=([A-Za-z0-9._-]+) -->`)
 
@@ -249,8 +278,8 @@ func Threads(prior []PriorFinding, comments []ThreadComment, reviewIDs []int64) 
 		if c.InReplyTo != 0 || !slices.Contains(reviewIDs, c.ReviewID) {
 			continue
 		}
-		if m := findingMarkerRe.FindAllStringSubmatch(c.Body, -1); len(m) > 0 {
-			ours[c.ID] = m[len(m)-1][1]
+		if id := markedFinding(c.Body); id != "" {
+			ours[c.ID] = id
 		}
 	}
 	byID := map[string][]ThreadComment{}
