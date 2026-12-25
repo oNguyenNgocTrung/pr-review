@@ -511,3 +511,20 @@ func TestAnswerForAFindingFoundAgain(t *testing.T) {
 	}
 	wants(t, "answer", f.replied[0].body, "**Round 2: still open.** The recheck took it for fixed, but this Round found it again.\n")
 }
+
+// The threads are read again before answering: what another run has answered
+// meanwhile, and a reply deleted meanwhile, get no answer.
+func TestAnswerThatIsNoLongerDue(t *testing.T) {
+	f := discussed(t)
+	f.hunts(t, []problem{{"wrong-page", "P1", "Wrong page", 1}, {"no-newline", "P2", "No newline", 1}})
+	f.round(t, "-post")
+	answered, deleted := f.replies(0, "octocat", "Why?"), f.replies(1, "octocat", "Why?")
+	f.hunts(t, nil, rechecked("open", "still"), rechecked("open", "still"))
+	f.onPost = func(context.Context) {
+		f.replies(0, "me", fmt.Sprintf("**Round 2: still open.** still\n\n<!-- pr-review:answer reply=%d -->\n", answered))
+		f.deletes(deleted)
+	}
+	if out, _, _ := f.round(t, "-post"); len(f.replied) != 0 || strings.Contains(out, "answered") {
+		t.Errorf("answers %+v, want none:\n%s", f.replied, out)
+	}
+}

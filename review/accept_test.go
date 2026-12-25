@@ -240,10 +240,16 @@ func TestDecideReadsTheThreadOfTheFindingsOwnRound(t *testing.T) {
 	again.ID, again.ReviewID = 20, 300
 	d := Discussion{Open: []Finding{f}, Reviews: map[int64]int{100: 1, 300: 3}, Login: "me", Comments: []ThreadComment{root, again,
 		{ID: 31, InReplyTo: 10, Author: "octocat", AuthorType: "User", Body: "Left as is: x"}}}
-	got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
-	if err != nil || len(got.Open) != 1 || len(got.Unanswered) != 0 || len(g.asked) != 0 {
-		t.Errorf("%+v, %v, asked about %v; want it open, as the reply is in an older thread", got, err, g.asked)
+	// The second time it was found outside the diff, so it has no thread now.
+	noThread := d
+	noThread.Comments = []ThreadComment{d.Comments[0], d.Comments[2]}
+	for _, d := range []Discussion{d, noThread} {
+		got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+		if err != nil || len(got.Open) != 1 || len(got.Unanswered) != 0 || len(g.asked) != 0 {
+			t.Errorf("%+v, %v, asked about %v; want it open, as the reply is in an older thread", got, err, g.asked)
+		}
 	}
+	wantEq(t, "reads of the conversation", g.read, 1)
 }
 
 // Findings outside the diff are accepted in the pull request's conversation, by
