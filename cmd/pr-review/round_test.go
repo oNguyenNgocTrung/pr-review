@@ -154,6 +154,54 @@ type pullRequest7 struct {
 	// onPost runs before the answer to a post, when set; ctx is that of the
 	// request, done once nobody waits for the answer.
 	onPost func(ctx context.Context)
+	discussion
+}
+
+// discussion is what is written on the pull request beside the Reviews.
+type discussion struct {
+	comments     []comment         // inline: those of the posted Reviews and the replies to them
+	conversation []comment         // of the pull request itself
+	lastID       int64             // of a comment
+	access       map[string]string // a login's permission as GitHub gives it; absent: 404
+	accessStatus int               // the answer to a read of any permission, when set
+	asked        []string          // the logins whose permission was read
+	talkRead     int               // reads of conversation
+	answerStatus int               // the answer to a post of a reply, when set
+	replied      []comment         // the replies the command posted
+}
+
+// comment is one as GitHub holds it. replyTo is 0 for one that starts a thread.
+type comment struct {
+	id, review, replyTo int64
+	login, kind, body   string
+}
+
+func (c comment) json() map[string]any {
+	v := map[string]any{"id": c.id, "body": c.body, "user": map[string]any{"login": c.login, "type": c.kind},
+		"created_at": time.Date(2026, 1, 2, 0, 0, int(c.id), 0, time.UTC)}
+	if c.review != 0 {
+		v["pull_request_review_id"] = c.review
+	}
+	if c.replyTo != 0 {
+		v["in_reply_to_id"] = c.replyTo
+	}
+	return v
+}
+
+// add gives c an id and appends it to one of the lists. f.mu is held.
+func (d *discussion) add(to *[]comment, c comment) int64 {
+	d.lastID++
+	c.id = d.lastID
+	*to = append(*to, c)
+	return c.id
+}
+
+func commentsJSON(cs []comment) []any {
+	out := []any{}
+	for _, c := range cs {
+		out = append(out, c.json())
+	}
+	return out
 }
 
 // push adds a commit that appends a line to app/a.rb and makes it the head.
@@ -297,7 +345,48 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			}
 			v = reviews
 		case f.mayPost && what == "GET "+pull+"/comments":
-			v = []any{}
+			f.mu.Lock()
+			v = commentsJSON(f.comments)
+			f.mu.Unlock()
+		case f.mayPost && what == "GET /repos/acme/app/issues/7/comments":
+			f.mu.Lock()
+			f.talkRead++
+			v = commentsJSON(f.conversation)
+			f.mu.Unlock()
+		case f.mayPost && strings.HasPrefix(what, "GET /repos/acme/app/collaborators/"):
+			login := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/acme/app/collaborators/"), "/permission")
+			f.mu.Lock()
+			f.asked = append(f.asked, login)
+			permission, status := f.access[login], f.accessStatus
+			f.mu.Unlock()
+			if permission == "" && status == 0 {
+				status = http.StatusNotFound
+			}
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
+			v = map[string]any{"permission": permission}
+		case f.mayPost && r.Method == "POST" && strings.HasPrefix(r.URL.Path, pull+"/comments/"):
+			var root int64
+			var b struct{ Body string }
+			json.NewDecoder(r.Body).Decode(&b)
+			if _, err := fmt.Sscanf(r.URL.Path, pull+"/comments/%d/replies", &root); err != nil {
+				t.Errorf("unexpected request %s", what)
+			}
+			f.mu.Lock()
+			status := f.answerStatus
+			if status == 0 {
+				c := comment{replyTo: root, login: "me", kind: "User", body: b.Body}
+				c.id = f.add(&f.comments, c)
+				f.replied = append(f.replied, c)
+				v = c.json()
+			}
+			f.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
 		case f.mayPost && what == "POST "+pull+"/reviews":
 			var b struct {
 				Body     string
@@ -315,6 +404,7 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			f.posted = append(f.posted, b.Body)
 			for _, c := range b.Comments {
 				f.inline = append(f.inline, c.Body)
+				f.add(&f.comments, comment{review: int64(4 + len(f.posted)), login: "me", kind: "User", body: c.Body})
 			}
 			id, posting := 4+len(f.posted), f.onPost
 			f.mu.Unlock()

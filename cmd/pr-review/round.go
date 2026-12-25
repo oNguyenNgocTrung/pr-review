@@ -87,7 +87,7 @@ func (u upshot) exitCode() int {
 // rounds runs Rounds of a pull request, all as the same flags and settings ask.
 type rounds struct {
 	// replay is what does not change from one Round to the next: all but Round,
-	// Prior and Withdrawn.
+	// Prior, Withdrawn and what was decided about the earlier Findings.
 	replay review.ReplayConfig
 	poster review.LocalPoster
 	number int // of -round; 0: the next after one posted, otherwise 1
@@ -138,11 +138,12 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 		default:
 			plan, cfg.Round = next, next.Round
 			r.warn(plan.Warnings)
-			fmt.Fprintf(r.stdout, "round     %d: %d earlier findings to recheck\n", plan.Round, len(plan.Prior))
+			fmt.Fprintf(r.stdout, "round     %d: %d earlier findings to recheck, %d accepted\n", plan.Round, len(plan.Prior), len(plan.Accepted))
 		}
 	}
 
 	cfg.Prior, cfg.Withdrawn = plan.Prior, plan.Withdrawn
+	cfg.Accepted, cfg.Refused, cfg.Unanswered = plan.Accepted, plan.Refused, plan.Unanswered
 	started := 0
 	cfg.Starts = func() {
 		started = cfg.Round
@@ -200,14 +201,21 @@ func (r *rounds) alreadyPosted(plan review.PostPlan) upshot {
 	return upshot{result: alreadyReviewed}
 }
 
-// postReview posts res and prints where it is.
+// postReview posts res, then its answers to replies, and prints where it is.
 func (r *rounds) postReview(ctx context.Context, plan review.PostPlan, res review.ReplayResult) upshot {
 	end := r.shown.step("post")
 	rv, err := r.poster.Post(ctx, plan, res, r.replay.Observe)
+	answered := 0
+	if err == nil {
+		answered = r.poster.Answer(ctx, plan, res)
+	}
 	end(err)
 	if err != nil {
 		return endedBy(fmt.Errorf("review not posted: %w", err))
 	}
 	fmt.Fprintf(r.stdout, "posted    round %d as %s: %s\n", plan.Round, plan.Login, rv.URL)
+	if answered > 0 {
+		fmt.Fprintf(r.stdout, "answered  %s\n", count(answered, "thread"))
+	}
 	return upshot{result: reviewed}
 }
