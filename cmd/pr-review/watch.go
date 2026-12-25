@@ -107,14 +107,14 @@ func (w *watch) run(ctx context.Context) int {
 	return code
 }
 
-const interrupted = "interrupted"
+const byCtrlC = "interrupted"
 
 // loop is run without its last line. err is why the watch could not start.
 func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 	pr, err := w.request(ctx)
 	switch {
 	case ctx.Err() != nil:
-		return interrupted, 0, nil
+		return byCtrlC, 0, nil
 	case err != nil:
 		return "", 0, err
 	}
@@ -163,7 +163,7 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 			next, since, ready = "", w.clock.now(), false
 			if meanings[u.result].askAgain && news == nil {
 				if pr, err = w.read(ctx); ctx.Err() != nil {
-					return interrupted, 0, nil
+					return byCtrlC, 0, nil
 				}
 				continue
 			}
@@ -181,10 +181,10 @@ func (w *watch) loop(ctx context.Context) (why string, code int, err error) {
 			d = min(d, max(since.Add(w.idle).Sub(w.clock.now()), 0))
 		}
 		if w.clock.wait(ctx, d) != nil {
-			return interrupted, 0, nil
+			return byCtrlC, 0, nil
 		}
 		if pr, err = w.read(ctx); ctx.Err() != nil {
-			return interrupted, 0, nil
+			return byCtrlC, 0, nil
 		}
 	}
 }
@@ -228,10 +228,11 @@ var meanings = [results]meaning{
 	nothingToReview: {headDone: true, round: "done, nothing to review", noRound: "nothing to review, no Round"},
 	forbiddenTool: {ends: "Claude used a tool outside the allowed list", endCode: 2, headDone: true,
 		round: "done", noRound: "a tool outside the allowed list was used, no Round"},
-	stopped:  {round: "stopped", noRound: "stopped, no Round"},
-	outdated: {askAgain: true, round: "done, not posted: the pull request has changed", noRound: "the pull request has changed, no Round"},
+	interrupted: {ends: byCtrlC, round: "interrupted", noRound: "interrupted, no Round"},
+	stopped:     {round: "stopped", noRound: "stopped, no Round"},
+	outdated:    {askAgain: true, round: "done, not posted: the pull request has changed", noRound: "the pull request has changed, no Round"},
 	usageLimit: {ends: "a Claude usage limit is reached or nearly reached", headDone: true, tellErr: true,
-		round: "stopped", noRound: "stopped, no Round"},
+		round: "ended at a Claude usage limit", noRound: "a Claude usage limit, no Round"},
 	unreachable: {retry: true, round: "failed", noRound: "no Round yet"},
 	failed:      {headDone: true, failure: true, tellErr: true, round: "failed", noRound: "failed, no Round"},
 }
@@ -239,10 +240,15 @@ var meanings = [results]meaning{
 // line is what a watch says of the head sha once u came of it, in that time.
 func (u upshot) line(sha string, took time.Duration) string {
 	m := meanings[u.result]
-	if u.round == 0 {
-		return fmt.Sprintf("%.7s: %s", sha, m.noRound)
+	text := fmt.Sprintf("%.7s: %s", sha, m.noRound)
+	if u.round != 0 {
+		text = fmt.Sprintf("%.7s: Round %d %s, %s", sha, u.round, m.round, rounded(took))
 	}
-	return fmt.Sprintf("%.7s: Round %d %s, %s", sha, u.round, m.round, rounded(took))
+	var maybe *review.MaybePostedError
+	if errors.As(u.err, &maybe) {
+		text += "; its Review may have been posted"
+	}
+	return text
 }
 
 // after says whether the watch ends with what came of a head, and why. news is
@@ -253,7 +259,7 @@ func (w *watch) after(ctx context.Context, u upshot, news *review.PullRequest) (
 	case m.ends != "":
 		return m.ends, m.endCode, true
 	case ctx.Err() != nil:
-		return interrupted, 0, true
+		return byCtrlC, 0, true
 	case news != nil && news.State != "open":
 		return whyOver(*news), 0, true
 	case w.started >= w.maxRounds:
@@ -279,6 +285,7 @@ func whyOver(pr review.PullRequest) string {
 // review runs the Round of the head sha, and stops it when the pull request gets
 // another head or is no longer open: news is the pull request then.
 func (w *watch) review(ctx context.Context, sha string) (u upshot, news *review.PullRequest) {
+	command := ctx
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	asked := make(chan struct{}) // closed when GitHub is asked no more
@@ -307,6 +314,9 @@ func (w *watch) review(ctx context.Context, sha string) (u upshot, news *review.
 	})
 	stop()
 	<-asked
+	if u.result == stopped && command.Err() != nil {
+		u.result = interrupted
+	}
 	m := meanings[u.result]
 	w.failed = w.failed || m.failure
 	w.roundFailed = w.roundFailed || (m.failure && u.round != 0)
@@ -315,7 +325,7 @@ func (w *watch) review(ctx context.Context, sha string) (u upshot, news *review.
 		if !w.block(sha, u.err) {
 			return u, news // it was told at the first try
 		}
-	case u.result != stopped:
+	case u.result != stopped && u.result != interrupted:
 		w.unblock(sha)
 	}
 	if m.tellErr {
@@ -328,7 +338,9 @@ func (w *watch) review(ctx context.Context, sha string) (u upshot, news *review.
 // request asks GitHub for the pull request.
 func (w *watch) request(ctx context.Context) (review.PullRequest, error) {
 	pr, err := w.rounds.replay.Client.PullRequest(ctx, w.target)
-	if err == nil && pr.HeadSHA == "" {
+	head := w.target
+	head.SHA = pr.HeadSHA
+	if _, bad := review.ParseArgs(head.String()); err == nil && bad != nil {
 		err = errors.New("review: github: the answer names no head commit")
 	}
 	return pr, err

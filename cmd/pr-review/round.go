@@ -27,6 +27,8 @@ const (
 	forbiddenTool
 	// stopped: the context was canceled.
 	stopped
+	// interrupted is stopped by Ctrl-C, which only a watch tells apart.
+	interrupted
 	// outdated: -post refused the commit, which is no longer the head of an open
 	// pull request. If a Round ran, its Review is saved.
 	outdated

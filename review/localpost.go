@@ -174,6 +174,13 @@ type NotHeadError struct{ why string }
 
 func (e *NotHeadError) Error() string { return "review: post: " + e.why }
 
+// MaybePostedError is why Post was canceled while it posted a Review: GitHub may
+// have taken it. If so, the next Plan finds it and its record.
+type MaybePostedError struct{ err error }
+
+func (e *MaybePostedError) Error() string { return e.err.Error() }
+func (e *MaybePostedError) Unwrap() error { return e.err }
+
 // checkOpen reads t's pull request and refuses one that is closed or whose
 // head is not t.SHA, with a *NotHeadError.
 func (p LocalPoster) checkOpen(ctx context.Context, t Target) (PullRequest, error) {
@@ -366,6 +373,9 @@ func (p LocalPoster) Post(ctx context.Context, plan PostPlan, res ReplayResult, 
 		rv, err = p.Pub.CreateReview(ctx, t, foldedReview(t, n, res, observe, notReviewed))
 	}
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			err = &MaybePostedError{err}
+		}
 		return PostedReview{}, err
 	}
 	kept.ReviewID = rv.ID

@@ -477,7 +477,7 @@ func TestWatchStopsAtAUsageLimit(t *testing.T) {
 	}
 	wantLines(t, stderr,
 		f.head[:7]+": Round 1 started, 1 of at most 5 in this watch",
-		f.head[:7]+": Round 1 stopped, 0s",
+		f.head[:7]+": Round 1 ended at a Claude usage limit, 0s",
 		"stopped after 1 Round: a Claude usage limit is reached or nearly reached")
 }
 
@@ -517,7 +517,7 @@ func TestWatchInterrupted(t *testing.T) {
 	if code != 0 || len(f.reviews()) != 0 || strings.Contains(stderr, "error:") || len(reviewsOf(stdout)) != 0 {
 		t.Errorf("during a Round: code %d, %d Reviews:\n%s%s", code, len(f.reviews()), stdout, stderr)
 	}
-	wantLines(t, stderr, f.head[:7]+": Round 1 started, 1 of at most 5 in this watch", f.head[:7]+": Round 1 stopped, 1m0s", "stopped after 1 Round: interrupted")
+	wantLines(t, stderr, f.head[:7]+": Round 1 started, 1 of at most 5 in this watch", f.head[:7]+": Round 1 interrupted, 1m0s", "stopped after 1 Round: interrupted")
 }
 
 func TestWatchRefusesFlags(t *testing.T) {
@@ -671,8 +671,9 @@ func TestWatchKnowsEveryResult(t *testing.T) {
 		nothingToReview: {"abcdef0: Round 3 done, nothing to review, 2s", "abcdef0: nothing to review, no Round", meaning{headDone: true}},
 		forbiddenTool:   {"abcdef0: Round 3 done, 2s", "abcdef0: a tool outside the allowed list was used, no Round", meaning{ends: "x", endCode: 2, headDone: true}},
 		stopped:         {"abcdef0: Round 3 stopped, 2s", "abcdef0: stopped, no Round", meaning{}},
+		interrupted:     {"abcdef0: Round 3 interrupted, 2s", "abcdef0: interrupted, no Round", meaning{ends: "x"}},
 		outdated:        {"abcdef0: Round 3 done, not posted: the pull request has changed, 2s", "abcdef0: the pull request has changed, no Round", meaning{askAgain: true}},
-		usageLimit:      {"abcdef0: Round 3 stopped, 2s", "abcdef0: stopped, no Round", meaning{ends: "x", headDone: true, tellErr: true}},
+		usageLimit:      {"abcdef0: Round 3 ended at a Claude usage limit, 2s", "abcdef0: a Claude usage limit, no Round", meaning{ends: "x", headDone: true, tellErr: true}},
 		unreachable:     {"abcdef0: Round 3 failed, 2s", "abcdef0: no Round yet", meaning{retry: true}},
 		failed:          {"abcdef0: Round 3 failed, 2s", "abcdef0: failed, no Round", meaning{headDone: true, failure: true, tellErr: true}},
 	}
@@ -880,5 +881,83 @@ func TestWatchAtTheLimitOnAReviewedHead(t *testing.T) {
 	code, _, stderr := c.watching("-max-rounds", "2")
 	if lines := watchLines(stderr); code != 0 || lines[len(lines)-1] != "stopped after 2 Rounds: the limit of this watch" {
 		t.Errorf("code %d:\n%s", code, stderr)
+	}
+}
+
+// A post that is cut short may still have reached GitHub, and the watch says so.
+// The next Round then finds the Review and rechecks its Findings.
+func TestWatchOfAPostCutShort(t *testing.T) {
+	for _, interrupt := range []bool{true, false} {
+		f, c := watchable(t)
+		f.mayPost = true
+		f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), confirmed, refuted)
+		posting := make(chan struct{})
+		var once sync.Once
+		f.onPost = func(ctx context.Context) {
+			once.Do(func() {
+				close(posting)
+				await(t, ctx.Done(), "the post to be cut short")
+			})
+		}
+		first := f.head
+		c.during = []func(){func() {
+			await(t, posting, "a post")
+			if interrupt {
+				c.end()
+				return
+			}
+			none := huntAnswer("English", "s", [2]string{})
+			none["candidates"] = []any{}
+			f.answers(t, none)
+			f.recheckAnswers(t, review.Recheck{Status: "fixed", Reason: "r", Evidence: confirmed.Evidence})
+			f.push(t)
+		}}
+		code, _, stderr := c.watching("-post")
+		if code != 0 || strings.Contains(stderr, "error:") {
+			t.Errorf("code %d:\n%s", code, stderr)
+		}
+		lines := watchLines(stderr)
+		if interrupt {
+			wantLines(t, stderr,
+				first[:7]+": Round 1 started, 1 of at most 5 in this watch",
+				first[:7]+": Round 1 interrupted, 1m0s; its Review may have been posted",
+				"stopped after 1 Round: interrupted")
+			continue
+		}
+		if want := first[:7] + ": Round 1 stopped, 1m0s; its Review may have been posted"; lines[2] != want {
+			t.Errorf("%q, want %q", lines[2], want)
+		}
+		if reviews := f.reviews(); len(reviews) != 2 || !strings.Contains(reviews[1], "round=2 head="+f.head) ||
+			len(matching(`recheck   1/1 done: fixed, .*`, stderr)) != 1 {
+			t.Errorf("%d Reviews:\n%s", len(reviews), stderr)
+		}
+	}
+}
+
+// An answer whose head is no commit is no answer, and is not shown.
+func TestWatchOfAHeadThatIsNoCommit(t *testing.T) {
+	for _, bad := range []string{"", "\x1b[2Jabcdef", strings.Repeat("A", 40)} {
+		f, c := watchable(t)
+		first := f.head
+		f.head = bad
+		code, stdout, stderr := c.watching()
+		if want := "error: review: github: the answer names no head commit\n"; code != 1 || stdout != "" || stderr != want {
+			t.Errorf("%q at first: code %d, stdout %q, stderr %q, want %q", bad, code, stdout, stderr, want)
+		}
+
+		f.head = first
+		c = onFakeClock(t)
+		c.between = []func(){func() { f.change(func() { f.head = bad }) }, nil, func() { f.change(func() { f.head = first }) }}
+		code, stdout, stderr = c.watching()
+		if got := reviewsOf(stdout); code != 0 || !slices.Equal(got, []string{first}) || strings.Contains(stderr, "\x1b") {
+			t.Errorf("%q: code %d, reviewed %q:\n%q", bad, code, got, stderr)
+		}
+		wantLines(t, stderr,
+			first[:7]+": Round 1 started, 1 of at most 5 in this watch",
+			first[:7]+": Round 1 done, 0s",
+			"waiting for a push since 12:00:00, for at most 30m0s",
+			"GitHub could not be reached at 12:01:00, trying again every 1m0s: the answer names no head commit",
+			"GitHub answers again after 2m0s",
+			"stopped after 1 Round: nothing was pushed for 30m0s")
 	}
 }
