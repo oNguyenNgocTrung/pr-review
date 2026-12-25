@@ -285,3 +285,51 @@ func TestClientFollowsSameHostRedirects(t *testing.T) {
 		}
 	}
 }
+
+// Only a failure that may be gone at the next try can pass by itself.
+func TestGitHubErrorCanPass(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		header [2]string
+		body   string
+		want   bool
+	}{
+		"500":                       {status: 500, want: true},
+		"503":                       {status: 503, want: true},
+		"429":                       {status: 429, want: true},
+		"408":                       {status: 408, want: true},
+		"cut short":                 {status: 200, body: `{"login":"m`, want: true},
+		"not JSON":                  {status: 200, body: `<html>`, want: true},
+		"403, no request left":      {status: 403, header: [2]string{"X-RateLimit-Remaining", "0"}, want: true},
+		"403, to be tried later":    {status: 403, header: [2]string{"Retry-After", "60"}, want: true},
+		"403, which names a limit":  {status: 403, body: `{"message":"You have exceeded a secondary rate limit."}`, want: true},
+		"403":                       {status: 403, header: [2]string{"X-RateLimit-Remaining", "12"}, body: `{"message":"Resource not accessible by integration"}`},
+		"400":                       {status: 400},
+		"401":                       {status: 401},
+		"404":                       {status: 404},
+		"422":                       {status: 422},
+		"a user that has no login":  {status: 200, body: `{}`},
+		"an answer of another kind": {status: 200, body: `{"login":7}`},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.header[0] != "" {
+				w.Header().Set(tc.header[0], tc.header[1])
+			}
+			w.WriteHeader(tc.status)
+			fmt.Fprint(w, tc.body)
+		}))
+		_, err := Publisher{BaseURL: srv.URL}.Login(context.Background())
+		srv.Close()
+		var gitHub *GitHubError
+		if !errors.As(err, &gitHub) || gitHub.CanPass() != tc.want {
+			t.Errorf("%s: %v, want one that can pass: %t", name, err, tc.want)
+		}
+		if name != "503" {
+			continue
+		}
+		_, err = Publisher{BaseURL: srv.URL}.Login(context.Background()) // nobody answers any more
+		if !errors.As(err, &gitHub) || !gitHub.CanPass() {
+			t.Errorf("no answer: %v, want one that can pass", err)
+		}
+	}
+}

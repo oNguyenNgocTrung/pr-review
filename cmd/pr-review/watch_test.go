@@ -1120,3 +1120,18 @@ func TestWatchIdleWhileGitHubIsDown(t *testing.T) {
 		}
 	}
 }
+
+// What GitHub refuses before a Round, and will refuse again, is not tried again,
+// and is not called an outage.
+func TestWatchOfARefusalBeforeARound(t *testing.T) {
+	for status, text := range map[int]string{401: "status 401", 403: "status 403", 404: "not found", 422: "unprocessable"} {
+		f, c := watchable(t)
+		f.mayPost, f.loginStatus = true, status
+		code, stdout, stderr := c.watching("-post", "-idle", "2m")
+		if code != 1 || stdout != "" || strings.Count(stderr, "error: review: github: "+text+": \n") != 1 || f.reads != 4 {
+			t.Errorf("status %d: code %d, %d reads, stdout %q:\n%s", status, code, f.reads, stdout, stderr)
+		}
+		wantLines(t, stderr, f.head[:7]+": failed, no Round", "waiting for a push since 12:00:00, for at most 2m0s",
+			"stopped after 0 Rounds: nothing was pushed for 2m0s; a head got no Round because of an error")
+	}
+}

@@ -34,6 +34,34 @@ type GitHubError struct{ err error }
 func (e *GitHubError) Error() string { return e.err.Error() }
 func (e *GitHubError) Unwrap() error { return e.err }
 
+// CanPass is whether the same request may work later with nothing changed: there
+// was no answer or one that was cut short, GitHub had an error of its own, or a
+// rate limit was reached. Else GitHub refused what it was asked.
+func (e *GitHubError) CanPass() bool {
+	var passing *passingError
+	var notJSON *json.SyntaxError
+	return errors.As(e.err, &passing) || errors.As(e.err, &notJSON)
+}
+
+// passingError marks an error of a request that can pass (see CanPass).
+type passingError struct{ err error }
+
+func (e *passingError) Error() string { return e.err.Error() }
+func (e *passingError) Unwrap() error { return e.err }
+
+// statusCanPass is whether an answer with an error status can pass. A 403 is a
+// rate limit when its headers or its message say so, else a refusal.
+func statusCanPass(status int, h http.Header, msg string) bool {
+	switch {
+	case status >= 500, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout:
+		return true
+	case status == http.StatusForbidden:
+		return h.Get("Retry-After") != "" || h.Get("X-RateLimit-Remaining") == "0" ||
+			strings.Contains(strings.ToLower(msg), "rate limit")
+	}
+	return false
+}
+
 // asGitHubError makes *err, when there is one, a *GitHubError. It is deferred by
 // each method that reads or writes something at GitHub.
 func asGitHubError(err *error) {
@@ -182,7 +210,7 @@ func sendGitHub(ctx context.Context, hc *http.Client, static string, tokenFn fun
 	resp, err := hc.Do(req)
 	if err != nil {
 		// *url.Error carries the URL and cause, never request headers.
-		return nil, nil, fmt.Errorf("review: github: %w", err)
+		return nil, nil, &passingError{fmt.Errorf("review: github: %w", err)}
 	}
 	defer resp.Body.Close()
 
@@ -196,11 +224,15 @@ func sendGitHub(ctx context.Context, hc *http.Client, static string, tokenFn fun
 		case http.StatusUnprocessableEntity:
 			return nil, nil, fmt.Errorf("%w: %s", ErrUnprocessable, msg)
 		}
-		return nil, nil, fmt.Errorf("review: github: status %d: %s", resp.StatusCode, msg)
+		err := fmt.Errorf("review: github: status %d: %s", resp.StatusCode, msg)
+		if statusCanPass(resp.StatusCode, resp.Header, msg) {
+			err = &passingError{err}
+		}
+		return nil, nil, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSuccessBody))
 	if err != nil {
-		return nil, nil, fmt.Errorf("review: github: read body: %w", err)
+		return nil, nil, &passingError{fmt.Errorf("review: github: read body: %w", err)}
 	}
 	return raw, resp.Header, nil
 }

@@ -34,7 +34,7 @@ const (
 	outdated
 	// usageLimit: the usage check ended the Round.
 	usageLimit
-	// unreachable: GitHub failed before a Round started. Another try may work.
+	// unreachable: GitHub failed before a Round started, in a way that can pass.
 	unreachable
 	failed
 
@@ -62,7 +62,7 @@ func endedBy(err error) upshot {
 		u.result = stopped
 	case errors.As(err, &notHead):
 		u.result = outdated
-	case errors.As(err, &gitHub):
+	case errors.As(err, &gitHub) && gitHub.CanPass():
 		u.result = unreachable
 	}
 	return u
