@@ -195,6 +195,16 @@ func TestRunShowsASilentCall(t *testing.T) {
 	}
 }
 
+// firstVerifyCallTakes makes the verify call of the first Candidate send that
+// many events first, one every 200 ms. Call it after answers.
+func firstVerifyCallTakes(t *testing.T, events int) {
+	t.Helper()
+	steps := strings.TrimSuffix(strings.Repeat("0,0;", events), ";")
+	if err := os.WriteFile(filepath.Join(os.Getenv("FAKECLAUDE_OUTCOME_DIR"), "verify-1.usage"), []byte(steps), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The signs of life of calls that run together are one line with their number.
 func TestRunCountsParallelCalls(t *testing.T) {
 	for concurrency, want := range map[string][]string{
@@ -206,10 +216,7 @@ func TestRunCountsParallelCalls(t *testing.T) {
 		t.Setenv("FAKECLAUDE_SLEEP_MS", "600")
 		t.Setenv("PR_REVIEW_VERIFY_CONCURRENCY", concurrency)
 		f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), refuted, refuted)
-		// These steps make the first call a second longer than the other.
-		if err := os.WriteFile(filepath.Join(os.Getenv("FAKECLAUDE_OUTCOME_DIR"), "verify-1.usage"), []byte("0,0;0,0;0,0;0,0;0,0"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		firstVerifyCallTakes(t, 5) // so it ends last when both run at once
 		signsOfLife(t, 100*time.Millisecond, time.Minute)
 		code, _, stderr := streams("run", pr7URL)
 		if code != 0 {
@@ -236,11 +243,7 @@ func TestRunShowsTheLongestSilence(t *testing.T) {
 	t.Setenv("GH_TOKEN", "tok")
 	t.Setenv("FAKECLAUDE_SLEEP_MS", "1800")
 	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), refuted, refuted)
-	// The first call sends something every 200 ms while the second is silent.
-	if err := os.WriteFile(filepath.Join(os.Getenv("FAKECLAUDE_OUTCOME_DIR"), "verify-1.usage"),
-		[]byte("0,0"+strings.Repeat(";0,0", 8)), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	firstVerifyCallTakes(t, 9) // the second is silent meanwhile
 	signsOfLife(t, 50*time.Millisecond, 700*time.Millisecond)
 	code, _, stderr := streams("run", pr7URL)
 	both := matching(`verify    0/2 done, 2 running, .*`, stderr)
@@ -248,7 +251,16 @@ func TestRunShowsTheLongestSilence(t *testing.T) {
 	if code != 0 || first < 0 {
 		t.Fatalf("code %d, no silence of a call beside one that sends:\n%s", code, stderr)
 	}
-	for _, l := range both[first:] {
+	// The silent call ends with an event, its answer, and still counts as running
+	// for a moment after it: the last lines may rightly tell no silence.
+	silent := both[first:]
+	for len(silent) > 0 && !strings.Contains(silent[len(silent)-1], "no output for") {
+		silent = silent[:len(silent)-1]
+	}
+	if len(silent) < 6 {
+		t.Errorf("only %d lines tell a silence, too few to judge:\n%s", len(silent), stderr)
+	}
+	for _, l := range silent {
 		if !strings.Contains(l, "no output for") {
 			t.Errorf("the silence is that of another call: %q after %q", l, both[first])
 		}
@@ -265,6 +277,22 @@ func TestRunShowsAFailedCall(t *testing.T) {
 		len(matching(`verify    2/2 failed: .*claude exited 1: .*verify-2\.json is not readable JSON, \d+s`, stderr)) != 1 ||
 		len(matching(`verify    done, \d+s`, stderr)) != 1 {
 		t.Errorf("code %d, stderr:\n%s", code, stderr)
+	}
+}
+
+// A reason is one line, whatever Claude wrote in it, and cannot move the cursor.
+func TestRunShowsTheReasonOnOneLine(t *testing.T) {
+	f := reviewable(t)
+	t.Setenv("GH_TOKEN", "tok")
+	f.answers(t, huntAnswer("English", "s", [2]string{"a", "b"}), refuted, refuted)
+	answer := `{"status":"failure","summary":"sum","error":{"code":"C","message":"one\n\ttwo\u001b[2J three","retryable":false}}`
+	if err := os.WriteFile(filepath.Join(os.Getenv("FAKECLAUDE_OUTCOME_DIR"), "verify-2.json"), []byte(answer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := streams("run", pr7URL)
+	want := "\nverify    2/2 failed: claude reported a failure: C: one two?[2J three (sum), <time>, $0.01\n"
+	if code != 0 || !strings.Contains(timeless(stderr), want) {
+		t.Errorf("code %d, want the line %q:\n%q", code, want, stderr)
 	}
 }
 
@@ -345,7 +373,7 @@ func TestRunShowsOnlyToolsAndPaths(t *testing.T) {
 		"a path outside":      {tool("Read", `{"file_path":"/home/SECRET/key"}`), "Read"},
 		"a path above":        {tool("Read", `{"file_path":"../SECRET"}`), "Read"},
 		"a command line":      {tool("Bash", `{"command":"cat SECRET","path":"SECRET","file_path":"SECRET"}`), "Bash"},
-		"a tool not allowed":  {tool("Bash", `{"path":"app","file_path":"app/a.rb"}`), "Bash"},
+		"Bash on real paths":  {tool("Bash", `{"path":"app","file_path":"app/a.rb"}`), "Bash"},
 		"a file written":      {tool("Write", `{"file_path":"SECRET","content":"SECRET"}`), "Write"},
 		"a home folder":       {tool("Read", `{"file_path":"~/SECRET"}`), "Read"},
 		"a user's home":       {tool("Read", `{"file_path":"~root/SECRET"}`), "Read"},
