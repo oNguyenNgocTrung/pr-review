@@ -46,7 +46,15 @@ func (p Publisher) previous(ctx context.Context, t Target, login string, rounds 
 		ids = append(ids, r.ReviewID)
 		numbers[r.ReviewID] = r.Round
 	}
-	if len(latest.Open)+len(latest.Accepted) == 0 {
+	tracked := append(findingIDs(latest.Open), acceptedIDs(latest.Accepted)...)
+	if leaveAsIs {
+		for _, a := range latest.Unanswered {
+			if !slices.Contains(tracked, a.FindingID) {
+				out.Decisions.Late = append(out.Decisions.Late, a)
+			}
+		}
+	}
+	if len(tracked) == 0 {
 		return out, nil
 	}
 	comments, err := p.ReviewComments(ctx, t)
@@ -55,10 +63,12 @@ func (p Publisher) previous(ctx context.Context, t Target, login string, rounds 
 	}
 	open := slices.Clone(latest.Open)
 	if leaveAsIs {
+		late := out.Decisions.Late
 		open, *out.Decisions, err = p.decide(ctx, t, discussion{open: latest.Open, accepted: latest.Accepted, reviews: numbers, comments: comments, login: login})
 		if err != nil {
 			return Previous{}, err
 		}
+		out.Decisions.Late = late
 	} else {
 		for _, a := range latest.Accepted {
 			open = append(open, a.Finding)

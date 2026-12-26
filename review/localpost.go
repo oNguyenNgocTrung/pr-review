@@ -68,9 +68,6 @@ type PostPlan struct {
 	Withdrawn []Settled
 	Decisions *Decisions // nil without LocalPoster.LeaveAsIs
 	Warnings  []string
-	// late are answers of the last Round that GitHub did not take, about
-	// Findings that this Round does not look at any more.
-	late []Answer
 	// baseSHA is the pull request's base commit, and fileLanguage reads
 	// .github/pr-review.yml there; Saved calls it only when it needs to.
 	baseSHA      string
@@ -260,15 +257,6 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 		return PostPlan{}, err
 	}
 	plan.Prior, plan.Withdrawn, plan.Decisions = previous.Prior, previous.Withdrawn, previous.Decisions
-	if len(posted) > 0 {
-		latest := posted[len(posted)-1].Record
-		tracked := append(findingIDs(latest.Open), acceptedIDs(latest.Accepted)...)
-		for _, a := range latest.Unanswered {
-			if !slices.Contains(tracked, a.FindingID) {
-				plan.late = append(plan.late, a)
-			}
-		}
-	}
 	return plan, nil
 }
 
@@ -397,7 +385,6 @@ func (p LocalPoster) Post(ctx context.Context, plan PostPlan, res ReplayResult, 
 	// finds the Review there and its record here. Without the Review on
 	// GitHub the record counts for nothing.
 	kept := postedRecord{Target: t, Round: n, Record: NewRoundRecord(n, res)}
-	kept.Record.Unanswered = answersDue(plan, res)
 	if err := p.writeRecord(kept); err != nil {
 		return PostedReview{}, err
 	}
@@ -428,23 +415,14 @@ func (p LocalPoster) warn(s string) {
 	}
 }
 
-// answersDue are the answers to post with res: its own, and the late ones about
-// a Finding that did not come up again.
-func answersDue(plan PostPlan, res ReplayResult) []Answer {
-	open := findingIDs(res.Open)
-	late := slices.DeleteFunc(slices.Clone(plan.late), func(a Answer) bool { return slices.Contains(open, a.FindingID) })
-	return append(late, res.Answers...)
-}
-
 // Answer posts the answers of res, whose Review Post has posted, in the threads
 // of the previous Findings, and returns how many. What goes wrong is only
 // warned of: the next Round posts what is still due.
 func (p LocalPoster) Answer(ctx context.Context, plan PostPlan, res ReplayResult) int {
-	due := answersDue(plan, res)
-	if len(due) == 0 {
+	if len(res.Answers) == 0 {
 		return 0
 	}
-	posted, failed, errs := p.Pub.PostAnswers(ctx, plan.Target, plan.Login, due)
+	posted, failed, errs := p.Pub.PostAnswers(ctx, plan.Target, plan.Login, res.Answers)
 	for _, err := range errs {
 		p.warn("a reply was not answered, the next round does it: " + err.Error())
 	}
@@ -471,8 +449,8 @@ func NewRoundRecord(n int, res ReplayResult) RoundRecord {
 			open[i].FirstRound = n
 		}
 	}
-	return RoundRecord{Open: nonNil(open), Fixed: nonNil(res.Fixed), Withdrawn: nonNil(res.Withdrawn), Accepted: res.Decisions.value().Accepted, Score: res.Score,
-		GateOpen: res.GateOpen, Unverified: len(res.Unverified), Timing: res.Timing, Base: res.BaseRef}
+	return RoundRecord{Open: nonNil(open), Fixed: nonNil(res.Fixed), Withdrawn: nonNil(res.Withdrawn), Accepted: res.Decisions.value().Accepted,
+		Unanswered: res.Answers, Score: res.Score, GateOpen: res.GateOpen, Unverified: len(res.Unverified), Timing: res.Timing, Base: res.BaseRef}
 }
 
 // FoldedReview renders the Review of Round n with result res again without

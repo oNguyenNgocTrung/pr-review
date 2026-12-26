@@ -87,6 +87,9 @@ type Decisions struct {
 	// Unanswered are the threads to answer once the Round has settled their
 	// Findings, open and accepted ones.
 	Unanswered []UnansweredThread `json:",omitempty"`
+	// Late are answers of the last Round that GitHub did not take, about
+	// Findings that it settled.
+	Late []Answer `json:",omitempty"`
 }
 
 // value is d, or no decisions for nil, which is that of a caller that does not

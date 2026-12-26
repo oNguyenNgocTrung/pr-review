@@ -161,8 +161,10 @@ type ReplayResult struct {
 	Fixed, Withdrawn []Settled
 	// Decisions are as given in ReplayConfig.
 	Decisions *Decisions `json:",omitempty"`
-	// Answers are for the threads of Decisions.Unanswered whose Findings the
-	// Round settled (see Publisher.PostAnswers).
+	// Answers are all that is to be posted after the Review (see
+	// Publisher.PostAnswers): those of Decisions.Late whose Findings did not come
+	// up again, then one for each thread of Decisions.Unanswered whose Finding
+	// the Round settled.
 	Answers []Answer `json:",omitempty"`
 	// Notes say why a previous Finding was kept open without a recheck
 	// answer to go by (see Carry). Local output only.
@@ -724,7 +726,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		Fixed:      nonNil(fixed),
 		Withdrawn:  nonNil(withdrawn),
 		Decisions:  cfg.Decisions,
-		Answers:    settled.answersTo(decided.Unanswered),
+		Answers:    settled.answersDue(decided, open),
 		Notes:      nonNil(notes),
 		Unverified: nonNil(unverified),
 		Data:       data,
