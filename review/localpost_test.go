@@ -623,8 +623,7 @@ func TestLocalPostFoldsWithAcceptances(t *testing.T) {
 	g, p := newLocalPoster(t)
 	g.refuseInline = true
 	res := lpResult(t, p, lpSHA1, 1, "one")
-	res.LeaveAsIs = true
-	res.Accepted = []AcceptedFinding{{Finding: Finding{ID: "two", Severity: "P1", Title: "Two", Path: "a.go", Line: 4}, Acceptance: Acceptance{Login: "octocat", Reason: "ok"}}}
+	res.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "two", Severity: "P1", Title: "Two", Path: "a.go", Line: 4}, Acceptance: Acceptance{Login: "octocat", Reason: "ok"}}}}
 	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +640,7 @@ func TestLocalPostFoldsWithAcceptances(t *testing.T) {
 func TestLocalPostPlanWithoutLeaveAsIs(t *testing.T) {
 	g, p := newLocalPoster(t)
 	res := lpResult(t, p, lpSHA1, 1, "one")
-	res.Accepted = []AcceptedFinding{{Finding: Finding{ID: "two", Severity: "P1", Title: "Two", Path: "a.go", Line: 4, FirstRound: 1}, Acceptance: Acceptance{Login: "octocat", CommentID: 11}}}
+	res.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "two", Severity: "P1", Title: "Two", Path: "a.go", Line: 4, FirstRound: 1}, Acceptance: Acceptance{Login: "octocat", CommentID: 11}}}}
 	if _, err := p.Post(context.Background(), lpPlan(t, p, lpSHA1), res, false); err != nil {
 		t.Fatal(err)
 	}
@@ -653,5 +652,5 @@ func TestLocalPostPlanWithoutLeaveAsIs(t *testing.T) {
 	plan := lpPlan(t, p, lpSHA2)
 	wantEq(t, "prior", priorIDs(plan.Prior), []string{"one", "two"})
 	wantEq(t, "replies", len(plan.Prior[0].Replies), 1)
-	wantEq(t, "decisions", len(plan.Accepted)+len(plan.Refused)+len(plan.Unanswered), 0)
+	wantEq(t, "decisions", plan.Decisions == nil, true)
 }

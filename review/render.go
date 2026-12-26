@@ -49,15 +49,12 @@ type RenderInput struct {
 	Fixed, Withdrawn []Settled
 	// Escalated adds a line after the verdict saying a person must decide.
 	Escalated bool
-	// Accepted are the Findings left as is, which are not among Open, and
-	// Refused the acceptances of Findings in Open that do not count.
-	Accepted []AcceptedFinding
-	Refused  []RefusedAcceptance
-	// LeaveAsIs adds a line that says how to leave a P1 or P2 as is.
-	LeaveAsIs bool
+	// Decisions are about the previous Findings; its Accepted are not among
+	// Open. When not nil, a line says how to leave a P1 or P2 as is.
+	Decisions *Decisions
 }
 
-// leaveAsIsNote is the line RenderInput.LeaveAsIs adds.
+// leaveAsIsNote is the line that RenderInput.Decisions adds.
 const leaveAsIsNote = "To leave a P1 or P2 as is, reply `" + acceptSign + " <reason>` in its thread. If it has no thread, " +
 	"quote its line in a new comment and write that below the quote. This takes write access and counts from the next review."
 
@@ -307,6 +304,7 @@ func cutBytes(s string, n int) string {
 // cleaned before the renderer adds its own headings, list markers and
 // hidden markers.
 func Render(in RenderInput) Review {
+	decided := in.Decisions.value()
 	p0, p1, p2 := Count(in.Open)
 	verdict := "No blocking issue found."
 	switch {
@@ -318,7 +316,7 @@ func Render(in RenderInput) Review {
 	if n := len(in.Unverified); n > 0 {
 		verdict += fmt.Sprintf(" Needs a human check: %d.", n)
 	}
-	if n := len(in.Accepted); n > 0 {
+	if n := len(decided.Accepted); n > 0 {
 		verdict += fmt.Sprintf(" Accepted: %d.", n)
 	}
 	byKind := map[string][]string{}
@@ -352,7 +350,7 @@ func Render(in RenderInput) Review {
 			// Carried: its thread, or its details, are in the Review of the
 			// Round that raised it.
 			e.line = fmt.Sprintf("\n%d. **%s** %s (%s) (open since round %d)", i+1, sev(f.Severity), shortTitle(f.Title), loc, f.FirstRound)
-			if why := refusalText(in.Refused, f.ID); why != "" {
+			if why := refusalText(decided.Refused, f.ID); why != "" {
 				e.line += ". " + why
 			}
 		case in.Anchors.Has(f.Path, f.Line):
@@ -365,10 +363,10 @@ func Render(in RenderInput) Review {
 		}
 		b.findings = append(b.findings, e)
 	}
-	if in.LeaveAsIs && p1+p2 > 0 {
+	if in.Decisions != nil && p1+p2 > 0 {
 		b.leaveAsIs = "\n\n" + leaveAsIsNote
 	}
-	for _, a := range in.Accepted {
+	for _, a := range decided.Accepted {
 		b.accepted = append(b.accepted, fmt.Sprintf("\n- **%s** %s (%s), left as is by %s: %s", sev(a.Severity), shortTitle(a.Title),
 			location(a.Path, a.Line), loginText(a.Acceptance.Login), shortReason(a.Acceptance.Reason)))
 	}

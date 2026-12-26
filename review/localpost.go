@@ -45,9 +45,9 @@ type LocalPoster struct {
 	// Lang is the ReplayConfig.Lang of a Round run now (see Saved).
 	Lang LanguageChoice
 	// LeaveAsIs makes Plan look for acceptances and unanswered Replies (see
-	// Publisher.Decide). The caller then passes what it finds to Replay, with
-	// ReplayConfig.LeaveAsIs, and calls Answer after Post. Without it, Plan
-	// gives every previous Finding as open.
+	// Publisher.Decide). The caller then passes PostPlan.Decisions to Replay and
+	// calls Answer after Post. Without it, Plan gives every previous Finding as
+	// open and no Decisions.
 	LeaveAsIs bool
 	// Warn, when set, gets what went wrong without stopping Post.
 	Warn func(string)
@@ -64,12 +64,10 @@ type PostPlan struct {
 	Posted *PostedReview
 	Round  int
 	// These are for ReplayConfig.
-	Prior      []PriorFinding
-	Withdrawn  []Settled
-	Accepted   []AcceptedFinding
-	Refused    []RefusedAcceptance
-	Unanswered []UnansweredThread
-	Warnings   []string
+	Prior     []PriorFinding
+	Withdrawn []Settled
+	Decisions *Decisions // nil without LocalPoster.LeaveAsIs
+	Warnings  []string
 	// late are answers of the last Round that GitHub did not take, about
 	// Findings that this Round does not look at any more.
 	late []Answer
@@ -233,6 +231,9 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 		b, err := c.file(ctx, t, pr.BaseSHA, path.Dir(companionConfigPath), path.Base(companionConfigPath))
 		return parseConfigLanguage(b), err
 	}
+	if p.LeaveAsIs {
+		plan.Decisions = &Decisions{}
+	}
 	reviews, err := p.marked(ctx, t, login)
 	if err != nil {
 		return PostPlan{}, err
@@ -275,22 +276,21 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 	if err != nil {
 		return PostPlan{}, err
 	}
-	d := Decisions{Open: slices.Clone(latest.Open)}
+	open := slices.Clone(latest.Open)
 	if p.LeaveAsIs {
-		d, err = p.Pub.Decide(ctx, t, Discussion{Open: latest.Open, Accepted: latest.Accepted, Reviews: rounds, Comments: comments, Login: login})
+		open, *plan.Decisions, err = p.Pub.Decide(ctx, t, Discussion{Open: latest.Open, Accepted: latest.Accepted, Reviews: rounds, Comments: comments, Login: login})
 		if err != nil {
 			return PostPlan{}, err
 		}
 	} else {
 		for _, a := range latest.Accepted {
-			d.Open = append(d.Open, a.Finding)
+			open = append(open, a.Finding)
 		}
 	}
-	for _, f := range d.Open {
+	for _, f := range open {
 		plan.Prior = append(plan.Prior, PriorFinding{Finding: f})
 	}
 	plan.Prior = Threads(plan.Prior, Replies(comments, login), ids)
-	plan.Accepted, plan.Refused, plan.Unanswered = d.Accepted, d.Refused, d.Unanswered
 	return plan, nil
 }
 
@@ -319,8 +319,8 @@ func (p LocalPoster) Saved(plan PostPlan, observe bool) (*ReplayResult, error) {
 		strings.Contains(res.Review.Body, observeNote) != observe {
 		return nil, nil
 	}
-	given := sortedIDs(res.PriorIDs, acceptedIDs(res.Accepted))
-	if len(res.Forbidden) > 0 || !slices.Equal(given, sortedIDs(priorIDs(plan.Prior), acceptedIDs(plan.Accepted))) ||
+	given := sortedIDs(res.PriorIDs, acceptedIDs(res.Decisions.value().Accepted))
+	if len(res.Forbidden) > 0 || !slices.Equal(given, sortedIDs(priorIDs(plan.Prior), acceptedIDs(plan.Decisions.value().Accepted))) ||
 		!slices.Equal(res.WithdrawnIDs, settledIDs(plan.Withdrawn)) {
 		return nil, nil
 	}
@@ -493,7 +493,7 @@ func newRoundRecord(n int, res ReplayResult) RoundRecord {
 			open[i].FirstRound = n
 		}
 	}
-	return RoundRecord{Open: nonNil(open), Fixed: nonNil(res.Fixed), Withdrawn: nonNil(res.Withdrawn), Accepted: res.Accepted, Score: res.Score,
+	return RoundRecord{Open: nonNil(open), Fixed: nonNil(res.Fixed), Withdrawn: nonNil(res.Withdrawn), Accepted: res.Decisions.value().Accepted, Score: res.Score,
 		GateOpen: res.GateOpen, Unverified: len(res.Unverified), Timing: res.Timing, Base: res.BaseRef}
 }
 
@@ -503,8 +503,7 @@ func foldedReview(t Target, n int, res ReplayResult, observe bool, notReviewed [
 	return Render(RenderInput{Target: t, Round: n, Data: res.Data, Open: res.Open, Unverified: res.Unverified,
 		Anchors: Anchors{}, Observe: observe, NotReviewed: notReviewed,
 		Elapsed: time.Duration(res.Timing.TotalMS) * time.Millisecond, Fixed: res.Fixed, Withdrawn: res.Withdrawn,
-		Accepted: res.Accepted, Refused: res.Refused, LeaveAsIs: res.LeaveAsIs,
-		Escalated: n >= 3 && !res.GateOpen})
+		Decisions: res.Decisions, Escalated: n >= 3 && !res.GateOpen})
 }
 
 // readNotReviewed reads the changed files the reviewer could not see from the

@@ -76,17 +76,26 @@ type Discussion struct {
 	Login string
 }
 
-// Decisions is what people decided about the Findings of a Discussion.
+// Decisions is what people decided about the Findings of the last Round, and
+// where they wait for an answer.
 type Decisions struct {
-	// Open are the Findings to recheck: those that were open and are not
-	// accepted now, then those whose acceptance is gone.
-	Open     []Finding
-	Accepted []AcceptedFinding
-	// Refused has at most one entry for each of Open.
-	Refused []RefusedAcceptance
+	// Accepted are the Findings left as is, which are not open.
+	Accepted []AcceptedFinding `json:",omitempty"`
+	// Refused are the acceptances that do not count, at most one for each open
+	// Finding.
+	Refused []RefusedAcceptance `json:",omitempty"`
 	// Unanswered are the threads to answer once the Round has settled their
-	// Findings, those of Open and of Accepted.
-	Unanswered []UnansweredThread
+	// Findings, open and accepted ones.
+	Unanswered []UnansweredThread `json:",omitempty"`
+}
+
+// value is d, or no decisions for nil, which is that of a caller that does not
+// ask for them.
+func (d *Decisions) value() Decisions {
+	if d == nil {
+		return Decisions{}
+	}
+	return *d
 }
 
 // ParseAcceptance returns the reason a Reply gives for leaving a Finding as is;
@@ -135,7 +144,10 @@ func textHash(s string) string {
 //
 // Each person is asked about once. An answer that GitHub refuses makes the
 // acceptance count for nothing; any other error is returned.
-func (p Publisher) Decide(ctx context.Context, t Target, d Discussion) (Decisions, error) {
+//
+// open are the Findings to recheck: those that were open and are not accepted
+// now, then those whose acceptance is gone.
+func (p Publisher) Decide(ctx context.Context, t Target, d Discussion) (open []Finding, out Decisions, err error) {
 	recorded := map[string]Acceptance{}
 	tracked := slices.Clone(d.Open)
 	for _, a := range d.Accepted {
@@ -152,14 +164,12 @@ func (p Publisher) Decide(ctx context.Context, t Target, d Discussion) (Decision
 	}
 	var conversation []ThreadComment
 	if alone {
-		var err error
 		if conversation, err = p.ConversationComments(ctx, t); err != nil {
-			return Decisions{}, err
+			return nil, Decisions{}, err
 		}
 	}
 	inConversation := quoted(tracked, conversation)
 
-	var out Decisions
 	refusals := map[string]Refusal{} // by login in lower case; "" counts
 	for _, f := range tracked {
 		var signs []sign
@@ -200,9 +210,8 @@ func (p Publisher) Decide(ctx context.Context, t Target, d Discussion) (Decision
 			login := strings.ToLower(s.Login)
 			why, known := refusals[login]
 			if !known {
-				var err error
 				if why, err = p.refusal(ctx, t, s.Login); err != nil {
-					return Decisions{}, err
+					return nil, Decisions{}, err
 				}
 				refusals[login] = why
 			}
@@ -224,10 +233,10 @@ func (p Publisher) Decide(ctx context.Context, t Target, d Discussion) (Decision
 		case refused != nil:
 			out.Refused = append(out.Refused, *refused)
 		}
-		out.Open = append(out.Open, f)
+		open = append(open, f)
 	}
 	slices.SortStableFunc(out.Accepted, func(a, b AcceptedFinding) int { return compareFindings(a.Finding, b.Finding) })
-	return out, nil
+	return open, out, nil
 }
 
 // refusal is why an acceptance of login does not count, as far as it depends on

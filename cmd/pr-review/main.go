@@ -252,7 +252,6 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			OutDir:     dirs.out,
 			MirrorDir:  dirs.mirror,
 			Observe:    *observe,
-			LeaveAsIs:  true,
 
 			KeepWorkspace:     *keep,
 			MinFreeBytes:      st.minFreeBytes,
@@ -309,7 +308,11 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 	fmt.Fprintf(stdout, "gate      %s\n", gate)
 	fmt.Fprintf(stdout, "findings  %d open (P0 %d, P1 %d, P2 %d), %d rejected, %d inline\n",
 		len(res.Open), p0, p1, p2, len(res.Data.Rejected), len(res.Review.Comments))
-	fmt.Fprintf(stdout, "accepted  %d left as is\n", len(res.Accepted))
+	accepted := 0
+	if res.Decisions != nil {
+		accepted = len(res.Decisions.Accepted)
+	}
+	fmt.Fprintf(stdout, "accepted  %d left as is\n", accepted)
 	fmt.Fprintf(stdout, "unverified %d need a human check\n", len(res.Unverified))
 	failed, rechecks := 0, 0
 	for _, st := range res.Stages {

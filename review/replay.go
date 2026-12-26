@@ -60,13 +60,10 @@ type ReplayConfig struct {
 	// (see Threads); Withdrawn are those withdrawn in any earlier Round.
 	Prior     []PriorFinding
 	Withdrawn []Settled
-	// Accepted, Refused and Unanswered are what Publisher.Decide found; Prior
-	// has its Open. LeaveAsIs says that the caller does so in each Round: the
-	// Review then tells how to leave a Finding as is.
-	Accepted   []AcceptedFinding
-	Refused    []RefusedAcceptance
-	Unanswered []UnansweredThread
-	LeaveAsIs  bool
+	// Decisions are what people decided about the other previous Findings and
+	// about those of Prior (see Publisher.Decide). nil says that the caller does
+	// not look for that; otherwise the Review tells how to leave a Finding as is.
+	Decisions *Decisions
 	// QueueMS is how long the Round waited before Replay was called, for a
 	// caller that queues Rounds; copied into Timing.QueueMS.
 	QueueMS int64
@@ -162,11 +159,9 @@ type ReplayResult struct {
 	Open []Finding
 	// Fixed and Withdrawn are the previous Findings this Round settled.
 	Fixed, Withdrawn []Settled
-	// Accepted, Refused and LeaveAsIs are as given in ReplayConfig.
-	Accepted  []AcceptedFinding   `json:",omitempty"`
-	Refused   []RefusedAcceptance `json:",omitempty"`
-	LeaveAsIs bool                `json:",omitempty"`
-	// Answers are for the threads of ReplayConfig.Unanswered whose Findings the
+	// Decisions are as given in ReplayConfig.
+	Decisions *Decisions `json:",omitempty"`
+	// Answers are for the threads of Decisions.Unanswered whose Findings the
 	// Round settled (see Publisher.PostAnswers).
 	Answers []Answer `json:",omitempty"`
 	// Notes say why a previous Finding was kept open without a recheck
@@ -233,7 +228,7 @@ type ReplayResult struct {
 // alone; a Finding just rechecked as fixed is not in it. Then the hunt call
 // returns Candidates; DropKnown removes those
 // already tracked (same as a previous Finding Carry kept open, or as one
-// withdrawn in this or an earlier Round) into Data.Rejected, and so does the id of one in cfg.Accepted:
+// withdrawn in this or an earlier Round) into Data.Rejected, and so does the id of one in cfg.Decisions.Accepted:
 // an accepted Finding is not rechecked, is named to the hunt call in prior.json
 // ("accepted", without who accepted it and why) and has no part in the Score,
 // the Merge Gate and Escalated. Each Candidate
@@ -514,6 +509,7 @@ type round struct {
 // set. transcript is the hunt call's Transcript once it exists.
 func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.Context, []string) error) (out ReplayResult, transcript string, err error) {
 	cfg, t, ws := r.cfg, r.t, r.ws
+	decided := cfg.Decisions.value()
 	prepareStart := time.Now()
 	endPrepare := startPhase(cfg.Progress, PhasePrepare, 0)
 	prepared, err := Prepare(ctx, ws, PrepareInput{
@@ -607,7 +603,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// What the hunt must leave alone: what is still tracked after the
 	// recheck, never a Finding just rechecked as fixed.
 	allWithdrawn := append(slices.Clone(cfg.Withdrawn), withdrawn...)
-	if err := writePriorJSON(ws, carried, allWithdrawn, cfg.Accepted); err != nil {
+	if err := writePriorJSON(ws, carried, allWithdrawn, decided.Accepted); err != nil {
 		return ReplayResult{}, "", err
 	}
 
@@ -654,7 +650,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	var dropped []Rejected
 	hunt.Candidates, dropped = DropKnown(hunt.Candidates, known, allWithdrawn)
-	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, cfg.Accepted)
+	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, decided.Accepted)
 
 	verifyStart := time.Now()
 	verify, over := Order(hunt.Candidates, MaxCandidates)
@@ -706,9 +702,9 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		DiffParts: len(prepared.DiffParts), UnreadParts: unreadParts,
 		Anchors: anchors, Observe: cfg.Observe, NotReviewed: notReviewed, Elapsed: time.Since(r.start),
 		Fixed: fixed, Withdrawn: withdrawn, Escalated: r.n >= 3 && !gateOpen,
-		Accepted: cfg.Accepted, Refused: cfg.Refused, LeaveAsIs: cfg.LeaveAsIs})
+		Decisions: cfg.Decisions})
 	settled := settledRound{n: r.n, rechecked: recheck, answers: answers, errs: recheckErrs, tookForFixed: tookForFixed,
-		fixed: fixed, withdrawn: withdrawn, accepted: cfg.Accepted, refused: cfg.Refused}
+		fixed: fixed, withdrawn: withdrawn, accepted: decided.Accepted, refused: decided.Refused}
 
 	stages := append(append([]Stage{huntStage}, recheckStages...), verifyStages...)
 	seen := map[string]bool{}
@@ -727,10 +723,8 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		Open:       nonNil(open),
 		Fixed:      nonNil(fixed),
 		Withdrawn:  nonNil(withdrawn),
-		Accepted:   cfg.Accepted,
-		Refused:    cfg.Refused,
-		LeaveAsIs:  cfg.LeaveAsIs,
-		Answers:    settled.answersTo(cfg.Unanswered),
+		Decisions:  cfg.Decisions,
+		Answers:    settled.answersTo(decided.Unanswered),
 		Notes:      nonNil(notes),
 		Unverified: nonNil(unverified),
 		Data:       data,

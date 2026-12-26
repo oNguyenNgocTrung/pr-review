@@ -736,14 +736,14 @@ func TestFitBodyKeepsEscalated(t *testing.T) {
 }
 
 // Accepted lines are left out after the Withdrawn ones and before the Fixed ones,
-// and counted; without LeaveAsIs nothing says how to accept.
+// and counted; without Decisions nothing says how to accept.
 func TestRenderAccepted(t *testing.T) {
 	const n = 150
-	in := RenderInput{Target: lpTarget(lpSHA1), Round: 2, LeaveAsIs: true, Open: []Finding{{ID: "open", Severity: "P2", Title: "Open one", Path: "a.go", Line: 1}}}
+	in := RenderInput{Target: lpTarget(lpSHA1), Round: 2, Decisions: &Decisions{}, Open: []Finding{{ID: "open", Severity: "P2", Title: "Open one", Path: "a.go", Line: 1}}}
 	for i := range n {
 		s := Settled{ID: "s", Severity: "P2", Title: "T", Path: "a.go", Line: i + 1, Reason: strings.Repeat("r", 200)}
 		in.Withdrawn, in.Fixed = append(in.Withdrawn, s), append(in.Fixed, s)
-		in.Accepted = append(in.Accepted, AcceptedFinding{Finding: Finding{Severity: "P1", Title: "T", Path: "a.go", Line: i + 1},
+		in.Decisions.Accepted = append(in.Decisions.Accepted, AcceptedFinding{Finding: Finding{Severity: "P1", Title: "T", Path: "a.go", Line: i + 1},
 			Acceptance: Acceptance{Login: "octocat", Reason: strings.Repeat("r", 1000)}})
 	}
 	body := Render(in).Body
@@ -756,11 +756,11 @@ func TestRenderAccepted(t *testing.T) {
 			t.Errorf("the body lacks %q", want)
 		}
 	}
-	in.LeaveAsIs = false
+	in.Decisions = nil
 	if strings.Contains(Render(in).Body, acceptSign) {
 		t.Error("the Review says how to accept, though the caller reads no acceptances")
 	}
-	in.LeaveAsIs, in.Open[0].Severity = true, "P0"
+	in.Decisions, in.Open[0].Severity = &Decisions{}, "P0"
 	if strings.Contains(Render(in).Body, acceptSign) {
 		t.Error("the Review says how to accept, though only a P0 is open")
 	}

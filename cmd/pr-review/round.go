@@ -106,7 +106,7 @@ type rounds struct {
 func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int)) upshot {
 	cfg, observe := r.replay, r.replay.Observe
 	cfg.Round = max(r.number, 1)
-	var plan review.PostPlan
+	plan := review.PostPlan{Decisions: &review.Decisions{}} // of a first Round
 	if r.post {
 		var err error
 		if plan, err = r.poster.Plan(ctx, t); err != nil {
@@ -138,12 +138,11 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 		default:
 			plan, cfg.Round = next, next.Round
 			r.warn(plan.Warnings)
-			fmt.Fprintf(r.stdout, "round     %d: %d earlier findings to recheck, %d accepted\n", plan.Round, len(plan.Prior), len(plan.Accepted))
+			fmt.Fprintf(r.stdout, "round     %d: %d earlier findings to recheck, %d accepted\n", plan.Round, len(plan.Prior), len(plan.Decisions.Accepted))
 		}
 	}
 
-	cfg.Prior, cfg.Withdrawn = plan.Prior, plan.Withdrawn
-	cfg.Accepted, cfg.Refused, cfg.Unanswered = plan.Accepted, plan.Refused, plan.Unanswered
+	cfg.Prior, cfg.Withdrawn, cfg.Decisions = plan.Prior, plan.Withdrawn, plan.Decisions
 	started := 0
 	cfg.Starts = func() {
 		started = cfg.Round

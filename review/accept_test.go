@@ -129,7 +129,7 @@ func TestDecideCombinations(t *testing.T) {
 							d.Open = []Finding{f}
 						}
 
-						got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+						open, got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
 
 						signed := form.is && author == "person" && state != "deleted"
 						asks := signed && severity != "P0" && state != "recorded"
@@ -146,10 +146,10 @@ func TestDecideCombinations(t *testing.T) {
 						}
 						outcome := "open"
 						switch {
-						case len(got.Accepted) == 1 && len(got.Open) == 0 && len(got.Refused) == 0:
+						case len(got.Accepted) == 1 && len(open) == 0 && len(got.Refused) == 0:
 							outcome = "accepted: " + got.Accepted[0].Acceptance.Reason
-						case len(got.Open) != 1 || got.Open[0].FirstRound != 1 || len(got.Accepted) != 0:
-							outcome = fmt.Sprintf("%+v", got)
+						case len(open) != 1 || open[0].FirstRound != 1 || len(got.Accepted) != 0:
+							outcome = fmt.Sprintf("%+v, open %+v", got, open)
 						case len(got.Refused) == 1:
 							outcome = "refused: " + string(got.Refused[0].Why)
 						}
@@ -220,7 +220,7 @@ func TestDecideNewestThatCounts(t *testing.T) {
 	for i := range 12 { // more than a recheck reads
 		d.Comments = append(d.Comments, say(int64(40+i), 10, "octocat", "User", "chat"))
 	}
-	got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+	_, got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
 	if err != nil || len(got.Accepted) != 2 || got.Accepted[0].Acceptance.Reason != "second" || got.Accepted[1].Acceptance.Reason != "this one too" {
 		t.Fatalf("%+v, %v; want both accepted, the first for the second reason", got, err)
 	}
@@ -244,8 +244,8 @@ func TestDecideReadsTheThreadOfTheFindingsOwnRound(t *testing.T) {
 	noThread := d
 	noThread.Comments = []ThreadComment{d.Comments[0], d.Comments[2]}
 	for _, d := range []Discussion{d, noThread} {
-		got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
-		if err != nil || len(got.Open) != 1 || len(got.Unanswered) != 0 || len(g.asked) != 0 {
+		open, got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+		if err != nil || len(open) != 1 || len(got.Unanswered) != 0 || len(g.asked) != 0 {
 			t.Errorf("%+v, %v, asked about %v; want it open, as the reply is in an older thread", got, err, g.asked)
 		}
 	}
@@ -293,7 +293,7 @@ func TestDecideInTheConversation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := &talk{permission: "write", conversation: []ThreadComment{{ID: 50, Author: "octocat", AuthorType: "User", Body: c.body}}}
 			d := Discussion{Open: fs, Reviews: map[int64]int{100: 1}, Comments: []ThreadComment{root}, Login: "me"}
-			got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+			open, got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -306,8 +306,8 @@ func TestDecideInTheConversation(t *testing.T) {
 				t.Errorf("unanswered = %+v, want none: there is no thread", got.Unanswered)
 			}
 			// It stays without a question while the comment is the same.
-			g.asked, d.Open, d.Accepted = nil, got.Open, got.Accepted
-			again, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+			g.asked, d.Open, d.Accepted = nil, open, got.Accepted
+			_, again, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
 			if err != nil || len(again.Accepted) != len(got.Accepted) || len(g.asked) != 0 {
 				t.Errorf("again: %d accepted, asked about %v, %v", len(again.Accepted), g.asked, err)
 			}
@@ -315,7 +315,7 @@ func TestDecideInTheConversation(t *testing.T) {
 	}
 	t.Run("a Bot", func(t *testing.T) {
 		g := &talk{permission: "write", conversation: []ThreadComment{{ID: 50, Author: "x[bot]", AuthorType: "Bot", Body: line(0) + sign}}}
-		got, err := g.publisher(t).Decide(context.Background(), talkTarget, Discussion{Open: fs[:1], Login: "me"})
+		_, got, err := g.publisher(t).Decide(context.Background(), talkTarget, Discussion{Open: fs[:1], Login: "me"})
 		if err != nil || len(got.Accepted)+len(got.Refused)+len(g.asked) != 0 {
 			t.Errorf("%+v, %v", got, err)
 		}

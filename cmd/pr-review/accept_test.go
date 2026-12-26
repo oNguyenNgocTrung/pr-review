@@ -480,7 +480,7 @@ func TestRecordFromBeforeAcceptances(t *testing.T) {
 	f.hunts(t, nil, rechecked("open", "still"))
 	f.round(t) // saves the result of Round 2
 	strip("*-r2.json", func(v map[string]any) {
-		for _, k := range []string{"Accepted", "Refused", "Answers", "LeaveAsIs"} {
+		for _, k := range []string{"Decisions", "Answers"} {
 			delete(v, k)
 		}
 	})
