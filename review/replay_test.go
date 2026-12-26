@@ -2315,11 +2315,17 @@ func TestReplayRechecksAtMostMaxRecheck(t *testing.T) {
 	for i := range MaxRecheck + 1 {
 		e.cfg.Prior = append(e.cfg.Prior, priorFinding(fmt.Sprintf("f%d", i), "P2", i+1))
 	}
-	setStages(t, huntOutcome()) // every recheck call fails
+	// Somebody wrote in the first thread and in that of the one past the limit.
+	e.cfg.Decisions = &Decisions{Unanswered: []UnansweredThread{{"f0", 10, 20}, {fmt.Sprintf("f%d", MaxRecheck), 11, 21}}}
+	dir := setStages(t, huntOutcome()) // every recheck call but the first fails
+	setRechecks(t, dir, recheckOutcome(Recheck{Status: "open", Reason: "still so"}))
 
 	res, err := Replay(context.Background(), e.cfg, e.target)
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
+	}
+	if len(res.Answers) != 1 || res.Answers[0].FindingID != "f0" {
+		t.Errorf("answers = %+v, want one, to the Finding rechecked", res.Answers)
 	}
 	n := 0
 	for _, c := range readCalls(t, e.record) {
