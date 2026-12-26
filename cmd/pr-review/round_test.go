@@ -130,9 +130,10 @@ func TestRunWithBuiltinPrompts(t *testing.T) {
 
 // pullRequest7 is what reviewable sets up.
 type pullRequest7 struct {
-	record    string     // of the calls to claude, see testutil.ReadCalls
-	mayPost   bool       // else a request that only -post makes fails the test
-	posted    []string   // the bodies
+	record    string   // of the calls to claude, see testutil.ReadCalls
+	mayPost   bool     // else a request that only -post makes fails the test
+	posted    []string // the bodies
+	postedAt  []time.Time
 	inline    []string   // the bodies of all inline comments posted
 	base      string     // the base commit GitHub gives
 	mu        sync.Mutex // held to read and write what changes while a command runs
@@ -176,9 +177,13 @@ type comment struct {
 	login, kind, body   string
 }
 
+// talkTime is when the comment with this id was written, or the Review posted
+// that took it.
+func talkTime(id int64) time.Time { return time.Date(2026, 1, 2, 0, 0, int(id), 0, time.UTC) }
+
 func (c comment) json() map[string]any {
 	v := map[string]any{"id": c.id, "body": c.body, "user": map[string]any{"login": c.login, "type": c.kind},
-		"created_at": time.Date(2026, 1, 2, 0, 0, int(c.id), 0, time.UTC)}
+		"created_at": talkTime(c.id)}
 	if c.review != 0 {
 		v["pull_request_review_id"] = c.review
 	}
@@ -341,7 +346,8 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 		case f.mayPost && what == "GET "+pull+"/reviews":
 			reviews := []any{}
 			for i, body := range f.reviews() {
-				reviews = append(reviews, map[string]any{"id": 5 + i, "body": body, "user": map[string]any{"login": "me", "type": "User"}})
+				reviews = append(reviews, map[string]any{"id": 5 + i, "body": body, "submitted_at": f.postedAt[i],
+					"user": map[string]any{"login": "me", "type": "User"}})
 			}
 			v = reviews
 		case f.mayPost && what == "GET "+pull+"/comments":
@@ -401,7 +407,8 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 				w.WriteHeader(status)
 				return
 			}
-			f.posted = append(f.posted, b.Body)
+			f.lastID++
+			f.posted, f.postedAt = append(f.posted, b.Body), append(f.postedAt, talkTime(f.lastID))
 			for _, c := range b.Comments {
 				f.inline = append(f.inline, c.Body)
 				f.add(&f.comments, comment{review: int64(4 + len(f.posted)), login: "me", kind: "User", body: c.Body})

@@ -560,6 +560,21 @@ func TestAnswerForAFindingFoundAgain(t *testing.T) {
 		t.Fatalf("%d answers, want 1", len(f.replied))
 	}
 	wants(t, "answer", f.replied[0].body, "**Round 2: still open.** The recheck took it for fixed, but this Round found it again.\n")
+
+	// The Finding has a thread of its own now, but the answer is in the old one,
+	// where a person who reads it goes on.
+	f.replies(0, "octocat", "Left as is: fine")
+	f.hunts(t, nil)
+	_, posted, _ := f.round(t, "-post")
+	wants(t, "Review 3", posted, "No blocking issue found. Accepted: 1.", "left as is by `octocat`: fine")
+	if len(f.replied) != 2 || f.replied[1].replyTo != f.replied[0].replyTo {
+		t.Fatalf("answers %+v, want a second one in the same thread", f.replied)
+	}
+	wants(t, "answer", f.replied[1].body, "**Round 3: accepted.** Left as is by `octocat`: fine\n")
+	f.hunts(t, nil)
+	if f.round(t, "-post"); len(f.replied) != 2 {
+		t.Errorf("answers %+v, want no other", f.replied)
+	}
 }
 
 // The threads are read again before answering: what another run has answered

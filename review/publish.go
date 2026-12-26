@@ -32,6 +32,7 @@ type PostedReview struct {
 	CommitSHA  string
 	Author     string
 	AuthorType string
+	At         time.Time // when it was submitted
 }
 
 // ThreadComment is one inline review comment of a pull request, or one of its
@@ -101,7 +102,9 @@ type reviewJSON struct {
 	HTMLURL  string `json:"html_url"`
 	Body     string `json:"body"`
 	CommitID string `json:"commit_id"`
-	User     struct {
+	// SubmittedAt is null on a Review that is not submitted yet.
+	SubmittedAt time.Time `json:"submitted_at"`
+	User        struct {
 		Login string `json:"login"`
 		Type  string `json:"type"`
 	} `json:"user"`
@@ -109,7 +112,7 @@ type reviewJSON struct {
 
 func (r reviewJSON) posted() PostedReview {
 	return PostedReview{ID: r.ID, URL: r.HTMLURL, Body: r.Body, CommitSHA: r.CommitID, Author: r.User.Login,
-		AuthorType: r.User.Type}
+		AuthorType: r.User.Type, At: r.SubmittedAt.UTC()}
 }
 
 // Login returns the login of the user the token belongs to. A GitHub

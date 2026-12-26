@@ -94,7 +94,7 @@ func TestCreateReviewUnprocessable(t *testing.T) {
 }
 
 func TestReviews(t *testing.T) {
-	srv := pubServer(t, 200, `[{"id":1,"html_url":"u1","body":"b1","commit_id":"c1","user":{"login":"pr-review[bot]","type":"Bot"}},{"id":2,"html_url":"u2","body":"b2","commit_id":"c2","user":{"login":"dev","type":"User"}}]`,
+	srv := pubServer(t, 200, `[{"id":1,"html_url":"u1","body":"b1","commit_id":"c1","submitted_at":"2026-12-01T10:00:00Z","user":{"login":"pr-review[bot]","type":"Bot"}},{"id":2,"html_url":"u2","body":"b2","commit_id":"c2","submitted_at":null,"user":{"login":"dev","type":"User"}}]`,
 		func(r *http.Request, _ map[string]any) {
 			wantEq(t, "method", r.Method, "GET")
 			wantEq(t, "path", r.URL.Path, "/repos/o/r/pulls/7/reviews")
@@ -105,7 +105,10 @@ func TestReviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []PostedReview{{1, "u1", "b1", "c1", "pr-review[bot]", "Bot"}, {2, "u2", "b2", "c2", "dev", "User"}}
+	want := []PostedReview{
+		{ID: 1, URL: "u1", Body: "b1", CommitSHA: "c1", Author: "pr-review[bot]", AuthorType: "Bot", At: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)},
+		{ID: 2, URL: "u2", Body: "b2", CommitSHA: "c2", Author: "dev", AuthorType: "User"},
+	}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

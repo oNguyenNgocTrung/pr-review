@@ -10,25 +10,42 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-// talk is a fake GitHub with what decide reads and PostAnswers writes.
+// talk is a fake GitHub with what Previous reads. Its Reviews are 100, of second
+// 1, and 300, of second 20; a comment is of the second that is its id (see at).
 type talk struct {
 	permission   string // of everybody
 	status       int    // the answer to a read of a permission instead, when set
 	rateLimited  bool   // with the header of a rate limit
+	cut          bool   // the connection ends without an answer to that read
 	asked        []string
+	comments     []ThreadComment // inline
 	conversation []ThreadComment
 	read         int // reads of the conversation
 }
 
+func at(second int64) time.Time { return time.Date(2026, 1, 2, 0, 0, int(second), 0, time.UTC) }
+
 func (g *talk) publisher(t *testing.T) Publisher {
 	t.Helper()
+	send := func(w http.ResponseWriter, cs []ThreadComment) {
+		out := []any{}
+		for _, c := range cs {
+			out = append(out, map[string]any{"id": c.ID, "pull_request_review_id": c.ReviewID, "in_reply_to_id": c.InReplyTo, "body": c.Body,
+				"created_at": at(c.ID), "user": map[string]any{"login": c.Author, "type": c.AuthorType}})
+		}
+		json.NewEncoder(w).Encode(out)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		login, isPermission := strings.CutPrefix(r.URL.Path, "/repos/acme/app/collaborators/")
 		switch {
 		case r.Method == "GET" && isPermission:
 			g.asked = append(g.asked, strings.TrimSuffix(login, "/permission"))
+			if g.cut {
+				panic(http.ErrAbortHandler)
+			}
 			if g.rateLimited {
 				w.Header().Set("X-RateLimit-Remaining", "0")
 			}
@@ -39,11 +56,11 @@ func (g *talk) publisher(t *testing.T) Publisher {
 			json.NewEncoder(w).Encode(map[string]any{"permission": g.permission, "role_name": "custom"})
 		case r.Method == "GET" && r.URL.Path == "/repos/acme/app/issues/7/comments":
 			g.read++
-			out := []any{}
-			for _, c := range g.conversation {
-				out = append(out, map[string]any{"id": c.ID, "body": c.Body, "user": map[string]any{"login": c.Author, "type": c.AuthorType}})
-			}
-			json.NewEncoder(w).Encode(out)
+			send(w, g.conversation)
+		case r.Method == "GET" && r.URL.Path == "/repos/acme/app/pulls/7/comments":
+			send(w, g.comments)
+		case r.Method == "GET" && r.URL.Path == "/repos/acme/app/pulls/7/reviews":
+			json.NewEncoder(w).Encode([]any{map[string]any{"id": 100, "submitted_at": at(1)}, map[string]any{"id": 300, "submitted_at": at(20)}})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
@@ -63,8 +80,8 @@ func raised(id, severity string) (Finding, ThreadComment) {
 }
 
 // TestDecideCombinations is the table of whether an acceptance counts: each
-// combination of severity, author, permission, form, and whether it is recorded,
-// still there or edited has the outcome that the rules here give, or a reason why
+// combination of severity, author, permission, form, place, and whether it is
+// recorded, still there or edited has the outcome that the rules here give, or a reason why
 // it cannot happen.
 func TestDecideCombinations(t *testing.T) {
 	forms := []struct {
@@ -81,7 +98,7 @@ func TestDecideCombinations(t *testing.T) {
 	permissions := []struct {
 		name, permission string
 		status           int
-		limited          bool
+		limited, cut     bool
 		why              Refusal
 		fails            bool
 	}{
@@ -93,83 +110,98 @@ func TestDecideCombinations(t *testing.T) {
 		{name: "404", status: 404, why: RefusedUnconfirmed},
 		{name: "rate limit", status: 403, limited: true, fails: true},
 		{name: "502", status: 502, fails: true},
+		{name: "no answer", cut: true, fails: true},
 	}
 	for _, severity := range []string{"P0", "P1", "P2"} {
 		for _, author := range []string{"person", "Bot", "own answer"} {
 			for _, perm := range permissions {
 				for _, form := range forms {
-					for _, state := range []string{"new", "recorded", "edited", "deleted"} {
-						name := strings.Join([]string{severity, author, perm.name, form.name, state}, "/")
-						// Only what counted once is recorded: the right form, by a
-						// person, on a P1 or a P2. An edited one had it before.
-						wasRecorded := state != "new"
-						if wasRecorded && (severity == "P0" || author != "person" || state == "recorded" && !form.is) {
-							continue
-						}
-						g := &talk{permission: perm.permission, status: perm.status, rateLimited: perm.limited}
-						f, root := raised("a", severity)
-						reply := ThreadComment{ID: 11, InReplyTo: 10, Author: "octocat", AuthorType: "User", Body: form.body}
-						switch author {
-						case "Bot":
-							reply.AuthorType = "Bot"
-						case "own answer":
-							reply.Author, reply.Body = "me", form.body+"\n\n<!-- pr-review:answer reply=5 -->\n"
-						}
-						d := discussion{reviews: map[int64]int{100: 1}, comments: []ThreadComment{root}, login: "me"}
-						if state != "deleted" {
-							d.comments = append(d.comments, reply)
-						}
-						if wasRecorded {
-							text := form.body
-							if state == "edited" {
-								text += " once"
+					for _, place := range []string{"thread", "conversation"} {
+						for _, state := range []string{"new", "recorded", "edited", "deleted"} {
+							name := strings.Join([]string{severity, author, perm.name, form.name, place, state}, "/")
+							// Only what counted once is recorded: the right form, by a
+							// person, on a P1 or a P2. An edited one had it before.
+							wasRecorded := state != "new"
+							if wasRecorded && (severity == "P0" || author != "person" || state == "recorded" && !form.is) {
+								continue
 							}
-							d.accepted = []AcceptedFinding{{Finding: f, Acceptance: Acceptance{Login: "octocat", Reason: "recorded", CommentID: 11, TextSHA256: textHash(text)}}}
-						} else {
-							d.open = []Finding{f}
-						}
-
-						open, got, err := g.publisher(t).decide(context.Background(), talkTarget, d)
-
-						signed := form.is && author == "person" && state != "deleted"
-						asks := signed && severity != "P0" && state != "recorded"
-						var gitHub *GitHubError
-						if fails := asks && perm.fails; fails {
-							if !errors.As(err, &gitHub) || !gitHub.CanPass() {
-								t.Errorf("%s: error %v, want one that can pass", name, err)
+							inTalk := place == "conversation"
+							if inTalk && author == "own answer" {
+								continue // it answers in threads only
 							}
-							continue
-						}
-						if err != nil {
-							t.Errorf("%s: %v", name, err)
-							continue
-						}
-						outcome := "open"
-						switch {
-						case len(got.Accepted) == 1 && len(open) == 0 && len(got.Refused) == 0:
-							outcome = "accepted: " + got.Accepted[0].Acceptance.Reason
-						case len(open) != 1 || open[0].FirstRound != 1 || len(got.Accepted) != 0:
-							outcome = fmt.Sprintf("%+v, open %+v", got, open)
-						case len(got.Refused) == 1:
-							outcome = "refused: " + string(got.Refused[0].Why)
-						}
-						want := "open"
-						switch {
-						case !signed:
-						case severity == "P0":
-							want = "refused: severity"
-						case state == "recorded":
-							want = "accepted: recorded"
-						case perm.why != "":
-							want = "refused: " + string(perm.why)
-						default:
-							want = "accepted: by design"
-						}
-						if outcome != want || (len(g.asked) == 1) != asks {
-							t.Errorf("%s: %s, asked about %v; want %s, asked %v", name, outcome, g.asked, want, asks)
-						}
-						if g.read != 0 {
-							t.Errorf("%s: read the conversation, though the Finding has a thread", name)
+							g := &talk{permission: perm.permission, status: perm.status, rateLimited: perm.limited, cut: perm.cut}
+							f, root := raised("a", severity)
+							d := discussion{reviews: map[int64]int{100: 1}, login: "me"}
+							comment := ThreadComment{ID: 11, InReplyTo: 10, Author: "octocat", AuthorType: "User", Body: form.body}
+							there := &d.comments
+							if inTalk {
+								comment.InReplyTo, comment.Body = 0, "> "+f.Title+"\n"+form.body
+								there = &g.conversation
+							} else {
+								d.comments = []ThreadComment{root}
+							}
+							switch author {
+							case "Bot":
+								comment.AuthorType = "Bot"
+							case "own answer":
+								comment.Author, comment.Body = "me", form.body+"\n\n<!-- pr-review:answer reply=5 -->\n"
+							}
+							if state != "deleted" {
+								*there = append(*there, comment)
+							}
+							if wasRecorded {
+								text := comment.Body
+								if state == "edited" {
+									text += " once"
+								}
+								d.accepted = []AcceptedFinding{{Finding: f, Acceptance: Acceptance{Login: "octocat", Reason: "recorded", CommentID: 11,
+									Conversation: inTalk, TextSHA256: textHash(text)}}}
+							} else {
+								d.open = []Finding{f}
+							}
+
+							open, got, err := g.publisher(t).decide(context.Background(), talkTarget, d)
+
+							signed := form.is && author == "person" && state != "deleted"
+							asks := signed && severity != "P0" && state != "recorded"
+							if asks && perm.fails {
+								var gitHub *GitHubError
+								if !errors.As(err, &gitHub) || !gitHub.CanPass() || !errors.Is(err, ErrAccessUnknown) {
+									t.Errorf("%s: error %v, want an ErrAccessUnknown that can pass", name, err)
+								}
+								continue
+							}
+							if err != nil {
+								t.Errorf("%s: %v", name, err)
+								continue
+							}
+							outcome := "open"
+							switch {
+							case len(got.Accepted) == 1 && len(open) == 0 && len(got.Refused) == 0:
+								outcome = "accepted: " + got.Accepted[0].Acceptance.Reason
+							case len(open) != 1 || open[0].FirstRound != 1 || len(got.Accepted) != 0:
+								outcome = fmt.Sprintf("%+v, open %+v", got, open)
+							case len(got.Refused) == 1:
+								outcome = "refused: " + string(got.Refused[0].Why)
+							}
+							want := "open"
+							switch {
+							case !signed:
+							case severity == "P0":
+								want = "refused: severity"
+							case state == "recorded":
+								want = "accepted: recorded"
+							case perm.why != "":
+								want = "refused: " + string(perm.why)
+							default:
+								want = "accepted: by design"
+							}
+							if outcome != want || (len(g.asked) == 1) != asks {
+								t.Errorf("%s: %s, asked about %v; want %s, asked %v", name, outcome, g.asked, want, asks)
+							}
+							if (g.read != 0) != inTalk {
+								t.Errorf("%s: %d reads of the conversation, which is read only for a Finding without a thread", name, g.read)
+							}
 						}
 					}
 				}
@@ -231,25 +263,95 @@ func TestDecideNewestThatCounts(t *testing.T) {
 }
 
 // What was said about a Finding that was fixed does not hold for the same one
-// found again later, which has a thread of its own.
-func TestDecideReadsTheThreadOfTheFindingsOwnRound(t *testing.T) {
-	g := &talk{permission: "write"}
+// found again later. What is written in the old thread after that does, and is
+// answered there.
+func TestDecideReadsAnOlderThreadFromTheFindingsOwnRoundOn(t *testing.T) {
 	f, root := raised("a", "P1")
 	f.FirstRound = 3
 	again := root
-	again.ID, again.ReviewID = 20, 300
-	d := discussion{open: []Finding{f}, reviews: map[int64]int{100: 1, 300: 3}, login: "me", comments: []ThreadComment{root, again,
-		{ID: 31, InReplyTo: 10, Author: "octocat", AuthorType: "User", Body: "Left as is: x"}}}
-	// The second time it was found outside the diff, so it has no thread now.
-	noThread := d
-	noThread.comments = []ThreadComment{d.comments[0], d.comments[2]}
-	for _, d := range []discussion{d, noThread} {
-		open, got, err := g.publisher(t).decide(context.Background(), talkTarget, d)
-		if err != nil || len(open) != 1 || len(got.Unanswered) != 0 || len(g.asked) != 0 {
-			t.Errorf("%+v, %v, asked about %v; want it open, as the reply is in an older thread", got, err, g.asked)
+	again.ID, again.ReviewID = 21, 300
+	for name, c := range map[string]struct {
+		id       string
+		reply    int64
+		noThread bool // the second time it was found outside the diff
+		accepted bool
+	}{
+		"before":                     {"a", 15, false, false},
+		"before, no thread now":      {"a", 15, true, false},
+		"after":                      {"a", 31, false, true},
+		"after, no thread now":       {"a", 31, true, true},
+		"another one that got an id": {"c2", 31, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := &talk{permission: "write"}
+			f, root, again := f, root, again
+			f.ID = c.id
+			root.Body, again.Body = inlineBody(f), inlineBody(f)
+			d := discussion{open: []Finding{f}, reviews: map[int64]int{100: 1, 300: 3}, login: "me", comments: []ThreadComment{root,
+				{ID: c.reply, InReplyTo: 10, Author: "octocat", AuthorType: "User", Body: "Left as is: x", At: at(c.reply)}}}
+			if !c.noThread {
+				d.comments = append(d.comments, again)
+			}
+			_, got, err := g.publisher(t).decide(context.Background(), talkTarget, d)
+			if err != nil || (len(got.Accepted) == 1) != c.accepted {
+				t.Fatalf("%+v, %v; want accepted: %v", got, err, c.accepted)
+			}
+			var want []UnansweredThread
+			if c.accepted {
+				want = []UnansweredThread{{c.id, 10, c.reply}}
+			}
+			if !slices.Equal(got.Unanswered, want) {
+				t.Errorf("unanswered = %+v, want %+v", got.Unanswered, want)
+			}
+		})
+	}
+}
+
+// The ids of a thread's comments and of those of the conversation are not of one
+// series: the time says which is newer.
+func TestDecideNewestOfBothPlaces(t *testing.T) {
+	f, root := raised("a", "P1")
+	f.FirstRound = 3
+	g := &talk{permission: "write", conversation: []ThreadComment{{ID: 40, Author: "octocat", AuthorType: "User", Body: "> " + f.Title + "\n\nLeft as is: newer"}}}
+	_, got, err := g.publisher(t).decide(context.Background(), talkTarget, discussion{open: []Finding{f}, reviews: map[int64]int{100: 1, 300: 3}, login: "me",
+		comments: []ThreadComment{root, {ID: 900, InReplyTo: 10, Author: "octocat", AuthorType: "User", Body: "Left as is: older", At: at(31)}}})
+	if err != nil || len(got.Accepted) != 1 || got.Accepted[0].Acceptance.Reason != "newer" {
+		t.Errorf("%+v, %v; want it accepted for the newer reason", got, err)
+	}
+}
+
+// A recorded acceptance is that of its own Finding, not of an open one with the
+// same id.
+func TestDecideRecordedForAnotherFinding(t *testing.T) {
+	f, root := raised("c2", "P1")
+	accepted := AcceptedFinding{Finding: f, Acceptance: Acceptance{Login: "octocat", Reason: "known", CommentID: 11, TextSHA256: textHash("Left as is: known")}}
+	other := f
+	other.Title, other.FirstRound = "Another", 3
+	d := discussion{open: []Finding{other}, accepted: []AcceptedFinding{accepted}, reviews: map[int64]int{100: 1, 300: 3}, login: "me",
+		comments: []ThreadComment{root, {ID: 11, InReplyTo: 10, Author: "octocat", AuthorType: "User", Body: "Left as is: known", At: at(11)}}}
+	open, got, err := (&talk{}).publisher(t).decide(context.Background(), talkTarget, d)
+	if err != nil || len(open) != 1 || open[0].Title != "Another" || len(got.Accepted) != 1 {
+		t.Errorf("open %+v, %+v, %v; want the other one open", open, got, err)
+	}
+}
+
+// A comment on the pull request stays there when the Finding it quotes is gone.
+// It says nothing about one that a later Round raises with the same title.
+func TestPreviousPassesOverAnOlderQuote(t *testing.T) {
+	const quote = "> 1. **P1** Unchecked error (`app/z.rb:9`, outside the diff)\n\nLeft as is: a placeholder"
+	later := Finding{ID: "unchecked-error", Severity: "P1", Title: "Unchecked error", Path: "app/z.rb", Line: 9, FirstRound: 3}
+	for name, c := range map[string]struct {
+		id       int64 // of the comment, and its second
+		review   int64
+		accepted int
+	}{"older": {15, 300, 0}, "newer": {30, 300, 1}, "a Review that GitHub does not list": {30, 301, 0}} {
+		g := &talk{permission: "write", conversation: []ThreadComment{{ID: c.id, Author: "octocat", AuthorType: "User", Body: quote}}}
+		got, err := g.publisher(t).Previous(context.Background(), talkTarget, "me", []PostedRound{
+			{ReviewID: c.review, Round: 3, Record: RoundRecord{Open: []Finding{later}}}, {ReviewID: 100, Round: 1}})
+		if err != nil || len(got.Decisions.Accepted) != c.accepted || len(got.Prior) != 1-c.accepted {
+			t.Errorf("%s: %+v, %v; want %d accepted", name, got, err, c.accepted)
 		}
 	}
-	wantEq(t, "reads of the conversation", g.read, 1)
 }
 
 // Findings outside the diff are accepted in the pull request's conversation, by
@@ -279,6 +381,8 @@ func TestDecideInTheConversation(t *testing.T) {
 		"the place is the whole number": {line(2) + sign, "[same-12]"},
 		"fits two, no place":            {"> Twice the same\n" + sign, "[]"},
 		"two in one quote":              {line(0) + line(3) + sign, "[]"},
+		"another file":                  {"> 1. **P1** Wrong page for @octocat & <b> (`app/z.rb:1`)\n" + sign, "[]"},
+		"another line of the file":      {"> 1. **P1** Wrong page for @octocat & <b> (`app/a.rb:9`)\n" + sign, "[page]"},
 		"a piece of a word":             {"> Wrong page for @octocats & <b>s\n" + sign, "[]"},
 		"no quote":                      {"Wrong page\n" + sign, "[]"},
 		"sign alone":                    {sign, "[]"},
@@ -315,7 +419,7 @@ func TestDecideInTheConversation(t *testing.T) {
 	}
 	t.Run("a Bot", func(t *testing.T) {
 		g := &talk{permission: "write", conversation: []ThreadComment{{ID: 50, Author: "x[bot]", AuthorType: "Bot", Body: line(0) + sign}}}
-		_, got, err := g.publisher(t).decide(context.Background(), talkTarget, discussion{open: fs[:1], login: "me"})
+		_, got, err := g.publisher(t).decide(context.Background(), talkTarget, discussion{open: fs[:1], reviews: map[int64]int{100: 1}, login: "me"})
 		if err != nil || len(got.Accepted)+len(got.Refused)+len(g.asked) != 0 {
 			t.Errorf("%+v, %v", got, err)
 		}
