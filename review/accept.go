@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -47,6 +46,9 @@ const (
 	RefusedSeverity    Refusal = "severity"      // only a P1 or a P2 can be accepted
 	RefusedNoWrite     Refusal = "no write"      // the person has no write access
 	RefusedUnconfirmed Refusal = "not confirmed" // GitHub does not say whether they have
+	// RefusedOtherSeverity: the Finding was a P0 or less severe when the
+	// acceptance was written, and was raised again since.
+	RefusedOtherSeverity Refusal = "other severity"
 )
 
 // RefusedAcceptance is an acceptance that does not count: the Finding stays open.
@@ -72,6 +74,8 @@ type discussion struct {
 	accepted []AcceptedFinding
 	// reviews has the Round of each of the Reviewer's Reviews, by its id.
 	reviews map[int64]int
+	// rounds are the Rounds posted, in their order (see raisings).
+	rounds []PostedRound
 	// comments are the pull request's inline comments (see ReviewComments).
 	comments []ThreadComment
 	// login is the token's user; "" for a GitHub App, which has none.
@@ -89,8 +93,8 @@ type Decisions struct {
 	// Unanswered are the threads to answer once the Round has settled their
 	// Findings, open and accepted ones.
 	Unanswered []UnansweredThread `json:",omitempty"`
-	// Late are answers of the last Round that GitHub did not take, about
-	// Findings that it settled.
+	// Late are answers of the last Round that GitHub did not take, in threads
+	// that are not in Unanswered.
 	Late []Answer `json:",omitempty"`
 }
 
@@ -144,9 +148,10 @@ func textHash(s string) string {
 // Round recorded for it counts without asking GitHub about that person again, as
 // long as the same comment is there with the same text.
 //
-// For a Finding whose own Review has no inline comment of it, the comments of
-// the pull request's conversation count too, each for the Finding that it quotes
-// (see quoted), when they are newer than that Review; only then are they read.
+// For a Finding that a Review raised without an inline comment (see raisings),
+// the comments of the pull request's conversation count too, each for the
+// Finding that it quotes (see quoted), when they were written after that Review
+// and before one that gave it a thread; only then are they read.
 //
 // Each person is asked about once. An answer that GitHub refuses makes the
 // acceptance count for nothing; any other error is returned, that of such a
@@ -159,6 +164,10 @@ func (p Publisher) decide(ctx context.Context, t Target, d discussion) (open []F
 	for _, a := range d.accepted {
 		tracked = append(tracked, a.Finding)
 	}
+	raised := make([][]raising, len(tracked))
+	for i, f := range tracked {
+		raised[i] = raisings(f, d)
+	}
 	// recorded is the acceptance that the last Round recorded for tracked[i]. An
 	// open Finding has none, also when it has the id of an accepted one.
 	recorded := func(i int) (Acceptance, bool) {
@@ -169,7 +178,7 @@ func (p Publisher) decide(ctx context.Context, t Target, d discussion) (open []F
 	}
 	alone := func(i int) bool {
 		was, _ := recorded(i)
-		return ownRoot(tracked[i], d) == 0 || was.Conversation
+		return was.Conversation || slices.ContainsFunc(raised[i], func(r raising) bool { return r.root == 0 })
 	}
 	var conversation []ThreadComment
 	posted := map[int]time.Time{} // when the Review of a Round was, by its number
@@ -191,17 +200,29 @@ func (p Publisher) decide(ctx context.Context, t Target, d discussion) (open []F
 		}
 		break
 	}
-	// after is whether c was written when the Review that raised f was there.
-	after := func(c ThreadComment, f Finding) bool {
-		at := posted[f.FirstRound]
-		return !at.IsZero() && c.At.After(at)
+	// at is the last raising of tracked[i] that was there when c was written; ok is
+	// false when there was none.
+	at := func(c ThreadComment, i int, conversation bool) (last raising, ok bool) {
+		for _, r := range raised[i] {
+			after := !posted[r.round].IsZero() && c.At.After(posted[r.round])
+			if r.root != 0 && !conversation {
+				after = c.ID > r.root // exact, where the time is in seconds
+			}
+			if after {
+				last, ok = r, true
+			}
+		}
+		return last, ok
 	}
-	inConversation := quoted(tracked, conversation, after)
+	inConversation := quoted(tracked, conversation, func(c ThreadComment, i int) bool {
+		_, ok := at(c, i, true)
+		return ok
+	})
 
 	refusals := map[string]Refusal{} // by login in lower case; "" counts
 	for i, f := range tracked {
 		var signs []sign
-		for _, th := range threadsOf(f, d, after) {
+		for _, th := range threadsOf(raised[i], d) {
 			for _, c := range th.replies {
 				if reason, ok := ParseAcceptance(c.Body); ok && c.AuthorType == "User" {
 					signs = append(signs, newSign(c, reason, false))
@@ -211,8 +232,10 @@ func (p Publisher) decide(ctx context.Context, t Target, d discussion) (open []F
 				out.Unanswered = append(out.Unanswered, UnansweredThread{FindingID: f.ID, ThreadID: th.root, ReplyID: last})
 			}
 		}
-		if ownRoot(f, d) == 0 {
-			signs = append(signs, inConversation[i]...)
+		for _, s := range inConversation[i] {
+			if r, _ := at(s.comment, i, true); r.root == 0 { // else it had a thread to write in
+				signs = append(signs, s)
+			}
 		}
 		// Ids tell the order of the comments of threads, and of those of the
 		// conversation, but not of one of each.
@@ -236,6 +259,12 @@ func (p Publisher) decide(ctx context.Context, t Target, d discussion) (open []F
 		for _, s := range signs {
 			if stands && s.CommentID == was.CommentID {
 				break
+			}
+			if r, _ := at(s.comment, i, s.Conversation); r.severity == "P0" || severityRank[f.Severity] < severityRank[r.severity] {
+				if refused == nil {
+					refused = &RefusedAcceptance{f.ID, s.Login, RefusedOtherSeverity}
+				}
+				continue
 			}
 			login := strings.ToLower(s.Login)
 			why, known := refusals[login]
@@ -319,39 +348,49 @@ func roots(f Finding, d discussion) map[int]int64 {
 	return out
 }
 
-// ownRoot is the inline comment of f in the Review that raised it, 0 when that
-// has none.
-func ownRoot(f Finding, d discussion) int64 { return roots(f, d)[f.FirstRound] }
+// raising is a Round whose Review raised a Finding, or raised it again.
+type raising struct {
+	round    int
+	severity string // the Finding's, from then on
+	root     int64  // its inline comment in that Review; 0 when it has none
+}
 
-// threadsOf finds the threads of f. The first is that of its inline comment in
-// the Review of its FirstRound. A Finding found again after it was fixed has one
-// in each Review that raised it: what was written in an older one before f was
-// raised again is about a problem that is gone, but what was written later (see
-// after) is about f. That is not so for an id that says nothing about the
-// problem (see madeUpID).
-func threadsOf(f Finding, d discussion, after func(ThreadComment, Finding) bool) []thread {
+// raisings are those of f since when it is open without a gap, the last being
+// that of its FirstRound. A Finding found again in the Round that rechecked it as
+// fixed was never gone: the record of the Round before has it. After a gap, a
+// Finding with the same id is another one.
+func raisings(f Finding, d discussion) []raising {
 	all := roots(f, d)
-	own := all[f.FirstRound]
-	var out []thread
-	if own != 0 {
-		out = append(out, threadFrom(own, d.comments, d.login))
-	}
-	if madeUpID(f.ID) {
-		return out
-	}
-	for _, round := range slices.Sorted(maps.Keys(all)) {
-		if round >= f.FirstRound {
+	out := []raising{{f.FirstRound, f.Severity, all[f.FirstRound]}}
+	for i := len(d.rounds) - 1; i >= 0; i-- {
+		last := out[0].round
+		if d.rounds[i].Round >= last {
+			continue
+		}
+		if d.rounds[i].Round != last-1 {
+			break // nothing is known of the Round before
+		}
+		before := slices.Clone(d.rounds[i].Record.Open)
+		for _, a := range d.rounds[i].Record.Accepted {
+			before = append(before, a.Finding)
+		}
+		j := slices.IndexFunc(before, func(b Finding) bool { return cleanID(b.ID) == cleanID(f.ID) })
+		if j < 0 {
 			break
 		}
-		th := threadFrom(all[round], d.comments, d.login)
-		th.replies = slices.DeleteFunc(th.replies, func(c ThreadComment) bool {
-			if own != 0 {
-				return c.ID < own
-			}
-			return !after(c, f)
-		})
-		if len(th.replies) > 0 {
-			out = append(out, th)
+		out = slices.Insert(out, 0, raising{before[j].FirstRound, before[j].Severity, all[before[j].FirstRound]})
+	}
+	return out
+}
+
+// threadsOf finds the threads of a Finding, the newest first: one for each
+// inline comment that raised it. Another of the same id is that of a Finding that
+// is gone, also when somebody writes there later.
+func threadsOf(raised []raising, d discussion) []thread {
+	var out []thread
+	for _, r := range slices.Backward(raised) {
+		if r.root != 0 {
+			out = append(out, threadFrom(r.root, d.comments, d.login))
 		}
 	}
 	return out
@@ -377,8 +416,9 @@ func threadFrom(root int64, comments []ThreadComment, login string) thread {
 // that shows the Finding, and the text after the quote being an acceptance. When
 // the quote fits several of fs, the one whose place it names is meant; when that
 // is not one either, none is. A comment may quote several Findings, each with an
-// acceptance of its own. It is for none that was raised after it was written.
-func quoted(fs []Finding, comments []ThreadComment, after func(ThreadComment, Finding) bool) map[int][]sign {
+// acceptance of its own. It is for none that was raised after it was written, as
+// after says of a comment and an index.
+func quoted(fs []Finding, comments []ThreadComment, after func(ThreadComment, int) bool) map[int][]sign {
 	out := map[int][]sign{}
 	for _, c := range comments {
 		if c.AuthorType != "User" {
@@ -391,7 +431,7 @@ func quoted(fs []Finding, comments []ThreadComment, after func(ThreadComment, Fi
 			}
 			var fits []int
 			for i, f := range fs {
-				if after(c, f) && q.shows(f) {
+				if after(c, i) && q.shows(f) {
 					fits = append(fits, i)
 				}
 			}

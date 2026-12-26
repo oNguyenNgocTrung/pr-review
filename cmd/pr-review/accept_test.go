@@ -672,6 +672,62 @@ func TestRefusalOfAFindingFoundAgain(t *testing.T) {
 	wants(t, "Review 2", posted, "Wrong page (`app/a.rb:1`). \"Left as is\" did not count: `stranger` has no write access to this repository.\n")
 }
 
+// A Finding that is fixed and found again in one Round was never gone: what was
+// written in its old thread and is not answered yet still waits.
+func TestRepliesToAFindingFoundAgainAreNotLost(t *testing.T) {
+	again := []problem{{"wrong-page", "P1", "Wrong page", 1}}
+	t.Run("the answer is refused", func(t *testing.T) {
+		f := discussed(t)
+		f.hunts(t, again)
+		f.round(t, "-post")
+		f.replies(0, "octocat", "Fixed.")
+		f.hunts(t, again, rechecked("fixed", "gone"))
+		f.answerStatus = http.StatusForbidden
+		out, _, _ := f.round(t, "-post")
+		wants(t, "output 2", out, "the next round does it")
+		f.answerStatus = 0
+		for range 2 {
+			f.hunts(t, nil, rechecked("open", "still so"))
+			f.round(t, "-post")
+			if len(f.replied) != 1 {
+				t.Fatalf("answers %+v, want 1", f.replied)
+			}
+		}
+		wants(t, "answer", f.replied[0].body, "**Round 3: still open.** still so")
+	})
+	for name, c := range map[string]struct {
+		before, after string // the severity of the Finding
+		login         string
+		want          string
+		asked         int
+	}{
+		"accepted during the Round":      {"P1", "P1", "octocat", "No blocking issue found. Accepted: 1.", 1},
+		"and less severe now":            {"P1", "P2", "octocat", "No blocking issue found. Accepted: 1.", 1},
+		"by one without write access":    {"P1", "P1", "stranger", "(open since round 2). \"Left as is\" did not count: `stranger` has no write access", 1},
+		"but more severe now":            {"P2", "P1", "octocat", "(open since round 2). \"Left as is\" did not count: it was written when the finding had another severity.", 0},
+		"but a P0 when that was written": {"P0", "P1", "octocat", "(open since round 2). \"Left as is\" did not count: it was written when the finding had another severity.", 0},
+		"but a P0 now":                   {"P1", "P0", "octocat", "(open since round 2). \"Left as is\" did not count: a P0 cannot be left as is.", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := discussed(t)
+			f.hunts(t, []problem{{"wrong-page", c.before, "Wrong page", 1}})
+			f.round(t, "-post")
+			f.hunts(t, []problem{{"wrong-page", c.after, "Wrong page", 1}}, rechecked("fixed", "gone"))
+			// GitHub gives the ids in the order of writing: this is before the Review.
+			f.waiting = func() {
+				f.add(&f.comments, comment{replyTo: f.comments[0].id, login: c.login, kind: "User", body: "Left as is: fine"})
+			}
+			f.round(t, "-post")
+			f.hunts(t, nil, rechecked("open", "still so"))
+			_, posted, _ := f.round(t, "-post")
+			wants(t, "Review 3", posted, c.want)
+			if len(f.asked) != c.asked || len(f.replied) != 1 {
+				t.Errorf("asked about %q, answers %+v; want %d and 1", f.asked, f.replied, c.asked)
+			}
+		})
+	}
+}
+
 // The threads are read again before answering: what another run has answered
 // meanwhile, and a reply deleted meanwhile, get no answer.
 func TestAnswerThatIsNoLongerDue(t *testing.T) {

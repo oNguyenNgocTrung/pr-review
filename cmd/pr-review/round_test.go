@@ -155,6 +155,8 @@ type pullRequest7 struct {
 	// onPost runs before the answer to a post, when set; ctx is that of the
 	// request, done once nobody waits for the answer.
 	onPost func(ctx context.Context)
+	// waiting runs once, before the next Review is taken, when set.
+	waiting func()
 	discussion
 }
 
@@ -406,6 +408,10 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 				f.mu.Unlock()
 				w.WriteHeader(status)
 				return
+			}
+			if f.waiting != nil {
+				f.waiting()
+				f.waiting = nil
 			}
 			f.lastID++
 			f.posted, f.postedAt = append(f.posted, b.Body), append(f.postedAt, talkTime(f.lastID))

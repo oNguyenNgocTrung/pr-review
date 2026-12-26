@@ -64,7 +64,7 @@ func (p Publisher) previous(ctx context.Context, t Target, login string, rounds 
 	open := slices.Clone(latest.Open)
 	if leaveAsIs {
 		late := out.Decisions.Late
-		open, *out.Decisions, err = p.decide(ctx, t, discussion{open: latest.Open, accepted: latest.Accepted, reviews: numbers, comments: comments, login: login})
+		open, *out.Decisions, err = p.decide(ctx, t, discussion{open: latest.Open, accepted: latest.Accepted, reviews: numbers, rounds: rounds, comments: comments, login: login})
 		if err != nil {
 			return Previous{}, err
 		}

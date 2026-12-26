@@ -1,6 +1,7 @@
 package review
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -262,10 +263,9 @@ func TestDecideNewestThatCounts(t *testing.T) {
 	}
 }
 
-// What was said about a Finding that was fixed does not hold for the same one
-// found again later. What is written in the old thread after that does, and is
-// answered there.
-func TestDecideReadsAnOlderThreadFromTheFindingsOwnRoundOn(t *testing.T) {
+// A Finding found again in a later Round than the one that found it fixed is a
+// new one: what is written in the old thread, whenever, is not about it.
+func TestDecideReadsNoThreadOfAFindingThatWasGone(t *testing.T) {
 	f, root := raised("a", "P1")
 	f.FirstRound = 3
 	again := root
@@ -278,8 +278,8 @@ func TestDecideReadsAnOlderThreadFromTheFindingsOwnRoundOn(t *testing.T) {
 	}{
 		"before":                     {"a", 15, false, false},
 		"before, no thread now":      {"a", 15, true, false},
-		"after":                      {"a", 31, false, true},
-		"after, no thread now":       {"a", 31, true, true},
+		"after":                      {"a", 31, false, false},
+		"after, no thread now":       {"a", 31, true, false},
 		"another one that got an id": {"c2", 31, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -304,6 +304,46 @@ func TestDecideReadsAnOlderThreadFromTheFindingsOwnRoundOn(t *testing.T) {
 				t.Errorf("unanswered = %+v, want %+v", got.Unanswered, want)
 			}
 		})
+	}
+}
+
+// A Finding that Round 2 found fixed and raised again was open all the time. A
+// comment on the pull request counts for it when it had no thread at that time,
+// also when it was written before the last Review.
+func TestPreviousReadsAQuoteFromBeforeTheFindingWasFoundAgain(t *testing.T) {
+	f, root := raised("a", "P1")
+	quote := "> " + f.Title + "\n\nLeft as is: fine"
+	now := f
+	thread := func(id, review int64) ThreadComment {
+		c := root
+		c.ID, c.ReviewID = id, review
+		return c
+	}
+	for name, c := range map[string]struct {
+		comment  int64
+		threads  []ThreadComment
+		first    RoundRecord
+		accepted bool
+		last     int // the number of the last Round, 2 when it is 0
+	}{
+		"no thread":                     {15, nil, RoundRecord{Open: []Finding{f}}, true, 0},
+		"a thread since":                {15, []ThreadComment{thread(21, 300)}, RoundRecord{Open: []Finding{f}}, true, 0},
+		"a thread since, written later": {30, []ThreadComment{thread(21, 300)}, RoundRecord{Open: []Finding{f}}, false, 0},
+		"a thread then":                 {15, []ThreadComment{thread(2, 100)}, RoundRecord{Open: []Finding{f}}, false, 0},
+		"a thread then, written later":  {30, []ThreadComment{thread(2, 100)}, RoundRecord{Open: []Finding{f}}, true, 0},
+		"its acceptance was deleted":    {15, nil, RoundRecord{Accepted: []AcceptedFinding{{Finding: f}}}, true, 0},
+		"it was gone in between":        {15, nil, RoundRecord{}, false, 0},
+		"the Round before is unknown":   {15, nil, RoundRecord{Open: []Finding{f}}, false, 3},
+		"before the Finding was raised": {1, nil, RoundRecord{Open: []Finding{f}}, false, 0},
+	} {
+		last := cmp.Or(c.last, 2)
+		now.FirstRound = last
+		g := &talk{permission: "write", comments: c.threads, conversation: []ThreadComment{{ID: c.comment, Author: "octocat", AuthorType: "User", Body: quote}}}
+		got, err := g.publisher(t).Previous(context.Background(), talkTarget, "me", []PostedRound{
+			{ReviewID: 100, Round: 1, Record: c.first}, {ReviewID: 300, Round: last, Record: RoundRecord{Open: []Finding{now}}}})
+		if err != nil || (len(got.Decisions.Accepted) == 1) != c.accepted {
+			t.Errorf("%s: %+v, %v; want accepted: %v", name, got.Decisions, err, c.accepted)
+		}
 	}
 }
 

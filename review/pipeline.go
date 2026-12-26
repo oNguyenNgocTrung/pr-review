@@ -362,13 +362,6 @@ func uniqueIDs(c []Candidate, tracked, settled []string) []string {
 	return ids
 }
 
-// madeUpID is whether id is one that uniqueIDs gives a Candidate without a
-// usable one: two Rounds may give the same to problems that have nothing in
-// common.
-func madeUpID(id string) bool { return madeUpIDRe.MatchString(id) }
-
-var madeUpIDRe = regexp.MustCompile(`^c[1-9][0-9]*(-[0-9]+)?$`)
-
 // madeFrom is whether uniqueIDs made id from that of a Candidate, base, because
 // another Finding had base. The hunt writes ids without a dot, so one of its own,
 // such as "http-404" beside "http", is not taken for such a one.
