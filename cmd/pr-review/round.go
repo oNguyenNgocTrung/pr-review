@@ -131,6 +131,10 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 		// The Round -post would run, so that its result can be read first.
 		next, err := r.poster.Plan(ctx, t)
 		switch {
+		case errors.Is(err, review.ErrAccessUnknown):
+			// A first Round instead could raise again, at a cost, what a person
+			// has settled.
+			return endedBy(err)
 		case err != nil:
 			fmt.Fprintf(r.stdout, "warning   reviewing as round 1, without earlier rounds: %v\n", err)
 		case next.Posted != nil:

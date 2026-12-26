@@ -201,7 +201,8 @@ func TestAcceptanceThatDoesNotCount(t *testing.T) {
 	}
 }
 
-// When GitHub cannot say now whether an acceptance counts, there is no Round.
+// When GitHub cannot say now whether an acceptance counts, there is no Round,
+// and without -post no first Round instead.
 func TestPermissionThatCannotBeReadNow(t *testing.T) {
 	f := discussed(t)
 	f.hunts(t, []problem{{"wrong-page", "P1", "Wrong page", 1}})
@@ -210,9 +211,12 @@ func TestPermissionThatCannotBeReadNow(t *testing.T) {
 	f.accessStatus = http.StatusBadGateway
 	f.push(t)
 	calls := len(testutil.ReadCalls(t, f.record))
-	code, out := command("run", pr7URL, "-post", "-quiet")
-	if code != 1 || len(f.posted) != 1 || len(testutil.ReadCalls(t, f.record)) != calls || !strings.Contains(out, "status 502") {
-		t.Errorf("code %d, %d Reviews; want an error and no Round:\n%s", code, len(f.posted), out)
+	for _, flags := range [][]string{{"-post"}, nil} {
+		code, out := command(append([]string{"run", pr7URL, "-quiet"}, flags...)...)
+		if code != 1 || len(f.posted) != 1 || len(testutil.ReadCalls(t, f.record)) != calls || !strings.Contains(out, "status 502") {
+			t.Errorf("%q: code %d, %d Reviews; want an error and no Round:\n%s", flags, code, len(f.posted), out)
+		}
+		lacks(t, "output", out, "reviewing as round 1")
 	}
 }
 
