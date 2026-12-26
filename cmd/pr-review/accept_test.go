@@ -216,6 +216,56 @@ func TestPermissionThatCannotBeReadNow(t *testing.T) {
 	}
 }
 
+// An id that a Round makes up is never that of an accepted Finding: what nobody
+// accepted stays open.
+func TestMadeUpIDIsNotThatOfAnAcceptedFinding(t *testing.T) {
+	for name, c := range map[string]struct {
+		first, second []problem
+		thread        int // of the accepted Finding
+		open          []review.Recheck
+	}{
+		"an id used twice": {
+			[]problem{{"race", "P1", "Known", 1}, {"race", "P1", "Also known", 1}},
+			[]problem{{"leak", "P1", "Leaks", 2}, {"leak", "P1", "Deletes every user", 2}}, 1,
+			[]review.Recheck{rechecked("open", "still")},
+		},
+		"no id": {[]problem{{"", "P1", "Known", 1}}, []problem{{"", "P1", "Deletes every user", 2}}, 0, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := discussed(t)
+			f.hunts(t, c.first)
+			f.round(t, "-post")
+			f.replies(c.thread, "octocat", "Left as is: known")
+			f.hunts(t, c.second, c.open...)
+			_, posted, _ := f.round(t, "-post")
+			wants(t, "Review 2", posted, "Accepted: 1.", "Merge Gate closed", "**P1** Deletes every user")
+			still := rechecked("open", "still")
+			f.hunts(t, nil, still, still, still)
+			_, posted, _ = f.round(t, "-post")
+			wants(t, "Review 3", posted, "Accepted: 1.", "Merge Gate closed", "Deletes every user (`app/a.rb:1`) (open since round 2)")
+		})
+	}
+}
+
+// What the hunt reports with the id of an accepted Finding is that one, unless
+// it is more severe: then it is another problem.
+func TestMoreSevereThanTheAcceptedFinding(t *testing.T) {
+	f := discussed(t)
+	f.hunts(t, []problem{{"unchecked-input", "P2", "Unchecked input", 1}})
+	f.round(t, "-post")
+	f.replies(0, "octocat", "Left as is: known")
+	f.hunts(t, []problem{{"unchecked-input", "P2", "Unchecked input", 1}})
+	out, posted, _ := f.round(t, "-post")
+	wants(t, "Review 2", posted, "No blocking issue found. Accepted: 1.")
+	wants(t, "output 2", out, ", 1 rejected,")
+	f.hunts(t, []problem{{"unchecked-input", "P0", "SQL injection", 1}})
+	_, posted, _ = f.round(t, "-post")
+	wants(t, "Review 3", posted, "Merge Gate closed: 1 P0", "**P0** SQL injection", "Accepted: 1.")
+	f.hunts(t, nil, rechecked("open", "still"))
+	_, posted, _ = f.round(t, "-post")
+	wants(t, "Review 4", posted, "**P0** SQL injection (`app/a.rb:1`) (open since round 3)", "Accepted: 1.", "Unchecked input (`app/a.rb:1`), left as is by `octocat`")
+}
+
 // Without -post an acceptance holds in the Review, and nothing is written on
 // GitHub: neither the answer, which the saved file shows, nor a Review.
 func TestAcceptedWithoutPost(t *testing.T) {

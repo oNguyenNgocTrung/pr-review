@@ -236,15 +236,19 @@ func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept [
 }
 
 // dropAccepted moves the Candidates with the id of an accepted Finding to
-// dropped. One at the same place with another id stays: the place of an accepted
-// Finding is not kept up to date, and the problem may be new.
+// dropped, but for one more severe than that Finding, which is another problem
+// (uniqueIDs gives it an id of its own). One at the same place with another id
+// stays too: the place of an accepted Finding is not kept up to date, and the
+// problem may be new.
 func dropAccepted(c []Candidate, dropped []Rejected, accepted []AcceptedFinding) (kept []Candidate, _ []Rejected) {
-	ids := map[string]bool{}
+	severity := map[string]string{} // of the accepted Finding, by its id
 	for _, a := range accepted {
-		ids[cleanID(a.ID)] = true
+		severity[cleanID(a.ID)] = a.Severity
 	}
 	for _, x := range c {
-		if !ids[cleanID(x.ID)] {
+		was, is := severity[cleanID(x.ID)]
+		rank, known := severityRank[x.Severity]
+		if !is || known && rank < severityRank[was] {
 			kept = append(kept, x)
 			continue
 		}

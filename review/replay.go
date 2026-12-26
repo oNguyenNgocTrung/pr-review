@@ -228,12 +228,14 @@ type ReplayResult struct {
 // earlier Round), .pr-review/prior.json is written, {"open": [...],
 // "withdrawn": [...]}, Findings without Replies, for the hunt call to leave
 // alone; a Finding just rechecked as fixed is not in it. Then the hunt call
-// returns Candidates; DropKnown removes those
-// already tracked (same as a previous Finding Carry kept open, or as one
-// withdrawn in this or an earlier Round) into Data.Rejected, and so does the id of one in cfg.Decisions.Accepted:
-// an accepted Finding is not rechecked, is named to the hunt call in prior.json
-// ("accepted", without who accepted it and why) and has no part in the Score,
-// the Merge Gate and Escalated. Each Candidate
+// returns Candidates; DropKnown removes those already tracked (same as a
+// previous Finding Carry kept open, or as one withdrawn in this or an earlier
+// Round) into Data.Rejected, and dropAccepted does the same with the id of one
+// in cfg.Decisions.Accepted, unless the Candidate is more severe. A Candidate
+// without an id of its own then gets one that no tracked Finding has (see
+// uniqueIDs). An accepted Finding is not rechecked, is named to the hunt call in
+// prior.json ("accepted", without who accepted it and why) and has no part in
+// the Score, the Merge Gate and Escalated. Each Candidate
 // to verify (see Order) is written to .pr-review/candidates/<n>.json, n from
 // 1, and gets its own verify call, whose prompt names only that file. In
 // each of the recheck and verify phases at most cfg.VerifyConcurrency
@@ -656,6 +658,14 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 
 	verifyStart := time.Now()
 	verify, over := Order(hunt.Candidates, MaxCandidates)
+	// Before the Round uses them: no new Finding may pass for one that is open,
+	// withdrawn or accepted.
+	candidates := append(slices.Clone(verify), over...)
+	tracked := slices.Concat(findingIDs(carried), settledIDs(allWithdrawn), acceptedIDs(decided.Accepted))
+	for i, id := range uniqueIDs(candidates, tracked, settledIDs(fixed)) {
+		candidates[i].ID = id
+	}
+	verify, over = candidates[:len(verify)], candidates[len(verify):]
 	if err := writeCandidates(ws, verify, language.Used); err != nil {
 		return ReplayResult{}, transcript, err
 	}
