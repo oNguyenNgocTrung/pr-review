@@ -48,11 +48,7 @@ func (p Publisher) previous(ctx context.Context, t Target, login string, rounds 
 	}
 	tracked := append(findingIDs(latest.Open), acceptedIDs(latest.Accepted)...)
 	if leaveAsIs {
-		for _, a := range latest.AnswersDue {
-			if !slices.Contains(tracked, a.FindingID) {
-				out.Decisions.Late = append(out.Decisions.Late, a)
-			}
-		}
+		out.Decisions.Late = latest.AnswersDue
 	}
 	if len(tracked) == 0 {
 		return out, nil
@@ -63,12 +59,17 @@ func (p Publisher) previous(ctx context.Context, t Target, login string, rounds 
 	}
 	open := slices.Clone(latest.Open)
 	if leaveAsIs {
-		late := out.Decisions.Late
 		open, *out.Decisions, err = p.decide(ctx, t, discussion{open: latest.Open, accepted: latest.Accepted, reviews: numbers, rounds: rounds, comments: comments, login: login})
 		if err != nil {
 			return Previous{}, err
 		}
-		out.Decisions.Late = late
+		// A thread that this Round answers gets no older answer beside that. One
+		// that it does not look at may still have a Finding with an open one's id.
+		for _, a := range latest.AnswersDue {
+			if !slices.ContainsFunc(out.Decisions.Unanswered, func(th UnansweredThread) bool { return th.ThreadID == a.ThreadID }) {
+				out.Decisions.Late = append(out.Decisions.Late, a)
+			}
+		}
 	} else {
 		for _, a := range latest.Accepted {
 			open = append(open, a.Finding)

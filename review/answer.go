@@ -67,16 +67,11 @@ type settledRound struct {
 	refused          []RefusedAcceptance
 }
 
-// answersDue are the late answers of d about Findings that are not open again,
-// then an Answer to each unanswered thread of d whose Finding the Round settled:
-// it was rechecked or is accepted. The others stay unanswered.
-func (r settledRound) answersDue(d Decisions, open []Finding) []Answer {
-	var out []Answer
-	for _, a := range d.Late {
-		if !slices.ContainsFunc(open, func(f Finding) bool { return f.ID == a.FindingID }) {
-			out = append(out, a)
-		}
-	}
+// answersDue are the late answers of d, then an Answer to each unanswered thread
+// of d whose Finding the Round settled: it was rechecked or is accepted. The
+// others stay unanswered.
+func (r settledRound) answersDue(d Decisions) []Answer {
+	out := slices.Clone(d.Late)
 	for _, th := range d.Unanswered {
 		if state, reason := r.outcome(th.FindingID); state != "" {
 			out = append(out, newAnswer(th, r.n, state, reason))

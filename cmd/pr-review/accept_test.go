@@ -728,6 +728,54 @@ func TestRepliesToAFindingFoundAgainAreNotLost(t *testing.T) {
 	}
 }
 
+// An answer that GitHub refused about a Finding that was fixed is posted, also
+// when a later Round raises another problem with its id.
+func TestLateAnswerWhenTheIDIsUsedAgain(t *testing.T) {
+	for _, id := range []string{"wrong-page", ""} { // "": both Rounds make up the same one
+		t.Run(id, func(t *testing.T) {
+			f := discussed(t)
+			f.hunts(t, []problem{{id, "P1", "Wrong page", 1}})
+			f.round(t, "-post")
+			f.replies(0, "octocat", "Fixed.")
+			f.hunts(t, nil, rechecked("fixed", "It prints 1."))
+			f.answerStatus = http.StatusForbidden
+			f.round(t, "-post")
+			f.answerStatus = 0
+			f.hunts(t, []problem{{id, "P1", "Another problem", 2}})
+			f.round(t, "-post")
+			// In the old thread, about the old problem: it does not settle the new one.
+			f.replies(0, "octocat", "Left as is: the old one is ok")
+			f.hunts(t, nil, rechecked("open", "still so"))
+			_, posted, _ := f.round(t, "-post")
+			wants(t, "Review 4", posted, "Merge Gate closed", "Another problem (`app/a.rb:1`) (open since round 3)")
+			if len(f.replied) != 1 {
+				t.Fatalf("answers %+v, want 1", f.replied)
+			}
+			wants(t, "answer", f.replied[0].body, "**Round 2: fixed.** It prints 1.")
+		})
+	}
+	t.Run("both threads wait", func(t *testing.T) {
+		f := discussed(t)
+		f.hunts(t, []problem{{"wrong-page", "P1", "Wrong page", 1}})
+		f.round(t, "-post")
+		f.replies(0, "octocat", "Fixed.")
+		f.hunts(t, nil, rechecked("fixed", "It prints 1."))
+		f.answerStatus = http.StatusForbidden
+		f.round(t, "-post")
+		f.hunts(t, []problem{{"wrong-page", "P1", "Another problem", 2}})
+		f.round(t, "-post")
+		f.answerStatus = 0
+		f.replies(1, "octocat", "Why?")
+		f.hunts(t, nil, rechecked("open", "still so"))
+		f.round(t, "-post")
+		if len(f.replied) != 2 || f.replied[0].replyTo == f.replied[1].replyTo {
+			t.Fatalf("answers %+v, want one in each thread", f.replied)
+		}
+		wants(t, "old thread", f.replied[0].body, "**Round 2: fixed.** It prints 1.")
+		wants(t, "new thread", f.replied[1].body, "**Round 4: still open.** still so")
+	})
+}
+
 // The threads are read again before answering: what another run has answered
 // meanwhile, and a reply deleted meanwhile, get no answer.
 func TestAnswerThatIsNoLongerDue(t *testing.T) {
