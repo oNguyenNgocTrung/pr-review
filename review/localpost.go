@@ -396,7 +396,7 @@ func (p LocalPoster) Post(ctx context.Context, plan PostPlan, res ReplayResult, 
 	// Written before posting: should GitHub's answer be lost, the next Plan
 	// finds the Review there and its record here. Without the Review on
 	// GitHub the record counts for nothing.
-	kept := postedRecord{Target: t, Round: n, Record: newRoundRecord(n, res)}
+	kept := postedRecord{Target: t, Round: n, Record: NewRoundRecord(n, res)}
 	kept.Record.Unanswered = answersDue(plan, res)
 	if err := p.writeRecord(kept); err != nil {
 		return PostedReview{}, err
@@ -407,7 +407,7 @@ func (p LocalPoster) Post(ctx context.Context, plan PostPlan, res ReplayResult, 
 		if nerr != nil {
 			p.warn("the Review lists no unreviewed files: " + nerr.Error())
 		}
-		rv, err = p.Pub.CreateReview(ctx, t, foldedReview(t, n, res, observe, notReviewed))
+		rv, err = p.Pub.CreateReview(ctx, t, FoldedReview(t, n, res, observe, notReviewed))
 	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -463,8 +463,8 @@ func (p LocalPoster) Answer(ctx context.Context, plan PostPlan, res ReplayResult
 	return posted
 }
 
-// newRoundRecord is what Round n with result res leaves for the next one.
-func newRoundRecord(n int, res ReplayResult) RoundRecord {
+// NewRoundRecord is what Round n with result res leaves for the next one.
+func NewRoundRecord(n int, res ReplayResult) RoundRecord {
 	open := slices.Clone(res.Open)
 	for i := range open {
 		if open[i].FirstRound == 0 {
@@ -475,9 +475,11 @@ func newRoundRecord(n int, res ReplayResult) RoundRecord {
 		GateOpen: res.GateOpen, Unverified: len(res.Unverified), Timing: res.Timing, Base: res.BaseRef}
 }
 
-// foldedReview renders Round n's Review again without inline comments, for
-// when GitHub refuses them: every Finding's details are in the body.
-func foldedReview(t Target, n int, res ReplayResult, observe bool, notReviewed []ChangedFile) Review {
+// FoldedReview renders the Review of Round n with result res again without
+// inline comments, for when GitHub refuses them (see ErrUnprocessable): every
+// Finding's details are in the body. observe is ReplayConfig.Observe, and
+// notReviewed the changed files that the Review says were not reviewed.
+func FoldedReview(t Target, n int, res ReplayResult, observe bool, notReviewed []ChangedFile) Review {
 	return Render(RenderInput{Target: t, Round: n, Data: res.Data, Open: res.Open, Unverified: res.Unverified,
 		Anchors: Anchors{}, Observe: observe, NotReviewed: notReviewed,
 		Elapsed: time.Duration(res.Timing.TotalMS) * time.Millisecond, Fixed: res.Fixed, Withdrawn: res.Withdrawn,
