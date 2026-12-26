@@ -124,7 +124,7 @@ func TestDecideCombinations(t *testing.T) {
 							if state == "edited" {
 								text += " once"
 							}
-							d.accepted = []AcceptedFinding{{Finding: f, Acceptance: Acceptance{Login: "octocat", Reason: "recorded", CommentID: 11, Text: textHash(text)}}}
+							d.accepted = []AcceptedFinding{{Finding: f, Acceptance: Acceptance{Login: "octocat", Reason: "recorded", CommentID: 11, TextSHA256: textHash(text)}}}
 						} else {
 							d.open = []Finding{f}
 						}

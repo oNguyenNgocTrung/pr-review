@@ -48,7 +48,7 @@ func (p Publisher) previous(ctx context.Context, t Target, login string, rounds 
 	}
 	tracked := append(findingIDs(latest.Open), acceptedIDs(latest.Accepted)...)
 	if leaveAsIs {
-		for _, a := range latest.Unanswered {
+		for _, a := range latest.AnswersDue {
 			if !slices.Contains(tracked, a.FindingID) {
 				out.Decisions.Late = append(out.Decisions.Late, a)
 			}

@@ -24,8 +24,8 @@ type RoundRecord struct {
 	Withdrawn []Settled `json:"withdrawn"`
 	// Accepted are the Findings left as is, by this Round or an earlier one.
 	Accepted []AcceptedFinding `json:"accepted,omitempty"`
-	// Unanswered are the answers of the Round that are not known to be posted.
-	Unanswered []Answer `json:"unanswered,omitempty"`
+	// AnswersDue are the answers of the Round that are not known to be posted.
+	AnswersDue []Answer `json:"answers_due,omitempty"`
 	Score      int      `json:"score"`
 	GateOpen   bool     `json:"gate_open"`
 	Unverified int      `json:"unverified"` // how many need a human check
@@ -432,7 +432,7 @@ func (p LocalPoster) Answer(ctx context.Context, plan PostPlan, res ReplayResult
 		err = json.Unmarshal(b, &kept)
 	}
 	if err == nil {
-		kept.Record.Unanswered = failed
+		kept.Record.AnswersDue = failed
 		err = p.writeRecord(kept)
 	}
 	if err != nil {
@@ -450,7 +450,7 @@ func NewRoundRecord(n int, res ReplayResult) RoundRecord {
 		}
 	}
 	return RoundRecord{Open: nonNil(open), Fixed: nonNil(res.Fixed), Withdrawn: nonNil(res.Withdrawn), Accepted: res.Decisions.value().Accepted,
-		Unanswered: res.Answers, Score: res.Score, GateOpen: res.GateOpen, Unverified: len(res.Unverified), Timing: res.Timing, Base: res.BaseRef}
+		AnswersDue: res.Answers, Score: res.Score, GateOpen: res.GateOpen, Unverified: len(res.Unverified), Timing: res.Timing, Base: res.BaseRef}
 }
 
 // FoldedReview renders the Review of Round n with result res again without

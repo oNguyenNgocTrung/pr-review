@@ -475,7 +475,7 @@ func TestRecordFromBeforeAcceptances(t *testing.T) {
 	strip("*-r1.posted.json", func(v map[string]any) {
 		record := v["record"].(map[string]any)
 		delete(record, "accepted")
-		delete(record, "unanswered")
+		delete(record, "answers_due")
 	})
 	f.hunts(t, nil, rechecked("open", "still"))
 	f.round(t) // saves the result of Round 2

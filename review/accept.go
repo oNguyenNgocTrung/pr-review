@@ -27,8 +27,8 @@ type Acceptance struct {
 	// when Conversation is set.
 	CommentID    int64 `json:"comment_id"`
 	Conversation bool  `json:"conversation,omitempty"`
-	// Text is the SHA-256 of the comment, to tell when it was edited.
-	Text string `json:"text"`
+	// TextSHA256 is that of the comment, in hex, to tell when it was edited.
+	TextSHA256 string `json:"text_sha256"`
 }
 
 // AcceptedFinding is a Finding that a person with write access decided to leave
@@ -127,7 +127,7 @@ type sign struct {
 }
 
 func newSign(c ThreadComment, reason string, conversation bool) sign {
-	return sign{c, Acceptance{Login: c.Author, Reason: reason, At: c.At, CommentID: c.ID, Conversation: conversation, Text: textHash(c.Body)}}
+	return sign{c, Acceptance{Login: c.Author, Reason: reason, At: c.At, CommentID: c.ID, Conversation: conversation, TextSHA256: textHash(c.Body)}}
 }
 
 func textHash(s string) string {
@@ -196,7 +196,7 @@ func (p Publisher) decide(ctx context.Context, t Target, d discussion) (open []F
 			if was.Conversation {
 				in = conversation
 			}
-			stands = slices.ContainsFunc(in, func(c ThreadComment) bool { return c.ID == was.CommentID && textHash(c.Body) == was.Text })
+			stands = slices.ContainsFunc(in, func(c ThreadComment) bool { return c.ID == was.CommentID && textHash(c.Body) == was.TextSHA256 })
 		}
 		var accepted *Acceptance
 		var refused *RefusedAcceptance
