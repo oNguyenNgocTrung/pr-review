@@ -60,6 +60,10 @@ type ReplayConfig struct {
 	// (see Threads); Withdrawn are those withdrawn in any earlier Round.
 	Prior     []PriorFinding
 	Withdrawn []Settled
+	// Decisions are what people decided about the other previous Findings and
+	// about those of Prior (see Publisher.Previous). nil says that the caller does
+	// not look for that; otherwise the Review tells how to leave a Finding as is.
+	Decisions *Decisions
 	// QueueMS is how long the Round waited before Replay was called, for a
 	// caller that queues Rounds; copied into Timing.QueueMS.
 	QueueMS int64
@@ -155,6 +159,12 @@ type ReplayResult struct {
 	Open []Finding
 	// Fixed and Withdrawn are the previous Findings this Round settled.
 	Fixed, Withdrawn []Settled
+	// Decisions are as given in ReplayConfig.
+	Decisions *Decisions `json:",omitempty"`
+	// Answers are all that is to be posted after the Review (see
+	// Publisher.PostAnswers): those of Decisions.Late, then one for each thread of
+	// Decisions.Unanswered whose Finding the Round settled.
+	Answers []Answer `json:",omitempty"`
 	// Notes say why a previous Finding was kept open without a recheck
 	// answer to go by (see Carry). Local output only.
 	Notes []string
@@ -217,9 +227,15 @@ type ReplayResult struct {
 // earlier Round), .pr-review/prior.json is written, {"open": [...],
 // "withdrawn": [...]}, Findings without Replies, for the hunt call to leave
 // alone; a Finding just rechecked as fixed is not in it. Then the hunt call
-// returns Candidates; DropKnown removes those
-// already tracked (same as a previous Finding Carry kept open, or as one
-// withdrawn in this or an earlier Round) into Data.Rejected. Each Candidate
+// returns Candidates; DropKnown removes those already tracked (same as a
+// previous Finding Carry kept open, or as one withdrawn in this or an earlier
+// Round) into Data.Rejected, and dropAccepted does the same with the id of one
+// in cfg.Decisions.Accepted, unless the Candidate is more severe than all that is
+// tracked under that id (see acceptedLimits); one that its verify call finds not
+// to be is moved to Data.Rejected then. A Candidate without an id of its own gets
+// one that no tracked Finding has (see uniqueIDs). An accepted Finding is not rechecked, is named to the hunt call in
+// prior.json ("accepted", without who accepted it and why) and has no part in
+// the Score, the Merge Gate and Escalated. Each Candidate
 // to verify (see Order) is written to .pr-review/candidates/<n>.json, n from
 // 1, and gets its own verify call, whose prompt names only that file. In
 // each of the recheck and verify phases at most cfg.VerifyConcurrency
@@ -497,6 +513,7 @@ type round struct {
 // set. transcript is the hunt call's Transcript once it exists.
 func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.Context, []string) error) (out ReplayResult, transcript string, err error) {
 	cfg, t, ws := r.cfg, r.t, r.ws
+	decided := cfg.Decisions.value()
 	prepareStart := time.Now()
 	endPrepare := startPhase(cfg.Progress, PhasePrepare, 0)
 	prepared, err := Prepare(ctx, ws, PrepareInput{
@@ -590,7 +607,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// What the hunt must leave alone: what is still tracked after the
 	// recheck, never a Finding just rechecked as fixed.
 	allWithdrawn := append(slices.Clone(cfg.Withdrawn), withdrawn...)
-	if err := writePriorJSON(ws, carried, allWithdrawn); err != nil {
+	if err := writePriorJSON(ws, carried, allWithdrawn, decided.Accepted); err != nil {
 		return ReplayResult{}, "", err
 	}
 
@@ -637,9 +654,23 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	var dropped []Rejected
 	hunt.Candidates, dropped = DropKnown(hunt.Candidates, known, allWithdrawn)
+	limitOf := acceptedLimits(decided.Accepted, carried, allWithdrawn)
+	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, limitOf)
 
 	verifyStart := time.Now()
 	verify, over := Order(hunt.Candidates, MaxCandidates)
+	// Before the Round uses them: no new Finding may pass for one that is open,
+	// withdrawn or accepted.
+	candidates := append(slices.Clone(verify), over...)
+	tracked := slices.Concat(findingIDs(carried), settledIDs(allWithdrawn), acceptedIDs(decided.Accepted))
+	limits := map[int]Settled{} // of those that passed dropAccepted by the hunt's severity
+	for i, id := range uniqueIDs(candidates, tracked, settledIDs(fixed)) {
+		if limit, is := limitOf(candidates[i].ID); is {
+			limits[i] = limit
+		}
+		candidates[i].ID = id
+	}
+	verify, over = candidates[:len(verify)], candidates[len(verify):]
 	if err := writeCandidates(ws, verify, language.Used); err != nil {
 		return ReplayResult{}, transcript, err
 	}
@@ -658,7 +689,16 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	verifyTime := r.verifyEnd.Sub(verifyStart)
 	r.endSave = startPhase(cfg.Progress, PhaseSave, 0)
 
-	data := Assemble(hunt, verify, verdicts, errs, over)
+	// The check has the last word on the severity. What it finds no more severe
+	// than the limit is what a person has left as is.
+	settledVerdicts := slices.Clone(verdicts)
+	for i, limit := range limits {
+		if i < len(verify) && errs[i] == nil && verdicts[i].Verdict == "confirmed" &&
+			(verdicts[i].Severity == "none" || !moreSevere(finalSeverity(verify[i], verdicts[i]), limit.Severity)) {
+			settledVerdicts[i] = Verdict{Verdict: "refuted", Reason: knownAs(limit)}
+		}
+	}
+	data := Assemble(hunt, verify, settledVerdicts, errs, over)
 	data.Rejected = append(data.Rejected, dropped...)
 	found, gateDropped := Gate(data, ws)
 	found, inSubmodule := contextFindings(found, prepared.Submodules, prepared.Companions)
@@ -668,6 +708,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	found, foundWarnings := placeLines(found, ws, anchors, positions)
 	warnings = append(warnings, foundWarnings...)
+	tookForFixed := fixed
 	fixed, notes = foundAgain(fixed, found, notes)
 	open := append(slices.Clone(carried), found...)
 	sortFindings(open)
@@ -686,7 +727,10 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	review := Render(RenderInput{Target: t, Round: r.n, Data: data, Open: open, Unverified: unverified,
 		DiffParts: len(prepared.DiffParts), UnreadParts: unreadParts,
 		Anchors: anchors, Observe: cfg.Observe, NotReviewed: notReviewed, Elapsed: time.Since(r.start),
-		Fixed: fixed, Withdrawn: withdrawn, Escalated: r.n >= 3 && !gateOpen})
+		Fixed: fixed, Withdrawn: withdrawn, Escalated: r.n >= 3 && !gateOpen,
+		Decisions: cfg.Decisions})
+	settled := settledRound{n: r.n, rechecked: recheck, answers: answers, errs: recheckErrs, tookForFixed: tookForFixed,
+		fixed: fixed, withdrawn: withdrawn, accepted: decided.Accepted, refused: decided.Refused}
 
 	stages := append(append([]Stage{huntStage}, recheckStages...), verifyStages...)
 	seen := map[string]bool{}
@@ -705,6 +749,8 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		Open:       nonNil(open),
 		Fixed:      nonNil(fixed),
 		Withdrawn:  nonNil(withdrawn),
+		Decisions:  cfg.Decisions,
+		Answers:    settled.answersDue(decided),
 		Notes:      nonNil(notes),
 		Unverified: nonNil(unverified),
 		Data:       data,
@@ -1011,8 +1057,8 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
-// writeReview writes the markdown (Review body, then each inline comment,
-// then the Timing, then the Stages) and the JSON of r under dir, as
+// writeReview writes the markdown (Review body, then each inline comment, then
+// each Answer, then the Timing, then the Stages) and the JSON of r under dir, as
 // <key>.md and <key>.json, and records both paths in r.
 func writeReview(dir, key string, r *ReplayResult) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1025,6 +1071,9 @@ func writeReview(dir, key string, r *ReplayResult) error {
 	md.WriteString(r.Review.Body)
 	for _, c := range r.Review.Comments {
 		fmt.Fprintf(&md, "\n### Inline: %s\n\n%s", location(c.Path, c.Line), c.Body)
+	}
+	for _, a := range r.Answers {
+		fmt.Fprintf(&md, "\n### Answer: %s\n\n%s", cleanLine(a.FindingID), a.Body)
 	}
 	fmt.Fprintf(&md, "\n### Timing\n\n%s\n", r.Timing)
 	md.WriteString("\n### Stages\n")

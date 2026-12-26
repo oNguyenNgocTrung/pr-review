@@ -2278,17 +2278,73 @@ func TestReplayNoPriorJSONInRoundOne(t *testing.T) {
 	}
 }
 
+// A new Finding has no id of another one that the Round knows. One that comes
+// without an id, or is more severe than the accepted Finding whose id it has, is
+// given one, before its verify call.
+func TestReplayGivesFreeIDs(t *testing.T) {
+	e := newReplayEnv(t)
+	e.cfg.Round = 2
+	e.cfg.Prior = []PriorFinding{priorFinding("c5", "P1", 1)}
+	e.cfg.Withdrawn = []Settled{{ID: "c4", Severity: "P2", Round: 1, Reason: "cached"}}
+	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "c3", Severity: "P1"}}, {Finding: Finding{ID: "input", Severity: "P2"}}}}
+	hunted := func(id, severity string) Candidate {
+		return Candidate{ID: id, Severity: severity, Kind: "bug", Title: "T", Path: "app/a.rb", Line: 2}
+	}
+	v := func(severity string) any {
+		c := confirmed("x", "puts 'a head'")
+		c.Severity = severity
+		return verdictOutcome(c)
+	}
+	// In the order of their severity: the numbers of the last four are 2 to 5.
+	dir := setStages(t, huntOutcome(hunted("input", "P0"), hunted("", "P1"), hunted("", "P1"), hunted("", "P1"), hunted("", "P1"),
+		hunted("input", "P2"), hunted("input", "a guess"), hunted("c3", "P1")), v("P0"), v("P1"), v("P1"), v("P1"), v("P1"))
+	setRechecks(t, dir, recheckOutcome(Recheck{Status: "fixed", Reason: "guard added", Path: "app/a.rb", Line: 1,
+		Evidence: []Evidence{{Path: "app/a.rb", Line: 2, Quote: "puts 'more'"}}}))
+	res, err := Replay(context.Background(), e.cfg, e.target)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if ids := findingIDs(res.Open); !slices.Equal(ids, []string{"input.2", "c2", "c3-2", "c4-2", "c5-2"}) || len(res.Fixed) != 1 || len(res.Data.Rejected) != 3 {
+		t.Errorf("open %q, %d fixed, rejected %+v", ids, len(res.Fixed), res.Data.Rejected)
+	}
+}
+
+// An id that only looks like one made from that of an accepted Finding is that of
+// another problem: it hides nothing.
+func TestReplayReportsWhatIsMoreSevereBesideASimilarID(t *testing.T) {
+	e := newReplayEnv(t)
+	e.cfg.Round = 2
+	e.cfg.Withdrawn = []Settled{{ID: "http-404", Severity: "P0", Round: 1, Reason: "cached"}, {ID: "http-2", Severity: "P0", Round: 1, Reason: "cached"}}
+	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "http", Severity: "P2"}}}}
+	v := confirmed("x", "puts 'a head'")
+	v.Severity = "P0"
+	setStages(t, huntOutcome(Candidate{ID: "http", Severity: "P0", Kind: "bug", Title: "T", Path: "app/a.rb", Line: 2}), verdictOutcome(v))
+	res, err := Replay(context.Background(), e.cfg, e.target)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if ids := findingIDs(res.Open); !slices.Equal(ids, []string{"http.2"}) {
+		t.Errorf("open %q, rejected %+v; want the P0", ids, res.Data.Rejected)
+	}
+}
+
 func TestReplayRechecksAtMostMaxRecheck(t *testing.T) {
 	e := newReplayEnv(t)
 	e.cfg.Round = 2
 	for i := range MaxRecheck + 1 {
 		e.cfg.Prior = append(e.cfg.Prior, priorFinding(fmt.Sprintf("f%d", i), "P2", i+1))
 	}
-	setStages(t, huntOutcome()) // every recheck call fails
+	// Somebody wrote in the first thread and in that of the one past the limit.
+	e.cfg.Decisions = &Decisions{Unanswered: []UnansweredThread{{"f0", 10, 20}, {fmt.Sprintf("f%d", MaxRecheck), 11, 21}}}
+	dir := setStages(t, huntOutcome()) // every recheck call but the first fails
+	setRechecks(t, dir, recheckOutcome(Recheck{Status: "open", Reason: "still so"}))
 
 	res, err := Replay(context.Background(), e.cfg, e.target)
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
+	}
+	if len(res.Answers) != 1 || res.Answers[0].FindingID != "f0" {
+		t.Errorf("answers = %+v, want one, to the Finding rechecked", res.Answers)
 	}
 	n := 0
 	for _, c := range readCalls(t, e.record) {

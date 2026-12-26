@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -250,7 +251,7 @@ func Order(c []Candidate, limit int) (verify, over []Candidate) {
 // it), gets the id "c<n>", n counting from 1 over verify then over.
 func Assemble(h Hunt, verify []Candidate, verdicts []Verdict, errs []error, over []Candidate) Data {
 	d := Data{Summary: h.Summary, Diagram: h.Diagram, PreExisting: h.PreExisting}
-	ids := uniqueIDs(append(slices.Clone(verify), over...))
+	ids := uniqueIDs(append(slices.Clone(verify), over...), nil, nil)
 	unverified := func(c Candidate, id, reason string) {
 		d.Unverified = append(d.Unverified, Unverified{ID: id, Severity: c.Severity, Title: c.Title,
 			Path: c.Path, Line: c.Line, Claim: c.Claim, Reason: reason})
@@ -323,25 +324,62 @@ func finalSeverity(c Candidate, v Verdict) string {
 
 // uniqueIDs returns each Candidate's id, cut to its first maxIDChars
 // characters, or "c<n>" (n from 1) when it is empty or taken by an earlier
-// Candidate ("c<n>-2" and so on if a Candidate already uses "c<n>"). Ids
-// are compared as the hidden marker shows them (after cleanID), so "a b"
-// and "a_b" count as the same id.
-func uniqueIDs(c []Candidate) []string {
-	ids := make([]string, len(c))
+// Candidate ("c<n>-2" and so on if a Candidate already uses "c<n>"). One that is
+// in tracked, the ids of other Findings, gets ".2" and so on at its end (see
+// madeFrom). An id "c<n>" is not in settled either, those of the Findings this
+// Round found to be fixed: a Candidate that has one of these otherwise is that
+// Finding, found again. Ids are compared as the hidden marker shows them (after
+// cleanID), so "a b" and "a_b" count as the same id.
+func uniqueIDs(c []Candidate, tracked, settled []string) []string {
+	taken, fixed := map[string]bool{}, map[string]bool{}
+	for _, id := range tracked {
+		taken[cleanID(id)] = true
+	}
+	for _, id := range settled {
+		fixed[cleanID(id)] = true
+	}
+	numbered := func(id, sign string, free func(string) bool) string {
+		x := id
+		for k := 2; !free(cleanID(x)); k++ {
+			end := fmt.Sprintf("%s%d", sign, k)
+			x = cutRunes(id, maxIDChars-len(end)) + end
+		}
+		return x
+	}
 	seen := map[string]bool{}
+	ids := make([]string, len(c))
 	for i, x := range c {
 		id := cutRunes(x.ID, maxIDChars)
-		if strings.TrimSpace(id) == "" || seen[cleanID(id)] {
-			id = fmt.Sprintf("c%d", i+1)
-			for k := 2; seen[id]; k++ {
-				id = fmt.Sprintf("c%d-%d", i+1, k)
-			}
+		switch {
+		case strings.TrimSpace(id) == "" || seen[cleanID(id)]:
+			id = numbered(fmt.Sprintf("c%d", i+1), "-", func(id string) bool { return !taken[id] && !fixed[id] })
+		case taken[cleanID(id)]:
+			id = numbered(id, ".", func(id string) bool { return !taken[id] })
 		}
-		seen[cleanID(id)] = true
+		seen[cleanID(id)], taken[cleanID(id)] = true, true
 		ids[i] = id
 	}
 	return ids
 }
+
+// madeFrom is whether uniqueIDs made id from that of a Candidate, base, because
+// another Finding had base. The hunt writes ids without a dot, so one of its own,
+// such as "http-404" beside "http", is not taken for such a one.
+func madeFrom(id, base string) bool {
+	id, base = cleanID(id), cleanID(base)
+	for stem := id; ; {
+		end := madeEndRe.FindString(stem)
+		if end == "" {
+			return false
+		}
+		stem = strings.TrimSuffix(stem, end)
+		if stem == cutRunes(base, maxIDChars-(len(id)-len(stem))) {
+			return true
+		}
+	}
+}
+
+var madeEndRe = regexp.MustCompile(`\.[0-9]+$`)
 
 // SeverityChange is a confirmed Candidate whose final severity differs from
 // the hunt's guess.
@@ -358,7 +396,7 @@ type SeverityChange struct {
 // worth reporting. Arguments are indexed as for Assemble; ids are the ones
 // Assemble gives.
 func SeverityChanges(verify []Candidate, verdicts []Verdict, errs []error) []SeverityChange {
-	ids := uniqueIDs(verify)
+	ids := uniqueIDs(verify, nil, nil)
 	var out []SeverityChange
 	for i, c := range verify {
 		if i >= len(verdicts) || (i < len(errs) && errs[i] != nil) || verdicts[i].Verdict != "confirmed" {

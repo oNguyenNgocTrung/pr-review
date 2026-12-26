@@ -402,9 +402,30 @@ func TestSeverityChanges(t *testing.T) {
 	}
 }
 
+func TestMadeFrom(t *testing.T) {
+	long := strings.Repeat("x", 70)
+	for _, c := range []struct {
+		id, base string
+		want     bool
+	}{
+		{"input.2", "input", true}, {"input.2.2", "input", true}, {"in put.3", "in_put", true}, {long[:62] + ".2", long, true},
+		{"input", "input", false}, {"input-2", "input", false}, {"input.x", "input", false}, {"input2.2", "input", false}, {long[:61] + ".2", long, false},
+	} {
+		if got := madeFrom(c.id, c.base); got != c.want {
+			t.Errorf("madeFrom(%q, %q) = %v", c.id, c.base, got)
+		}
+	}
+}
+
 func TestUniqueIDsCapped(t *testing.T) {
 	long := strings.Repeat("x", 12000)
-	ids := uniqueIDs([]Candidate{{ID: long}, {ID: long[:64] + "y"}, {ID: "short"}, {ID: strings.Repeat("é", 70)}})
+	// Ids of other Findings are taken; that of a fixed one is only for a
+	// Candidate that has it itself.
+	got := uniqueIDs([]Candidate{{ID: "a b"}, {ID: "gone"}, {}, {}, {}, {ID: long}}, []string{"a_b", "a_b.2", "c3", long[:64]}, []string{"c4", "gone"})
+	if want := []string{"a b.3", "gone", "c3-2", "c4-2", "c5", long[:62] + ".2"}; !slices.Equal(got, want) {
+		t.Errorf("ids = %q, want %q", got, want)
+	}
+	ids := uniqueIDs([]Candidate{{ID: long}, {ID: long[:64] + "y"}, {ID: "short"}, {ID: strings.Repeat("é", 70)}}, nil, nil)
 	if ids[0] != long[:64] {
 		t.Errorf("id 1 = %q (%d chars), want the first 64 characters", ids[0][:min(len(ids[0]), 70)], len(ids[0]))
 	}

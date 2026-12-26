@@ -27,9 +27,10 @@
 // commit it already reviewed gets nothing. A result saved by an earlier run of
 // the same commit is posted without calling Claude again, unless it was made
 // with another setting of the Review language or companions are given with
-// -companion or PR_REVIEW_COMPANIONS. Once a Round was posted from -out, a run
-// without -post and -round runs the same next Round -post would, to be read
-// first.
+// -companion or PR_REVIEW_COMPANIONS. After the Review it answers the replies
+// written in the threads of earlier Findings (see review.LocalPoster.Answer).
+// Once a Round was posted from -out, a run without -post and -round runs the
+// same next Round -post would, to be read first.
 //
 // -lang sets the Review language: auto (the language of the pull request's
 // title and description), or a language by name or code, such as Japanese or
@@ -157,7 +158,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	observe := fs.Bool("observe", false, "say in the Review that its Findings should not hold back a merge")
 	dirs := storageFlags(fs.FlagSet)
 	keep := fs.Bool("keep", false, "keep the Workspace after the Round")
-	post := fs.Bool("post", false, "post the Review on the pull request as the token's user")
+	post := fs.Bool("post", false, "post the Review, and answers to replies, on the pull request as the token's user")
 	lang := fs.String("lang", "", "Review `<language>`: auto, or a name or code such as Japanese or vi")
 	quiet := fs.Bool("quiet", false, "do not show on standard error what the Round is doing")
 	watching := fs.Bool("watch", false, "after the Round, wait for pushes and review each new head")
@@ -259,7 +260,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			Lang:              language,
 			Progress:          shown.observer(),
 		},
-		poster: review.LocalPoster{OutDir: dirs.out, Lang: language, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
+		poster: review.LocalPoster{OutDir: dirs.out, Lang: language, LeaveAsIs: true, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
 			BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}},
 		post:   *post,
 		stdout: stdout,
@@ -307,6 +308,11 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 	fmt.Fprintf(stdout, "gate      %s\n", gate)
 	fmt.Fprintf(stdout, "findings  %d open (P0 %d, P1 %d, P2 %d), %d rejected, %d inline\n",
 		len(res.Open), p0, p1, p2, len(res.Data.Rejected), len(res.Review.Comments))
+	accepted := 0
+	if res.Decisions != nil {
+		accepted = len(res.Decisions.Accepted)
+	}
+	fmt.Fprintf(stdout, "accepted  %d left as is\n", accepted)
 	fmt.Fprintf(stdout, "unverified %d need a human check\n", len(res.Unverified))
 	failed, rechecks := 0, 0
 	for _, st := range res.Stages {

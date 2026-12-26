@@ -734,3 +734,34 @@ func TestFitBodyKeepsEscalated(t *testing.T) {
 		t.Errorf("fitBody order: %q", out)
 	}
 }
+
+// Accepted lines are left out after the Withdrawn ones and before the Fixed ones,
+// and counted; without Decisions nothing says how to accept.
+func TestRenderAccepted(t *testing.T) {
+	const n = 150
+	in := RenderInput{Target: lpTarget(lpSHA1), Round: 2, Decisions: &Decisions{}, Open: []Finding{{ID: "open", Severity: "P2", Title: "Open one", Path: "a.go", Line: 1}}}
+	for i := range n {
+		s := Settled{ID: "s", Severity: "P2", Title: "T", Path: "a.go", Line: i + 1, Reason: strings.Repeat("r", 200)}
+		in.Withdrawn, in.Fixed = append(in.Withdrawn, s), append(in.Fixed, s)
+		in.Decisions.Accepted = append(in.Decisions.Accepted, AcceptedFinding{Finding: Finding{Severity: "P1", Title: "T", Path: "a.go", Line: i + 1},
+			Acceptance: Acceptance{Login: "octocat", Reason: strings.Repeat("r", 1000)}})
+	}
+	body := Render(in).Body
+	accepted, fixed := strings.Count(body, ", left as is by `octocat`: "), strings.Count(body, "\n- **P2** T")
+	if len(body) > maxBodyBytes || strings.Contains(body, "## Withdrawn") || accepted == 0 || accepted == n || fixed != n {
+		t.Errorf("%d bytes, %d Accepted lines and %d Fixed ones; want some, all, and no Withdrawn", len(body), accepted, fixed)
+	}
+	for _, want := range []string{" Accepted: 150.", fmt.Sprintf("Truncated: %d items not shown.", 2*n-accepted), leaveAsIsNote} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the body lacks %q", want)
+		}
+	}
+	in.Decisions = nil
+	if strings.Contains(Render(in).Body, acceptSign) {
+		t.Error("the Review says how to accept, though the caller reads no acceptances")
+	}
+	in.Decisions, in.Open[0].Severity = &Decisions{}, "P0"
+	if strings.Contains(Render(in).Body, acceptSign) {
+		t.Error("the Review says how to accept, though only a P0 is open")
+	}
+}
