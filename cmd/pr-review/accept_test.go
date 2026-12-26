@@ -577,6 +577,18 @@ func TestAnswerForAFindingFoundAgain(t *testing.T) {
 	}
 }
 
+// A Finding found again in the Round that rechecked it as fixed says on its line
+// why its acceptance did not count, as one that was only rechecked does.
+func TestRefusalOfAFindingFoundAgain(t *testing.T) {
+	f := discussed(t)
+	f.hunts(t, []problem{{"wrong-page", "P1", "Wrong page", 1}})
+	f.round(t, "-post")
+	f.replies(0, "stranger", "Left as is: I say so")
+	f.hunts(t, []problem{{"wrong-page", "P1", "Wrong page", 1}}, rechecked("fixed", "gone"))
+	_, posted, _ := f.round(t, "-post")
+	wants(t, "Review 2", posted, "Wrong page (`app/a.rb:1`). \"Left as is\" did not count: `stranger` has no write access to this repository.\n")
+}
+
 // The threads are read again before answering: what another run has answered
 // meanwhile, and a reply deleted meanwhile, get no answer.
 func TestAnswerThatIsNoLongerDue(t *testing.T) {

@@ -350,9 +350,6 @@ func Render(in RenderInput) Review {
 			// Carried: its thread, or its details, are in the Review of the
 			// Round that raised it.
 			e.line = fmt.Sprintf("\n%d. **%s** %s (%s) (open since round %d)", i+1, sev(f.Severity), shortTitle(f.Title), loc, f.FirstRound)
-			if why := refusalText(decided.Refused, f.ID); why != "" {
-				e.line += ". " + why
-			}
 		case in.Anchors.Has(f.Path, f.Line):
 			e.line = fmt.Sprintf("\n%d. **%s** %s (%s)", i+1, sev(f.Severity), shortTitle(f.Title), loc)
 			comments = append(comments, Inline{Path: f.Path, Line: f.Line, Body: inlineBody(f)})
@@ -360,6 +357,9 @@ func Render(in RenderInput) Review {
 			e.line = fmt.Sprintf("\n%d. **%s** %s (%s, outside the diff)", i+1, sev(f.Severity), shortTitle(f.Title), loc)
 			e.detail = fmt.Sprintf("\n   **Problem:** %s\n   **What breaks:** %s\n   **Fix:** %s",
 				cleanLine(f.Problem), cleanLine(f.Breaks), cleanLine(f.Fix))
+		}
+		if why := refusalText(decided.Refused, f.ID); why != "" {
+			e.line += ". " + why
 		}
 		b.findings = append(b.findings, e)
 	}
