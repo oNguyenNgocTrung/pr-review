@@ -71,7 +71,7 @@ No script logs in for you. Do this once on each machine:
    gh auth login
    ```
 
-   Or set `GH_TOKEN` to a token. Without it, a `GITHUB_TOKEN` in your environment comes before the login, because `gh` prefers it; `doctor` names the one in use. The token must be able to read the repository's code and pull requests and, to post, to write to pull requests. A posted Review appears under the name of this account. Only repositories on github.com are supported.
+   Or set `GH_TOKEN` to a token. Without it, a `GITHUB_TOKEN` in your environment comes before the login, because `gh` prefers it; `doctor` names the one in use. The token must be able to read the repository's code and pull requests and, to post, to write to pull requests. For somebody to [leave a Finding as is](#leave-a-finding-as-is), it also needs push access to the repository: without it, GitHub does not say who has write access. A posted Review appears under the name of this account. Only repositories on github.com are supported.
 
 ## Install
 
@@ -262,9 +262,9 @@ After you post a Review and new commits arrive, run the tool again. It is the ne
 - A Finding is marked fixed or withdrawn only when a quote from the code shows it. Otherwise it stays open.
 - The whole diff is hunted again, not only the new commits.
 - A P1 or P2 that somebody [left as is](#leave-a-finding-as-is) is not rechecked, and not reported again.
-- With `-post`, the tool [answers](#posting) in the thread of each earlier Finding that has a new reply.
+- With `-post`, the tool [answers](#posting) new replies in the threads of the Findings that were still open or accepted after the last Round.
 
-The tool works out the Round number itself. It needs the `*.posted.json` files in its output folder to know the earlier Findings. If they are lost, or the earlier Round was posted from another machine, it does not recheck those Findings. With `-post` it prints a warning; without `-post`, and with no such file for the pull request, it reviews as Round 1.
+The tool works out the Round number itself. It needs the `*.posted.json` files in its output folder to know the earlier Findings. If they are lost, or the earlier Round was posted from another machine, it does not recheck those Findings. With `-post` it prints a warning; without `-post`, and with no such file for the pull request, it reviews as Round 1. Without `-post` it also does so, with a warning, when it cannot read the earlier Rounds from GitHub. But when GitHub cannot say now whether somebody who left a Finding as is has write access, the run ends with an error, with and without `-post`: run it again later.
 
 ### Leave a Finding as is
 
@@ -276,7 +276,7 @@ Left as is: page 2 is a placeholder until the redesign.
 
 From the next Round on, the Finding is Accepted:
 
-- It does not count for the score, the Merge Gate or the line that says a person needs to decide, and it is neither rechecked nor reported again.
+- It does not count for the score, the Merge Gate or the line that says a person needs to decide, and it is neither rechecked nor reported again. Only something more severe that the hunt gives the same name is reported, as a Finding of its own.
 - Each Review lists it under "Accepted", with your login and your reason, so that nobody takes it for fixed.
 - It stays so until the pull request ends, **also when the code around it changes**: nobody looks at it again. To open it again, delete the reply, or edit those words away. A later reply does not undo it.
 
@@ -286,9 +286,15 @@ What counts:
 - You have write access to the repository. The author of the pull request needs it too, and has no other rights. A GitHub App cannot accept a Finding.
 - A P0 cannot be left as is. It has to be fixed, or shown to be wrong.
 
-When it does not count, the next Review says why on the line of the Finding. One reason can be that your write access "could not be confirmed": GitHub tells the permission of others only to a token that itself has push access to the repository, so the account that runs the tool needs it too.
+The next Review says on the line of the Finding when such a reply did not count for one of these reasons:
 
-A Finding outside the diff has no thread. For such a one, write a comment on the pull request that quotes its line of the Review, with the words below the quote:
+- the Finding is a P0;
+- you have no write access to the repository;
+- your write access could not be confirmed. GitHub tells the permission of others only to a token that itself has push access to the repository, so the account that runs the tool needs it too.
+
+Anything else, such as the words without a reason, below other text or from a GitHub App, is read as an ordinary comment, and the Review does not mention it.
+
+A Finding outside the diff has no thread. For such a one, write a new comment on the pull request, after the Review that raised it, that quotes its line, with the words below the quote:
 
 ```text
 > 2. **P1** Breaks the export (`app/export.rb:12`, outside the diff)
@@ -296,7 +302,7 @@ A Finding outside the diff has no thread. For such a one, write a comment on the
 Left as is: the export is removed next week.
 ```
 
-One comment can hold several such quotes, each with its own `Left as is:` below it. If a quote fits several Findings by title, the one whose path and line it holds is meant; if that does not decide it, none is.
+One comment can hold several such quotes, each with its own `Left as is:` below it. One quote with the lines of two Findings settles neither. If a quote fits several Findings by title, the one whose path and line it holds is meant; if that does not decide it, none is.
 
 A reply takes effect in the next Round. It does not start one. Why it works this way: [ADR 1](docs/adr/0001-a-person-can-leave-a-finding-as-is.md).
 
@@ -508,7 +514,7 @@ Code, paths, identifiers, quoted evidence, severities and the Review's section h
 
 With `-post`, the Review appears on GitHub under the name of the token's user: one review, with an inline comment for each new Finding on a line in the diff.
 
-In a later Round the tool then answers in the thread of each earlier Finding that has a reply newer than the last one it answered: one comment that says whether the Finding is still open, fixed, withdrawn or accepted, and why. Threads nobody wrote in get none, nor does a Finding whose recheck failed or that was not rechecked because of the limit of 12: it is answered in a later Round. An answer that GitHub does not take is only a warning, and the next Round posts it. `run` prints how many threads it answered. Without `-post`, the saved Review file shows the answers.
+In a later Round the tool then looks at the Findings that were still open or accepted after the last Round, and answers in each of their threads that has a reply newer than the last one it answered: one comment that says whether the Finding is still open, fixed, withdrawn or accepted, and why. Threads nobody wrote in get none, nor does a Finding whose recheck failed or that was not rechecked because of the limit of 12: it is answered in a later Round. A reply written after the Round that found the Finding fixed or withdrawn gets no answer. An answer that GitHub does not take is only a warning, and the next Round posts it. `run` prints how many threads it answered. Without `-post`, the saved Review file shows the answers.
 
 - If a Review of this commit is already saved, it is posted as it is, with its answers: a reply written or deleted after it was made counts from the next Round. If there is none, the tool reviews the commit and posts straight away. It also does so when the saved Review was made with another Review language setting (`vi` and `Vietnamese` count as different, and so do `auto` and a fixed language), and whenever companions are given with `-companion` or `PR_REVIEW_COMPANIONS`.
 - `run -post` needs Claude Code installed even when it only posts a saved Review.
@@ -551,7 +557,7 @@ Submodules follow the same rule, and are read at the commit the repository pins.
 
 **To Claude**, through your Claude Code login: the pull request's title and description, its diff, the Checklist, the Spec, the source files Claude opens, and, in later Rounds, earlier Findings and the replies to those still open. This includes files from the companions and submodules you allowed. Check that you may send this code to Claude before you run the tool.
 
-**To GitHub**: requests to read the pull request and its comments, and to fetch commits. In later Rounds, also the comments of the pull request's conversation, when a Finding has no thread, and the permission on the repository of each person who [left a Finding as is](#leave-a-finding-as-is), once for each such comment while it does not change and counts. `-watch` reads the pull request every minute. `doctor` reads the account of your token, and `doctor` and `update` ask for the latest release, without the token. Nothing is written without `-post`; with it, the Review with its inline comments, and the [answers](#posting) in the threads of earlier Findings.
+**To GitHub**: requests to read the pull request and its comments, and to fetch commits. In later Rounds, also the comments of the pull request's conversation, when a Finding has no thread, and the permission on the repository of people who [left a Finding as is](#leave-a-finding-as-is): each person at most once per Round. It does not ask again about a comment that counted and has not changed, asks again in each Round about one that did not count, and never asks about a P0. `-watch` reads the pull request every minute. `doctor` reads the account of your token, and `doctor` and `update` ask for the latest release, without the token. Nothing is written without `-post`; with it, the Review with its inline comments, and the [answers](#posting) in the threads of earlier Findings.
 
 **On your disk**, under `~/.pr-review`: mirrors, which are kept to make later Rounds faster, and results. The results include the Transcripts of the Claude calls, which contain source code. Delete them when you no longer need them, but keep the `*.posted.json` files of open pull requests.
 
