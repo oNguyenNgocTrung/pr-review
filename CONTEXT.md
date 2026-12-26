@@ -18,7 +18,7 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 - its verify call could neither confirm nor refute it, failed, gave an unknown verdict, or refuted it without a reason;
 - it was not checked, because the hunt found more Candidates than a Round verifies;
-- the verify call confirmed it but rated it not worth reporting, although the hunt called it P0 or P1;
+- the verify call confirmed it but rated it not worth reporting, although the hunt called it P0 or P1, unless it has the id of an Accepted Finding: then it is Rejected;
 - its evidence did not pass the evidence gate;
 - it is a Finding whose place is inside a loaded Companion or submodule, which is not part of the change.
 
@@ -32,7 +32,7 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Accepted**: a Finding, P1 or P2, that a person with write access to the repository decided to leave as is. It is a state beside open, fixed and withdrawn: it does not count for the Confidence Score, the Merge Gate or Escalated, and is neither rechecked nor reported again. A Candidate with its id that is more severe, also after its verify call, is another problem, and becomes a Finding with an id made from it. From then on, only what is more severe than both is another one again. The Review lists it with the person's login and reason.
 
-**Acceptance**: the comment that asks to leave a Finding as is: a Reply that starts with `Left as is:` followed by a reason or, for a Finding without a thread, a comment on the pull request that quotes the Finding's line and has those words below the quote. It counts, and makes the Finding Accepted, when the Finding is a P1 or a P2, the comment was written after the Review that raised it, for a Finding that was not a P0 or less severe then, and its author is a person whose write access GitHub confirms. It then counts as long as the comment is there with the same text; after any edit, also of the reason only, the comment is looked at anew and GitHub is asked again. A Finding rechecked as fixed and found again in the same Round is still the one raised before; found again in a later Round, it is a new one.
+**Acceptance**: the comment that asks to leave a Finding as is: a Reply that starts with `Left as is:` followed by a reason or, for a Finding without a thread, a comment on the pull request that quotes the Finding's line and has those words below the quote. It counts, and makes the Finding Accepted, when the Finding is a P1 or a P2, the comment was written after the Review that raised it, for a Finding that was not a P0 or less severe then, and its author is a person whose write access GitHub confirms. It then counts as long as the comment is there with the same text; after any edit, also of the reason only, the comment is looked at anew and GitHub is asked again. An edit does not change when the comment was written. A Finding rechecked as fixed and found again in the same Round is still the one raised before; found again in a later Round, it is a new one.
 
 **Answer**: a comment this tool writes in the thread of an earlier Finding, after somebody wrote a Reply there: the state of the Finding after the Round, and why. It is not a Reply, and carries a hidden marker that tells the two apart.
 

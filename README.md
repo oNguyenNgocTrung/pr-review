@@ -290,7 +290,7 @@ The next Review says on the line of the Finding when such a reply did not count 
 
 - the Finding is a P0;
 - you have no write access to the repository;
-- the Finding had another severity when you wrote the reply: it was a P0 or less severe, and a Round raised it again since. Write the reply again to settle it as it is now;
+- the Finding had another severity when you wrote the reply: it was a P0 or less severe, and a Round raised it again since. To settle it as it is now, write a new reply; editing the old one is not enough;
 - your write access could not be confirmed. GitHub tells the permission of others only to a token that itself has push access to the repository, so the account that runs the tool needs it too.
 
 Anything else, such as the words without a reason, below other text or from a GitHub App, is read as an ordinary comment, and the Review does not mention it.

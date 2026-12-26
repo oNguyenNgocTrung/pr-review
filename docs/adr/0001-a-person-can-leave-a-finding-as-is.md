@@ -15,7 +15,7 @@ A person with write access to the repository can take a P1 or a P2 out of the sc
 - When GitHub refuses to tell the permission, the acceptance does not count, and the Review says so.
 - When GitHub cannot answer now, the run ends before the Round, also without `-post`: a Round that knows no earlier ones would raise again what is settled.
 - It is about one Finding, and only from the time that Finding was raised: an older comment that quotes a Finding with the same title does not count, nor does one in the thread of an earlier Finding with the same id, whenever it was written. A Finding rechecked as fixed and found again in the same Round was never gone, so what was written about it before still counts, unless it was a P0 or less severe then.
-- It lasts until the pull request ends, or until the comment is deleted or the words are edited away. After any other edit GitHub is asked again.
+- It lasts until the pull request ends, or until the comment is deleted or the words are edited away. After any other edit GitHub is asked again. The comment still counts as written when it was first written.
 - Every Review lists the Accepted Findings with who accepted them and why.
 
 ## Alternatives

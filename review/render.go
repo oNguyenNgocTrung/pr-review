@@ -276,7 +276,7 @@ func refusalText(refused []RefusedAcceptance, id string) string {
 		case RefusedNoWrite:
 			why = loginText(r.Login) + " has no write access to this repository"
 		case RefusedOtherSeverity:
-			why = "it was written when the finding had another severity"
+			why = "it was written when the finding had another severity; write a new one, an edit is not enough"
 		case RefusedUnconfirmed:
 			why = "the write access of " + loginText(r.Login) + " could not be confirmed"
 		}

@@ -704,8 +704,8 @@ func TestRepliesToAFindingFoundAgainAreNotLost(t *testing.T) {
 		"accepted during the Round":      {"P1", "P1", "octocat", "No blocking issue found. Accepted: 1.", 1},
 		"and less severe now":            {"P1", "P2", "octocat", "No blocking issue found. Accepted: 1.", 1},
 		"by one without write access":    {"P1", "P1", "stranger", "(open since round 2). \"Left as is\" did not count: `stranger` has no write access", 1},
-		"but more severe now":            {"P2", "P1", "octocat", "(open since round 2). \"Left as is\" did not count: it was written when the finding had another severity.", 0},
-		"but a P0 when that was written": {"P0", "P1", "octocat", "(open since round 2). \"Left as is\" did not count: it was written when the finding had another severity.", 0},
+		"but more severe now":            {"P2", "P1", "octocat", "(open since round 2). \"Left as is\" did not count: it was written when the finding had another severity; write a new one, an edit is not enough.", 0},
+		"but a P0 when that was written": {"P0", "P1", "octocat", "(open since round 2). \"Left as is\" did not count: it was written when the finding had another severity; write a new one, an edit is not enough.", 0},
 		"but a P0 now":                   {"P1", "P0", "octocat", "(open since round 2). \"Left as is\" did not count: a P0 cannot be left as is.", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
