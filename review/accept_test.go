@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-// talk is a fake GitHub with what Decide reads and PostAnswers writes.
+// talk is a fake GitHub with what decide reads and PostAnswers writes.
 type talk struct {
 	permission   string // of everybody
 	status       int    // the answer to a read of a permission instead, when set
@@ -115,21 +115,21 @@ func TestDecideCombinations(t *testing.T) {
 						case "own answer":
 							reply.Author, reply.Body = "me", form.body+"\n\n<!-- pr-review:answer reply=5 -->\n"
 						}
-						d := Discussion{Reviews: map[int64]int{100: 1}, Comments: []ThreadComment{root}, Login: "me"}
+						d := discussion{reviews: map[int64]int{100: 1}, comments: []ThreadComment{root}, login: "me"}
 						if state != "deleted" {
-							d.Comments = append(d.Comments, reply)
+							d.comments = append(d.comments, reply)
 						}
 						if wasRecorded {
 							text := form.body
 							if state == "edited" {
 								text += " once"
 							}
-							d.Accepted = []AcceptedFinding{{Finding: f, Acceptance: Acceptance{Login: "octocat", Reason: "recorded", CommentID: 11, Text: textHash(text)}}}
+							d.accepted = []AcceptedFinding{{Finding: f, Acceptance: Acceptance{Login: "octocat", Reason: "recorded", CommentID: 11, Text: textHash(text)}}}
 						} else {
-							d.Open = []Finding{f}
+							d.open = []Finding{f}
 						}
 
-						open, got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+						open, got, err := g.publisher(t).decide(context.Background(), talkTarget, d)
 
 						signed := form.is && author == "person" && state != "deleted"
 						asks := signed && severity != "P0" && state != "recorded"
@@ -210,7 +210,7 @@ func TestDecideNewestThatCounts(t *testing.T) {
 	say := func(id, to int64, login, kind, body string) ThreadComment {
 		return ThreadComment{ID: id, InReplyTo: to, Author: login, AuthorType: kind, Body: body}
 	}
-	d := Discussion{Open: []Finding{f, other}, Reviews: map[int64]int{100: 1}, Login: "me", Comments: []ThreadComment{root, otherRoot,
+	d := discussion{open: []Finding{f, other}, reviews: map[int64]int{100: 1}, login: "me", comments: []ThreadComment{root, otherRoot,
 		say(31, 10, "octocat", "User", "Left as is: first"),
 		say(32, 10, "octocat", "User", "Left as is: second"),
 		say(33, 10, "helper[bot]", "Bot", "Left as is: I agree"),
@@ -218,9 +218,9 @@ func TestDecideNewestThatCounts(t *testing.T) {
 		say(35, 20, "OctoCat", "User", "Left as is: this one too"),
 	}}
 	for i := range 12 { // more than a recheck reads
-		d.Comments = append(d.Comments, say(int64(40+i), 10, "octocat", "User", "chat"))
+		d.comments = append(d.comments, say(int64(40+i), 10, "octocat", "User", "chat"))
 	}
-	_, got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+	_, got, err := g.publisher(t).decide(context.Background(), talkTarget, d)
 	if err != nil || len(got.Accepted) != 2 || got.Accepted[0].Acceptance.Reason != "second" || got.Accepted[1].Acceptance.Reason != "this one too" {
 		t.Fatalf("%+v, %v; want both accepted, the first for the second reason", got, err)
 	}
@@ -238,13 +238,13 @@ func TestDecideReadsTheThreadOfTheFindingsOwnRound(t *testing.T) {
 	f.FirstRound = 3
 	again := root
 	again.ID, again.ReviewID = 20, 300
-	d := Discussion{Open: []Finding{f}, Reviews: map[int64]int{100: 1, 300: 3}, Login: "me", Comments: []ThreadComment{root, again,
+	d := discussion{open: []Finding{f}, reviews: map[int64]int{100: 1, 300: 3}, login: "me", comments: []ThreadComment{root, again,
 		{ID: 31, InReplyTo: 10, Author: "octocat", AuthorType: "User", Body: "Left as is: x"}}}
 	// The second time it was found outside the diff, so it has no thread now.
 	noThread := d
-	noThread.Comments = []ThreadComment{d.Comments[0], d.Comments[2]}
-	for _, d := range []Discussion{d, noThread} {
-		open, got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+	noThread.comments = []ThreadComment{d.comments[0], d.comments[2]}
+	for _, d := range []discussion{d, noThread} {
+		open, got, err := g.publisher(t).decide(context.Background(), talkTarget, d)
 		if err != nil || len(open) != 1 || len(got.Unanswered) != 0 || len(g.asked) != 0 {
 			t.Errorf("%+v, %v, asked about %v; want it open, as the reply is in an older thread", got, err, g.asked)
 		}
@@ -292,8 +292,8 @@ func TestDecideInTheConversation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := &talk{permission: "write", conversation: []ThreadComment{{ID: 50, Author: "octocat", AuthorType: "User", Body: c.body}}}
-			d := Discussion{Open: fs, Reviews: map[int64]int{100: 1}, Comments: []ThreadComment{root}, Login: "me"}
-			open, got, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+			d := discussion{open: fs, reviews: map[int64]int{100: 1}, comments: []ThreadComment{root}, login: "me"}
+			open, got, err := g.publisher(t).decide(context.Background(), talkTarget, d)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -306,8 +306,8 @@ func TestDecideInTheConversation(t *testing.T) {
 				t.Errorf("unanswered = %+v, want none: there is no thread", got.Unanswered)
 			}
 			// It stays without a question while the comment is the same.
-			g.asked, d.Open, d.Accepted = nil, open, got.Accepted
-			_, again, err := g.publisher(t).Decide(context.Background(), talkTarget, d)
+			g.asked, d.open, d.accepted = nil, open, got.Accepted
+			_, again, err := g.publisher(t).decide(context.Background(), talkTarget, d)
 			if err != nil || len(again.Accepted) != len(got.Accepted) || len(g.asked) != 0 {
 				t.Errorf("again: %d accepted, asked about %v, %v", len(again.Accepted), g.asked, err)
 			}
@@ -315,7 +315,7 @@ func TestDecideInTheConversation(t *testing.T) {
 	}
 	t.Run("a Bot", func(t *testing.T) {
 		g := &talk{permission: "write", conversation: []ThreadComment{{ID: 50, Author: "x[bot]", AuthorType: "Bot", Body: line(0) + sign}}}
-		_, got, err := g.publisher(t).Decide(context.Background(), talkTarget, Discussion{Open: fs[:1], Login: "me"})
+		_, got, err := g.publisher(t).decide(context.Background(), talkTarget, discussion{open: fs[:1], login: "me"})
 		if err != nil || len(got.Accepted)+len(got.Refused)+len(g.asked) != 0 {
 			t.Errorf("%+v, %v", got, err)
 		}
@@ -337,12 +337,12 @@ func TestAnswerMarkerIsTrustedFromTheReviewerOnly(t *testing.T) {
 		"a number out of range": {"me", "User", "x <!-- pr-review:answer reply=99999999999999999999 -->", false},
 	} {
 		reply := ThreadComment{ID: 11, InReplyTo: 10, Author: c.login, AuthorType: c.kind, Body: c.body}
-		if got := len(Replies([]ThreadComment{reply}, "me")) == 0; got != c.own {
+		if got := len(withoutAnswers([]ThreadComment{reply}, "me")) == 0; got != c.own {
 			t.Errorf("%s: taken for an answer: %v, want %v", name, got, c.own)
 		}
 	}
 	noLogin := ThreadComment{AuthorType: "User", Body: marker} // a deleted account, read by a GitHub App
-	if len(Replies([]ThreadComment{noLogin}, "")) == 0 {
+	if len(withoutAnswers([]ThreadComment{noLogin}, "")) == 0 {
 		t.Error("a comment without a login is taken for an answer")
 	}
 }

@@ -61,7 +61,7 @@ type ReplayConfig struct {
 	Prior     []PriorFinding
 	Withdrawn []Settled
 	// Decisions are what people decided about the other previous Findings and
-	// about those of Prior (see Publisher.Decide). nil says that the caller does
+	// about those of Prior (see Publisher.Previous). nil says that the caller does
 	// not look for that; otherwise the Review tells how to leave a Finding as is.
 	Decisions *Decisions
 	// QueueMS is how long the Round waited before Replay was called, for a

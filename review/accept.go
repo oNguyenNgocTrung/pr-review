@@ -62,18 +62,18 @@ type UnansweredThread struct {
 	ReplyID   int64  `json:"reply_id"`  // the newest Reply
 }
 
-// Discussion is what Publisher.Decide works from.
-type Discussion struct {
-	// Open and Accepted are the Findings the last Round left, each with its
+// discussion is what Publisher.decide works from.
+type discussion struct {
+	// open and accepted are the Findings the last Round left, each with its
 	// FirstRound.
-	Open     []Finding
-	Accepted []AcceptedFinding
-	// Reviews has the Round of each of the Reviewer's Reviews, by its id.
-	Reviews map[int64]int
-	// Comments are the pull request's inline comments (see ReviewComments).
-	Comments []ThreadComment
-	// Login is the token's user; "" for a GitHub App, which has none.
-	Login string
+	open     []Finding
+	accepted []AcceptedFinding
+	// reviews has the Round of each of the Reviewer's Reviews, by its id.
+	reviews map[int64]int
+	// comments are the pull request's inline comments (see ReviewComments).
+	comments []ThreadComment
+	// login is the token's user; "" for a GitHub App, which has none.
+	login string
 }
 
 // Decisions is what people decided about the Findings of the last Round, and
@@ -132,7 +132,7 @@ func textHash(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Decide finds which Findings of d are accepted now. A Finding is accepted by
+// decide finds which Findings of d are accepted now. A Finding is accepted by
 // the newest Reply in its thread that says so (see ParseAcceptance) and counts:
 // the Finding is a P1 or a P2, and the Reply is from a person with write access
 // to t's repository. The acceptance the last Round recorded counts without
@@ -147,10 +147,10 @@ func textHash(s string) string {
 //
 // open are the Findings to recheck: those that were open and are not accepted
 // now, then those whose acceptance is gone.
-func (p Publisher) Decide(ctx context.Context, t Target, d Discussion) (open []Finding, out Decisions, err error) {
+func (p Publisher) decide(ctx context.Context, t Target, d discussion) (open []Finding, out Decisions, err error) {
 	recorded := map[string]Acceptance{}
-	tracked := slices.Clone(d.Open)
-	for _, a := range d.Accepted {
+	tracked := slices.Clone(d.open)
+	for _, a := range d.accepted {
 		tracked = append(tracked, a.Finding)
 		recorded[a.ID] = a.Acceptance
 	}
@@ -189,7 +189,7 @@ func (p Publisher) Decide(ctx context.Context, t Target, d Discussion) (open []F
 		slices.SortStableFunc(signs, func(a, b sign) int { return cmp.Compare(b.CommentID, a.CommentID) })
 		was, stands := recorded[f.ID]
 		if stands {
-			in := d.Comments
+			in := d.comments
 			if was.Conversation {
 				in = conversation
 			}
@@ -276,17 +276,17 @@ func (th thread) newest() (id int64) {
 // threadOf finds the thread of f. A Finding found again after it was fixed has
 // one in each Review that raised it; f's is that of its own FirstRound, so what
 // was written in the other is about a problem that is gone.
-func threadOf(f Finding, d Discussion) (thread, bool) {
+func threadOf(f Finding, d discussion) (thread, bool) {
 	var root int64
-	for _, c := range d.Comments {
-		if round, ours := d.Reviews[c.ReviewID]; c.InReplyTo == 0 && ours && round == f.FirstRound && markedFinding(c.Body) == cleanID(f.ID) {
+	for _, c := range d.comments {
+		if round, ours := d.reviews[c.ReviewID]; c.InReplyTo == 0 && ours && round == f.FirstRound && markedFinding(c.Body) == cleanID(f.ID) {
 			root = max(root, c.ID)
 		}
 	}
 	if root == 0 {
 		return thread{}, false
 	}
-	return threadFrom(root, d.Comments, d.Login), true
+	return threadFrom(root, d.comments, d.login), true
 }
 
 func threadFrom(root int64, comments []ThreadComment, login string) thread {

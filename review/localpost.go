@@ -45,7 +45,7 @@ type LocalPoster struct {
 	// Lang is the ReplayConfig.Lang of a Round run now (see Saved).
 	Lang LanguageChoice
 	// LeaveAsIs makes Plan look for acceptances and unanswered Replies (see
-	// Publisher.Decide). The caller then passes PostPlan.Decisions to Replay and
+	// Publisher.Previous). The caller then passes PostPlan.Decisions to Replay and
 	// calls Answer after Post. Without it, Plan gives every previous Finding as
 	// open and no Decisions.
 	LeaveAsIs bool
@@ -231,16 +231,11 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 		b, err := c.file(ctx, t, pr.BaseSHA, path.Dir(companionConfigPath), path.Base(companionConfigPath))
 		return parseConfigLanguage(b), err
 	}
-	if p.LeaveAsIs {
-		plan.Decisions = &Decisions{}
-	}
 	reviews, err := p.marked(ctx, t, login)
 	if err != nil {
 		return PostPlan{}, err
 	}
-	var latest RoundRecord
-	var ids []int64
-	rounds := map[int64]int{}
+	var posted []PostedRound
 	for _, rv := range reviews {
 		at := t
 		at.SHA = rv.sha
@@ -250,7 +245,7 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 		}
 		// The same commit against another base branch is another diff.
 		if rv.sha == t.SHA && (rec.Base == "" || rec.Base == pr.BaseRef) {
-			plan.Posted, plan.Round = &rv.PostedReview, rv.round
+			plan.Posted, plan.Round, plan.Withdrawn = &rv.PostedReview, rv.round, withdrawnIn(posted)
 			return plan, nil
 		}
 		if !ok {
@@ -258,39 +253,22 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 				"round %d was not posted from this output directory: its findings are not rechecked", rv.round))
 		}
 		plan.Round = rv.round + 1
-		plan.Withdrawn = append(plan.Withdrawn, rec.Withdrawn...)
-		ids = append(ids, rv.ID)
-		rounds[rv.ID] = rv.round
-		latest = rec
+		posted = append(posted, PostedRound{ReviewID: rv.ID, Round: rv.round, Record: rec})
 	}
-	tracked := append(findingIDs(latest.Open), acceptedIDs(latest.Accepted)...)
-	for _, a := range latest.Unanswered {
-		if !slices.Contains(tracked, a.FindingID) {
-			plan.late = append(plan.late, a)
-		}
-	}
-	if len(tracked) == 0 {
-		return plan, nil
-	}
-	comments, err := p.Pub.ReviewComments(ctx, t)
+	previous, err := p.Pub.previous(ctx, t, login, posted, p.LeaveAsIs)
 	if err != nil {
 		return PostPlan{}, err
 	}
-	open := slices.Clone(latest.Open)
-	if p.LeaveAsIs {
-		open, *plan.Decisions, err = p.Pub.Decide(ctx, t, Discussion{Open: latest.Open, Accepted: latest.Accepted, Reviews: rounds, Comments: comments, Login: login})
-		if err != nil {
-			return PostPlan{}, err
-		}
-	} else {
-		for _, a := range latest.Accepted {
-			open = append(open, a.Finding)
+	plan.Prior, plan.Withdrawn, plan.Decisions = previous.Prior, previous.Withdrawn, previous.Decisions
+	if len(posted) > 0 {
+		latest := posted[len(posted)-1].Record
+		tracked := append(findingIDs(latest.Open), acceptedIDs(latest.Accepted)...)
+		for _, a := range latest.Unanswered {
+			if !slices.Contains(tracked, a.FindingID) {
+				plan.late = append(plan.late, a)
+			}
 		}
 	}
-	for _, f := range open {
-		plan.Prior = append(plan.Prior, PriorFinding{Finding: f})
-	}
-	plan.Prior = Threads(plan.Prior, Replies(comments, login), ids)
 	return plan, nil
 }
 

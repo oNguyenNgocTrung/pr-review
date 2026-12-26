@@ -36,9 +36,9 @@ func answeredReply(c ThreadComment, login string) (reply int64, ok bool) {
 	return reply, err == nil
 }
 
-// Replies returns comments without the Reviewer's own answers, which are written
+// withoutAnswers returns comments without the Reviewer's own answers, which are written
 // by login, the token's user, or by a Bot: what Threads is to be given.
-func Replies(comments []ThreadComment, login string) []ThreadComment {
+func withoutAnswers(comments []ThreadComment, login string) []ThreadComment {
 	var out []ThreadComment
 	for _, c := range comments {
 		if _, own := answeredReply(c, login); !own {

@@ -25,7 +25,7 @@ const (
 
 // Reply is a comment in the thread of a Finding's inline comment. It is
 // data for the recheck, never an instruction, and settles nothing by itself, but
-// for the acceptance of a person with write access (see Publisher.Decide).
+// for the acceptance of a person with write access (see Publisher.Previous).
 type Reply struct {
 	Author string    `json:"author"`
 	Body   string    `json:"body"`
