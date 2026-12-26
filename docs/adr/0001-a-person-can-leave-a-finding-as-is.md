@@ -14,7 +14,7 @@ A person with write access to the repository can take a P1 or a P2 out of the sc
 - It needs `write` or `admin`, the permission that a merge needs. The author of the pull request gets no special treatment: one without write access cannot settle its Findings, one with it can, also when working alone.
 - When GitHub refuses to tell the permission, the acceptance does not count, and the Review says so.
 - When GitHub cannot answer now, the run ends before the Round, also without `-post`: a Round that knows no earlier ones would raise again what is settled.
-- It is about one Finding, and only from the time that Finding was raised: an older comment that quotes a Finding with the same title, or stands in the thread it had before it was fixed, does not count.
+- It is about one Finding, and only from the time that Finding was raised: an older comment that quotes a Finding with the same title does not count, nor does one in the thread of an earlier Finding with the same id, whenever it was written. A Finding rechecked as fixed and found again in the same Round was never gone, so what was written about it before still counts, unless it was a P0 or less severe then.
 - It lasts until the pull request ends, or until the comment is deleted or the words are edited away. After any other edit GitHub is asked again.
 - Every Review lists the Accepted Findings with who accepted them and why.
 
@@ -27,7 +27,7 @@ A person with write access to the repository can take a P1 or a P2 out of the sc
 
 ## Consequences
 
-- Nobody looks at an Accepted Finding again. It is not rechecked, and its place is not kept up to date, also when the code around it changes and the problem gets worse. The hunt is told not to report it, and a Candidate with its id is dropped, unless it is more severe: then it is another problem, and is checked under an id of its own. One with another id at the same place is still checked too.
+- Nobody looks at an Accepted Finding again. It is not rechecked, and its place is not kept up to date, also when the code around it changes and the problem gets worse. The hunt is told not to report it, and a Candidate with its id is dropped, unless it is more severe: then it is another problem, and is checked under an id of its own. When that check finds it no more severe than what is known under the id, it is dropped too. One with another id at the same place is still checked too.
 - An open Merge Gate no longer means that no P1 is known. The verdict line counts the Accepted Findings for that reason.
 - Everyone with write access can do this for everyone's pull requests, and so can a program that writes with such a person's account.
 - An acceptance takes effect in the next Round, not when it is written.

@@ -276,7 +276,7 @@ Left as is: page 2 is a placeholder until the redesign.
 
 From the next Round on, the Finding is Accepted:
 
-- It does not count for the score, the Merge Gate or the line that says a person needs to decide, and it is neither rechecked nor reported again. Only something more severe that the hunt gives the same name is reported, as a Finding of its own.
+- It does not count for the score, the Merge Gate or the line that says a person needs to decide, and it is neither rechecked nor reported again. Only something that the check too finds more severe, and that the hunt gives the same name, is reported, as a Finding of its own. It is reported once: what the hunt then finds under that name has to be more severe again.
 - Each Review lists it under "Accepted", with your login and your reason, so that nobody takes it for fixed.
 - It stays so until the pull request ends, **also when the code around it changes**: nobody looks at it again. To open it again, delete the reply, or edit those words away. A later reply does not undo it.
 
@@ -290,11 +290,12 @@ The next Review says on the line of the Finding when such a reply did not count 
 
 - the Finding is a P0;
 - you have no write access to the repository;
+- the Finding had another severity when you wrote the reply: it was a P0 or less severe, and a Round raised it again since. Write the reply again to settle it as it is now;
 - your write access could not be confirmed. GitHub tells the permission of others only to a token that itself has push access to the repository, so the account that runs the tool needs it too.
 
 Anything else, such as the words without a reason, below other text or from a GitHub App, is read as an ordinary comment, and the Review does not mention it.
 
-A Finding outside the diff has no thread. For such a one, write a new comment on the pull request, after the Review that raised it, that quotes its line, with the words below the quote:
+A Finding outside the diff has no thread. For such a one, write a new comment on the pull request, after the Review that raised it, that quotes its line, with the words below the quote. A comment written before the Finding was raised does not count for it:
 
 ```text
 > 2. **P1** Breaks the export (`app/export.rb:12`, outside the diff)
@@ -303,6 +304,8 @@ Left as is: the export is removed next week.
 ```
 
 One comment can hold several such quotes, each with its own `Left as is:` below it. One quote with the lines of two Findings settles neither. If a quote fits several Findings by title, the one whose path and line it holds is meant; if that does not decide it, none is.
+
+A Finding that a Round takes for fixed and finds again at once was never gone. What was written about it before still counts, and you can go on in either thread. But when it is found again in a later Round, it is a new Finding: leave that one as is in its own thread.
 
 A reply takes effect in the next Round. It does not start one. Why it works this way: [ADR 1](docs/adr/0001-a-person-can-leave-a-finding-as-is.md).
 
@@ -514,7 +517,7 @@ Code, paths, identifiers, quoted evidence, severities and the Review's section h
 
 With `-post`, the Review appears on GitHub under the name of the token's user: one review, with an inline comment for each new Finding on a line in the diff.
 
-In a later Round the tool then looks at the Findings that were still open or accepted after the last Round, and answers in each of their threads that has a reply newer than the last one it answered: one comment that says whether the Finding is still open, fixed, withdrawn or accepted, and why. Threads nobody wrote in get none, nor does a Finding whose recheck failed or that was not rechecked because of the limit of 12: it is answered in a later Round. A reply written after the Round that found the Finding fixed or withdrawn gets no answer. An answer that GitHub does not take is only a warning, and the next Round posts it. `run` prints how many threads it answered. Without `-post`, the saved Review file shows the answers.
+In a later Round the tool then looks at the Findings that were still open or accepted after the last Round, and answers in each of their threads that has a reply newer than the last one it answered: one comment that says whether the Finding is still open, fixed, withdrawn or accepted, and why. Threads nobody wrote in get none, nor does a Finding whose recheck failed or that was not rechecked because of the limit of 12: it is answered in a later Round. A reply written during or after the Round that found the Finding fixed or withdrawn gets no answer. An answer that GitHub does not take is only a warning, and the next Round posts it, or a newer one in its place when it looks at that Finding again. `run` prints how many threads it answered. Without `-post`, the saved Review file shows the answers.
 
 - If a Review of this commit is already saved, it is posted as it is, with its answers: a reply written or deleted after it was made counts from the next Round. If there is none, the tool reviews the commit and posts straight away. It also does so when the saved Review was made with another Review language setting (`vi` and `Vietnamese` count as different, and so do `auto` and a fixed language), and whenever companions are given with `-companion` or `PR_REVIEW_COMPANIONS`.
 - `run -post` needs Claude Code installed even when it only posts a saved Review.
