@@ -325,11 +325,11 @@ func finalSeverity(c Candidate, v Verdict) string {
 // uniqueIDs returns each Candidate's id, cut to its first maxIDChars
 // characters, or "c<n>" (n from 1) when it is empty or taken by an earlier
 // Candidate ("c<n>-2" and so on if a Candidate already uses "c<n>"). One that is
-// in tracked, the ids of other Findings, gets "-2" and so on at its end. An id
-// made up here is not in settled either, those of the Findings this Round found
-// to be fixed: a Candidate that has one of these itself is that Finding, found
-// again. Ids are compared as the hidden marker shows them (after cleanID), so
-// "a b" and "a_b" count as the same id.
+// in tracked, the ids of other Findings, gets ".2" and so on at its end (see
+// madeFrom). An id "c<n>" is not in settled either, those of the Findings this
+// Round found to be fixed: a Candidate that has one of these otherwise is that
+// Finding, found again. Ids are compared as the hidden marker shows them (after
+// cleanID), so "a b" and "a_b" count as the same id.
 func uniqueIDs(c []Candidate, tracked, settled []string) []string {
 	taken, fixed := map[string]bool{}, map[string]bool{}
 	for _, id := range tracked {
@@ -338,13 +338,13 @@ func uniqueIDs(c []Candidate, tracked, settled []string) []string {
 	for _, id := range settled {
 		fixed[cleanID(id)] = true
 	}
-	numbered := func(id string) string {
-		free := id
-		for k := 2; taken[cleanID(free)] || fixed[cleanID(free)]; k++ {
-			end := fmt.Sprintf("-%d", k)
-			free = cutRunes(id, maxIDChars-len(end)) + end
+	numbered := func(id, sign string, free func(string) bool) string {
+		x := id
+		for k := 2; !free(cleanID(x)); k++ {
+			end := fmt.Sprintf("%s%d", sign, k)
+			x = cutRunes(id, maxIDChars-len(end)) + end
 		}
-		return free
+		return x
 	}
 	seen := map[string]bool{}
 	ids := make([]string, len(c))
@@ -352,9 +352,9 @@ func uniqueIDs(c []Candidate, tracked, settled []string) []string {
 		id := cutRunes(x.ID, maxIDChars)
 		switch {
 		case strings.TrimSpace(id) == "" || seen[cleanID(id)]:
-			id = numbered(fmt.Sprintf("c%d", i+1))
+			id = numbered(fmt.Sprintf("c%d", i+1), "-", func(id string) bool { return !taken[id] && !fixed[id] })
 		case taken[cleanID(id)]:
-			id = numbered(id)
+			id = numbered(id, ".", func(id string) bool { return !taken[id] })
 		}
 		seen[cleanID(id)], taken[cleanID(id)] = true, true
 		ids[i] = id
@@ -368,6 +368,25 @@ func uniqueIDs(c []Candidate, tracked, settled []string) []string {
 func madeUpID(id string) bool { return madeUpIDRe.MatchString(id) }
 
 var madeUpIDRe = regexp.MustCompile(`^c[1-9][0-9]*(-[0-9]+)?$`)
+
+// madeFrom is whether uniqueIDs made id from that of a Candidate, base, because
+// another Finding had base. The hunt writes ids without a dot, so one of its own,
+// such as "http-404" beside "http", is not taken for such a one.
+func madeFrom(id, base string) bool {
+	id, base = cleanID(id), cleanID(base)
+	for stem := id; ; {
+		end := madeEndRe.FindString(stem)
+		if end == "" {
+			return false
+		}
+		stem = strings.TrimSuffix(stem, end)
+		if stem == cutRunes(base, maxIDChars-(len(id)-len(stem))) {
+			return true
+		}
+	}
+}
+
+var madeEndRe = regexp.MustCompile(`\.[0-9]+$`)
 
 // SeverityChange is a confirmed Candidate whose final severity differs from
 // the hunt's guess.

@@ -235,26 +235,62 @@ func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept [
 	return kept, dropped
 }
 
-// dropAccepted moves the Candidates with the id of an accepted Finding to
-// dropped, but for one more severe than that Finding, which is another problem
-// (uniqueIDs gives it an id of its own). One at the same place with another id
-// stays too: the place of an accepted Finding is not kept up to date, and the
-// problem may be new.
-func dropAccepted(c []Candidate, dropped []Rejected, accepted []AcceptedFinding) (kept []Candidate, _ []Rejected) {
-	severity := map[string]string{} // of the accepted Finding, by its id
+// acceptedLimits returns, for the id of a Candidate that is that of an accepted
+// Finding, the most severe Finding that is tracked under it: the accepted one, or
+// one that was more severe and got an id made from it (see madeFrom). ok is false
+// for another id. Only what is more severe than that is a new problem.
+func acceptedLimits(accepted []AcceptedFinding, open []Finding, withdrawn []Settled) func(id string) (limit Settled, ok bool) {
+	var tracked []Settled // only ID and Severity
 	for _, a := range accepted {
-		severity[cleanID(a.ID)] = a.Severity
+		tracked = append(tracked, Settled{ID: a.ID, Severity: a.Severity})
 	}
+	limits := map[string]Settled{}
+	for _, a := range tracked {
+		limits[cleanID(a.ID)] = a
+	}
+	for _, f := range open {
+		tracked = append(tracked, Settled{ID: f.ID, Severity: f.Severity})
+	}
+	tracked = append(tracked, withdrawn...)
+	for id, limit := range limits {
+		for _, x := range tracked {
+			if madeFrom(x.ID, id) && moreSevere(x.Severity, limit.Severity) {
+				limit = x
+			}
+		}
+		limits[id] = limit
+	}
+	return func(id string) (Settled, bool) {
+		limit, ok := limits[cleanID(id)]
+		return limit, ok
+	}
+}
+
+// moreSevere is whether severity a is known and more severe than b.
+func moreSevere(a, b string) bool {
+	rank, known := severityRank[a]
+	return known && rank < severityRank[b]
+}
+
+// dropAccepted moves the Candidates with the id of an accepted Finding to
+// dropped, but for one more severe than its limit (see acceptedLimits), which is
+// another problem (uniqueIDs gives it an id of its own). One at the same place
+// with another id stays too: the place of an accepted Finding is not kept up to
+// date, and the problem may be new.
+func dropAccepted(c []Candidate, dropped []Rejected, limitOf func(id string) (Settled, bool)) (kept []Candidate, _ []Rejected) {
 	for _, x := range c {
-		was, is := severity[cleanID(x.ID)]
-		rank, known := severityRank[x.Severity]
-		if !is || known && rank < severityRank[was] {
+		limit, is := limitOf(x.ID)
+		if !is || moreSevere(x.Severity, limit.Severity) {
 			kept = append(kept, x)
 			continue
 		}
-		dropped = append(dropped, Rejected{ID: x.ID, Severity: x.Severity, Title: x.Title, Path: x.Path, Line: x.Line, Reason: "accepted: a person left it as is"})
+		dropped = append(dropped, Rejected{ID: x.ID, Severity: x.Severity, Title: x.Title, Path: x.Path, Line: x.Line, Reason: knownAs(limit)})
 	}
 	return kept, dropped
+}
+
+func knownAs(limit Settled) string {
+	return "a person left it as is; not more severe than " + limit.ID + " (" + limit.Severity + ")"
 }
 
 // markedFinding is the id in the hidden marker of an inline comment, the last one

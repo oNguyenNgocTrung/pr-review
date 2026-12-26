@@ -270,6 +270,85 @@ func TestMoreSevereThanTheAcceptedFinding(t *testing.T) {
 	wants(t, "Review 4", posted, "**P0** SQL injection (`app/a.rb:1`) (open since round 3)", "Accepted: 1.", "Unchecked input (`app/a.rb:1`), left as is by `octocat`")
 }
 
+// rates makes the verify call of the n-th Candidate confirm it with severity.
+func rates(t *testing.T, n int, severity string) {
+	t.Helper()
+	writeAnswer(t, os.Getenv("FAKECLAUDE_OUTCOME_DIR"), fmt.Sprintf("verify-%d.json", n), review.Verdict{Verdict: "confirmed", Severity: severity,
+		SeverityReason: "rare", Reason: "r", Problem: "p", Breaks: "b", Fix: "f", Reach: "r", Evidence: quoted})
+}
+
+// The hunt may rate a problem higher than its check does, in each Round again.
+// That does not make an accepted Finding another problem.
+func TestAcceptedFindingThatTheHuntRatesHigher(t *testing.T) {
+	for _, now := range []string{"P2", "none"} {
+		t.Run(now, func(t *testing.T) {
+			f := discussed(t)
+			f.hunts(t, []problem{{"wrong-page", "P1", "Wrong page", 1}})
+			rates(t, 1, "P2")
+			f.round(t, "-post")
+			f.replies(0, "octocat", "Left as is: known")
+			f.hunts(t, []problem{{"wrong-page", "P1", "Wrong page", 1}})
+			rates(t, 1, now)
+			out, posted, _ := f.round(t, "-post")
+			wants(t, "Review 2", posted, "No blocking issue found. Accepted: 1.", "No findings.")
+			lacks(t, "Review 2", posted, "human check")
+			wants(t, "output 2", out, "findings  0 open (P0 0, P1 0, P2 0), 1 rejected, 0 inline")
+		})
+	}
+}
+
+// The problem that is more severe than the accepted Finding whose id it has is
+// raised once, whatever becomes of it, unless it gets worse still.
+func TestMoreSevereFindingIsRaisedOnce(t *testing.T) {
+	small, big := []problem{{"input", "P2", "Small one", 1}}, []problem{{"input", "P1", "Big one", 1}}
+	moved := []problem{{"input", "P1", "Big one", 2}}
+	start := func(t *testing.T) *pullRequest7 {
+		f := discussed(t)
+		f.hunts(t, small)
+		f.round(t, "-post")
+		f.replies(0, "octocat", "Left as is: small")
+		f.hunts(t, big)
+		_, posted, _ := f.round(t, "-post")
+		wants(t, "Review 2", posted, "1 P1 open. Accepted: 1.", "**P1** Big one")
+		return f
+	}
+	t.Run("accepted", func(t *testing.T) {
+		f := start(t)
+		f.replies(1, "octocat", "Left as is: big")
+		f.hunts(t, big)
+		_, posted, _ := f.round(t, "-post")
+		wants(t, "Review 3", posted, "No blocking issue found. Accepted: 2.", "No findings.")
+		f.hunts(t, []problem{{"input", "P0", "Worst one", 1}})
+		_, posted, _ = f.round(t, "-post")
+		wants(t, "Review 4", posted, "1 P0, 0 P1 open. Accepted: 2.", "**P0** Worst one")
+	})
+	t.Run("open, at another line", func(t *testing.T) {
+		f := start(t)
+		for range 2 {
+			f.hunts(t, moved, rechecked("open", "still"))
+			_, posted, _ := f.round(t, "-post")
+			wants(t, "a later Review", posted, "0 P0, 1 P1 open. Accepted: 1.")
+		}
+	})
+	t.Run("withdrawn", func(t *testing.T) {
+		f := start(t)
+		f.hunts(t, nil, rechecked("withdrawn", "It is right."))
+		f.round(t, "-post")
+		f.hunts(t, moved)
+		_, posted, _ := f.round(t, "-post")
+		wants(t, "Review 4", posted, "No blocking issue found. Accepted: 1.", "No findings.")
+	})
+	t.Run("fixed, and found again", func(t *testing.T) {
+		f := start(t)
+		f.replies(1, "octocat", "Fixed.")
+		f.hunts(t, big, rechecked("fixed", "gone"))
+		_, posted, _ := f.round(t, "-post")
+		wants(t, "Review 3", posted, "0 P0, 1 P1 open. Accepted: 1.")
+		lacks(t, "Review 3", posted, "## Fixed")
+		wants(t, "answer", last(f.replied).body, "still open", "found it again")
+	})
+}
+
 // Without -post an acceptance holds in the Review, and nothing is written on
 // GitHub: neither the answer, which the saved file shows, nor a Review.
 func TestAcceptedWithoutPost(t *testing.T) {

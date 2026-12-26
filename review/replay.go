@@ -231,9 +231,10 @@ type ReplayResult struct {
 // returns Candidates; DropKnown removes those already tracked (same as a
 // previous Finding Carry kept open, or as one withdrawn in this or an earlier
 // Round) into Data.Rejected, and dropAccepted does the same with the id of one
-// in cfg.Decisions.Accepted, unless the Candidate is more severe. A Candidate
-// without an id of its own then gets one that no tracked Finding has (see
-// uniqueIDs). An accepted Finding is not rechecked, is named to the hunt call in
+// in cfg.Decisions.Accepted, unless the Candidate is more severe than all that is
+// tracked under that id (see acceptedLimits); one that its verify call finds not
+// to be is moved to Data.Rejected then. A Candidate without an id of its own gets
+// one that no tracked Finding has (see uniqueIDs). An accepted Finding is not rechecked, is named to the hunt call in
 // prior.json ("accepted", without who accepted it and why) and has no part in
 // the Score, the Merge Gate and Escalated. Each Candidate
 // to verify (see Order) is written to .pr-review/candidates/<n>.json, n from
@@ -654,7 +655,8 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	var dropped []Rejected
 	hunt.Candidates, dropped = DropKnown(hunt.Candidates, known, allWithdrawn)
-	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, decided.Accepted)
+	limitOf := acceptedLimits(decided.Accepted, carried, allWithdrawn)
+	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, limitOf)
 
 	verifyStart := time.Now()
 	verify, over := Order(hunt.Candidates, MaxCandidates)
@@ -662,7 +664,11 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// withdrawn or accepted.
 	candidates := append(slices.Clone(verify), over...)
 	tracked := slices.Concat(findingIDs(carried), settledIDs(allWithdrawn), acceptedIDs(decided.Accepted))
+	limits := map[int]Settled{} // of those that passed dropAccepted by the hunt's severity
 	for i, id := range uniqueIDs(candidates, tracked, settledIDs(fixed)) {
+		if limit, is := limitOf(candidates[i].ID); is {
+			limits[i] = limit
+		}
 		candidates[i].ID = id
 	}
 	verify, over = candidates[:len(verify)], candidates[len(verify):]
@@ -684,7 +690,16 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	verifyTime := r.verifyEnd.Sub(verifyStart)
 	r.endSave = startPhase(cfg.Progress, PhaseSave, 0)
 
-	data := Assemble(hunt, verify, verdicts, errs, over)
+	// The check has the last word on the severity. What it finds no more severe
+	// than the limit is what a person has left as is.
+	settledVerdicts := slices.Clone(verdicts)
+	for i, limit := range limits {
+		if i < len(verify) && errs[i] == nil && verdicts[i].Verdict == "confirmed" &&
+			(verdicts[i].Severity == "none" || !moreSevere(finalSeverity(verify[i], verdicts[i]), limit.Severity)) {
+			settledVerdicts[i] = Verdict{Verdict: "refuted", Reason: knownAs(limit)}
+		}
+	}
+	data := Assemble(hunt, verify, settledVerdicts, errs, over)
 	data.Rejected = append(data.Rejected, dropped...)
 	found, gateDropped := Gate(data, ws)
 	found, inSubmodule := contextFindings(found, prepared.Submodules, prepared.Companions)

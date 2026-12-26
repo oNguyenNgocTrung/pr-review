@@ -2304,8 +2304,27 @@ func TestReplayGivesFreeIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if ids := findingIDs(res.Open); !slices.Equal(ids, []string{"input-2", "c2", "c3-2", "c4-2", "c5-2"}) || len(res.Fixed) != 1 || len(res.Data.Rejected) != 3 {
+	if ids := findingIDs(res.Open); !slices.Equal(ids, []string{"input.2", "c2", "c3-2", "c4-2", "c5-2"}) || len(res.Fixed) != 1 || len(res.Data.Rejected) != 3 {
 		t.Errorf("open %q, %d fixed, rejected %+v", ids, len(res.Fixed), res.Data.Rejected)
+	}
+}
+
+// An id that only looks like one made from that of an accepted Finding is that of
+// another problem: it hides nothing.
+func TestReplayReportsWhatIsMoreSevereBesideASimilarID(t *testing.T) {
+	e := newReplayEnv(t)
+	e.cfg.Round = 2
+	e.cfg.Withdrawn = []Settled{{ID: "http-404", Severity: "P0", Round: 1, Reason: "cached"}, {ID: "http-2", Severity: "P0", Round: 1, Reason: "cached"}}
+	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "http", Severity: "P2"}}}}
+	v := confirmed("x", "puts 'a head'")
+	v.Severity = "P0"
+	setStages(t, huntOutcome(Candidate{ID: "http", Severity: "P0", Kind: "bug", Title: "T", Path: "app/a.rb", Line: 2}), verdictOutcome(v))
+	res, err := Replay(context.Background(), e.cfg, e.target)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if ids := findingIDs(res.Open); !slices.Equal(ids, []string{"http.2"}) {
+		t.Errorf("open %q, rejected %+v; want the P0", ids, res.Data.Rejected)
 	}
 }
 
