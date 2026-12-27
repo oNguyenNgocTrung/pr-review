@@ -20,7 +20,7 @@ check:
 
 # Runs a fake GitHub and a fake Claude, and builds bin/fakes/pr-review against
 # them, to try the command by hand. What it prints says how, and how to end it.
-# exec: a signal to make reaches the fakes, and they remove their folder.
+# exec: Ctrl-C, or a SIGTERM to make, reaches the fakes, and they remove their folder.
 fakes:
 	@go test -c -o bin/fakes.test ./cmd/pr-review
-	@PR_REVIEW_FAKES="$(CURDIR)/bin/fakes" exec bin/fakes.test -test.run='^TestFakes$$'
+	@PR_REVIEW_FAKES=bin/fakes exec bin/fakes.test -test.run='^TestFakes$$'
