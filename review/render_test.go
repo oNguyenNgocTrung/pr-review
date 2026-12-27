@@ -240,7 +240,7 @@ func TestRenderUnverified(t *testing.T) {
 func TestRenderUnverifiedSanitizes(t *testing.T) {
 	u := Unverified{Severity: "P9 <!-- x -->", Title: "t\n@team", Path: "p`q", Line: 1, Reason: "r\n```\n</details>"}
 	r := Render(RenderInput{Target: renderTgt, Round: 1, Unverified: []Unverified{u}})
-	if strings.Contains(r.Body, "P9") || !strings.Contains(r.Body, "- **P?** t @"+zeroWidthSpace+"team (`p'q:1`): r `"+zeroWidthSpace+"`` &lt;/details>\n") {
+	if strings.Contains(r.Body, "P9") || !strings.Contains(r.Body, "- **P?** t @"+zeroWidthSpace+"team (`p'q:1`): r \\`\\`\\` &lt;/details>\n") {
 		t.Errorf("not sanitized: %q", r.Body)
 	}
 }
@@ -277,7 +277,7 @@ func TestRenderNotReviewed(t *testing.T) {
 	want := "## Not reviewed\n\n" +
 		"- Agent configuration (2): `.mcp.json`, `sub/CLAUDE.md`\n" +
 		"- Symlinks (1): `leak`\n" +
-		"- Submodules (1): `ext'mod &lt;!-- x --&gt; @" + zeroWidthSpace + "octocat`\n" +
+		"- Submodules (1): `ext'mod <!-" + zeroWidthSpace + "- x --> @octocat`\n" +
 		"- Files over 1 MB (1): `big.txt`\n" +
 		"- Binary files (12): `img/01.png`, `img/02.png`, `img/03.png`, `img/04.png`, `img/05.png`, " +
 		"`img/06.png`, `img/07.png`, `img/08.png`, `img/09.png`, `img/10.png` and 2 more\n"
@@ -416,7 +416,7 @@ func TestRenderNeutralizesMarkdown(t *testing.T) {
 	}
 	// Text stays readable: escapes, not deletions.
 	r := Render(RenderInput{Target: renderTgt, Round: 1, Data: Data{Summary: "a < b and [x](y) at www.example.com"}})
-	if !strings.Contains(r.Body, `a &lt; b and \[x]\(y) at www.`+zeroWidthSpace+"example.com") {
+	if !strings.Contains(r.Body, `a &lt; b and \[x]\(y) at www\.`+zeroWidthSpace+"example.com") {
 		t.Errorf("summary rendered as %q", r.Body)
 	}
 }
