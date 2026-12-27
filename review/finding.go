@@ -73,6 +73,9 @@ const (
 	maxEvidenceSize = 2 << 20 // 2 MB
 )
 
+// tooShort is why checkEvidence refuses a quote whose only fault is its length.
+const tooShort = "quote too short"
+
 // Decode parses a Data document. `null` and `{}` yield an empty Data.
 func Decode(raw json.RawMessage) (Data, error) {
 	var d Data
@@ -87,8 +90,9 @@ var severityRank = map[string]int{"P0": 0, "P1": 1, "P2": 2}
 // Gate returns the Findings that pass the evidence gate, sorted by severity
 // (P0, P1, P2), then path, then line, and the Findings it dropped as
 // Unverified: Reason is "evidence gate: <why>", Claim is the Finding's
-// Problem. Evidence is only ever read through an os.Root on root, so no file
-// outside root is read. d.Rejected and d.Unverified are not touched.
+// Problem. A kept Finding has only its passing Evidence (see passingEvidence);
+// d is not changed. Evidence is only ever read through an os.Root on root, so
+// no file outside root is read.
 func Gate(d Data, root string) (kept []Finding, unverified []Unverified) {
 	r, rootErr := os.OpenRoot(root)
 	if r != nil {
@@ -96,7 +100,10 @@ func Gate(d Data, root string) (kept []Finding, unverified []Unverified) {
 	}
 	seen := map[string]bool{}
 	for _, f := range d.Findings {
-		reason := checkFinding(f, r, rootErr)
+		reason := checkFinding(f)
+		if reason == "" {
+			f.Evidence, reason = passingEvidence(f.Evidence, r, rootErr)
+		}
 		if reason == "" && strings.TrimSpace(f.ID) == "" {
 			reason = "empty id"
 		}
@@ -124,9 +131,9 @@ func Gate(d Data, root string) (kept []Finding, unverified []Unverified) {
 	return kept, unverified
 }
 
-// checkFinding returns "" when f passes, else the drop reason (duplicate ids
-// are handled by the caller).
-func checkFinding(f Finding, r *os.Root, rootErr error) string {
+// checkFinding returns "" when f passes, else the drop reason (its Evidence and
+// duplicate ids are handled by the caller).
+func checkFinding(f Finding) string {
 	if _, ok := severityRank[f.Severity]; !ok {
 		return "bad severity"
 	}
@@ -142,21 +149,35 @@ func checkFinding(f Finding, r *os.Root, rootErr error) string {
 	if !isRepoCode(f.Path) {
 		return "finding path is not repository code: " + f.Path
 	}
-	if len(f.Evidence) == 0 {
-		return "no evidence"
-	}
-	for _, ev := range f.Evidence {
-		if reason := checkEvidence(ev, r, rootErr); reason != "" {
-			return reason
-		}
-	}
 	return ""
 }
 
-func checkEvidence(ev Evidence, r *os.Root, rootErr error) string {
-	if countNonSpace(ev.Quote) < minQuoteChars {
-		return "quote too short"
+// passingEvidence applies the evidence gate to all the quotes of one Finding.
+// It returns those that pass, without the ones that are only too short, or why
+// the Finding is refused: a quote has another fault, or none passes. evs is not
+// changed.
+func passingEvidence(evs []Evidence, r *os.Root, rootErr error) (passing []Evidence, reason string) {
+	if len(evs) == 0 {
+		return nil, "no evidence"
 	}
+	for _, ev := range evs {
+		switch reason := checkEvidence(ev, r, rootErr); reason {
+		case "":
+			passing = append(passing, ev)
+		case tooShort:
+		default:
+			return nil, reason
+		}
+	}
+	if len(passing) == 0 {
+		return nil, tooShort
+	}
+	return passing, ""
+}
+
+// checkEvidence returns "" when ev passes, else why not: tooShort only when it
+// has no other fault.
+func checkEvidence(ev Evidence, r *os.Root, rootErr error) string {
 	// Cheap lexical rejection; the os.Root below is the real boundary
 	// (it also refuses symlinks that resolve outside root).
 	if !filepath.IsLocal(ev.Path) {
@@ -185,6 +206,9 @@ func checkEvidence(ev Evidence, r *os.Root, rootErr error) string {
 	}
 	if !strings.Contains(collapseSpace(string(data)), collapseSpace(ev.Quote)) {
 		return "quote not found in " + ev.Path
+	}
+	if countNonSpace(ev.Quote) < minQuoteChars {
+		return tooShort
 	}
 	return ""
 }

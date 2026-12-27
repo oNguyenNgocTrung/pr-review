@@ -213,3 +213,49 @@ func TestReplayCarriedLineNotInFile(t *testing.T) {
 		t.Errorf("the hunt was given a line that is not in the file:\n%s", prior)
 	}
 }
+
+// A quote too short to prove anything does not take a Finding with a real one
+// out of the Review, and is not shown as its evidence.
+func TestReplayShortQuoteSetAside(t *testing.T) {
+	const path = "app/job.rb"
+	e := newReplayEnvWith(t, fixtureOpts{headOnly: map[string]string{path: "def run\n  retry_forever(job)\nend\n"}})
+	valid := Evidence{Path: path, Line: 2, Quote: "retry_forever(job)"}
+	short := Evidence{Path: path, Line: 3, Quote: "end"}
+	var cands []Candidate
+	var verdicts []any
+	for _, c := range []struct {
+		id       string
+		evidence []Evidence
+	}{{"short-last", []Evidence{valid, short}}, {"short-first", []Evidence{short, valid}}} {
+		x := candidate(c.id, "P1")
+		x.Path, x.Line = path, 2
+		cands = append(cands, x)
+		v := confirmed(c.id, "")
+		v.Severity, v.Evidence = "P1", c.evidence
+		verdicts = append(verdicts, verdictOutcome(v))
+	}
+	setStages(t, huntOutcome(cands...), verdicts...)
+	res, err := Replay(context.Background(), e.cfg, e.target)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if len(res.Unverified) != 0 || strings.Contains(res.Review.Body, "Needs a human check") {
+		t.Errorf("Unverified = %+v, want none; the Review:\n%s", res.Unverified, res.Review.Body)
+	}
+	if len(res.Open) != 2 || len(res.Review.Comments) != 2 {
+		t.Fatalf("%d open Findings and %d inline comments, want 2 of each", len(res.Open), len(res.Review.Comments))
+	}
+	for _, f := range res.Open {
+		if !slices.Equal(f.Evidence, []Evidence{valid}) {
+			t.Errorf("%s: evidence = %+v, want only the valid quote", f.ID, f.Evidence)
+		}
+		if want := fmt.Sprintf("Problem %s (`%s:2`)", f.ID, path); !strings.Contains(res.Review.Body, want) {
+			t.Errorf("the Review lacks %q:\n%s", want, res.Review.Body)
+		}
+	}
+	for _, c := range res.Review.Comments {
+		if !strings.Contains(c.Body, valid.Quote) || strings.Contains(c.Body, "\nend\n") {
+			t.Errorf("the evidence shown is not the valid quote only:\n%s", c.Body)
+		}
+	}
+}

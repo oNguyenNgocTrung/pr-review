@@ -239,7 +239,7 @@ The tool is built not to spend paid extra usage. It ends a Round at its first Cl
 1. **Prepare.** The tool fetches the commit into a local mirror, then writes the source files into a temporary folder, the Workspace.
 2. **Hunt.** One Claude call reads the whole diff and the code around it, and lists Candidates: claims that something is wrong.
 3. **Verify.** Each Candidate goes to a separate Claude call that tries to prove it wrong. The Candidate is confirmed, refuted, or left Unverified. This call also sets the final severity.
-4. **Evidence gate.** Code, not Claude, checks each confirmed Candidate. It must quote real lines of the repository's files. If the quote is not in the file, the Candidate becomes Unverified instead of a Finding.
+4. **Evidence gate.** Code, not Claude, checks each confirmed Candidate. It must quote real lines of the repository's files, with at least one quote of 8 characters or more, not counting white space. A shorter quote that is in its file is set aside: it proves nothing, and the Review does not show it. If any quote is not in its file, or all are too short, the Candidate becomes Unverified instead of a Finding.
 5. **Place.** The tool checks that the line of each open Finding is in its file. When it is not, `run` prints a warning and the tool looks for the right line:
    - For a new Finding, the number may be a patch position: the line's place in a Part, one of the pieces of the diff the hunt was given. The tool uses the file's line that the Parts show there, unless the Finding quotes only other lines of that file.
    - Otherwise it uses a line the Finding quotes from that file.
