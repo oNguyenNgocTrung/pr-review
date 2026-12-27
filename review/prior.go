@@ -113,10 +113,11 @@ func DecodeRecheck(raw json.RawMessage) (Recheck, error) {
 // "fixed" and "withdrawn" count only when at least one of the answer's
 // Evidence passes the evidence gate against root; a Reply alone settles
 // nothing. "open" keeps the Finding, moved to the answer's Path, Line and
-// Evidence when all of that Evidence passes the gate. A failed call, an
-// unknown status, an unproven "fixed" or "withdrawn", or no answer keeps the
-// Finding open as it was and adds a note. A kept Finding without a FirstRound
-// gets round-1. open is ordered P0, P1, P2, then path, then line.
+// passing Evidence when that Evidence would pass for a new Finding (see
+// passingEvidence). A failed call, an unknown status, an unproven "fixed" or
+// "withdrawn", or no answer keeps the Finding open as it was and adds a note. A
+// kept Finding without a FirstRound gets round-1. open is ordered P0, P1, P2,
+// then path, then line.
 func Carry(prior []PriorFinding, answers []Recheck, errs []error, root string, round int) (open []Finding, fixed, withdrawn []Settled, notes []string) {
 	r, rootErr := os.OpenRoot(root)
 	if r != nil {
@@ -129,14 +130,6 @@ func Carry(prior []PriorFinding, answers []Recheck, errs []error, root string, r
 			}
 		}
 		return false
-	}
-	allPass := func(evs []Evidence) bool {
-		for _, ev := range evs {
-			if checkEvidence(ev, r, rootErr) != "" {
-				return false
-			}
-		}
-		return len(evs) > 0
 	}
 	for i, p := range prior {
 		f := p.Finding
@@ -172,8 +165,10 @@ func Carry(prior []PriorFinding, answers []Recheck, errs []error, root string, r
 				withdrawn = append(withdrawn, s)
 			}
 		case "open":
-			if filepath.IsLocal(a.Path) && isRepoCode(a.Path) && a.Line > 0 && allPass(a.Evidence) {
-				f.Path, f.Line, f.Evidence = a.Path, a.Line, a.Evidence
+			if filepath.IsLocal(a.Path) && isRepoCode(a.Path) && a.Line > 0 {
+				if passing, reason := passingEvidence(a.Evidence, r, rootErr); reason == "" {
+					f.Path, f.Line, f.Evidence = a.Path, a.Line, passing
+				}
 			}
 			keep("")
 		default:
