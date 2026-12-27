@@ -580,6 +580,7 @@ How access is limited:
 - Claude reads code but never runs it. A bug that shows only at run time can be missed.
 - At most 12 Candidates are verified in a Round, the most severe first. The rest are listed as Unverified.
 - A very long Review is shortened to fit GitHub's size limit. The JSON result keeps everything.
+- In the text of a Review and of its answers, code between backticks is shown as Claude wrote it, except that `<!--` gets an invisible character, so that no text can pass for one of the tool's hidden markers. A code block over several lines is shown as plain text, with its backticks.
 - `git fetch` runs with a minimal environment: proxy variables, custom CA variables such as `GIT_SSL_CAINFO`, and your git configuration are not used. Behind a proxy the fetch can fail even though the GitHub API calls work.
 - Two Rounds of the same commit can give different results.
 
