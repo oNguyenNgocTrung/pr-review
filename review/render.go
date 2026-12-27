@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -90,13 +91,17 @@ const (
 )
 
 var (
-	atRe      = regexp.MustCompile(`@([A-Za-z0-9])`)
-	htmlTagRe = regexp.MustCompile(`(?i)<(/?(?:details|summary)\b)`)
-	fenceRe   = regexp.MustCompile("(?:`{3,}|~{3,})")
-	idBadRe   = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-	wwwRe     = regexp.MustCompile(`(?i)www\.`)
-	issueRe   = regexp.MustCompile(`#([0-9])`)
-	ghRe      = regexp.MustCompile(`(?i)\b(gh)-([0-9])`)
+	atRe     = regexp.MustCompile(`@([A-Za-z0-9])`)
+	tildesRe = regexp.MustCompile("~{3,}")
+	idBadRe  = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+	wwwRe    = regexp.MustCompile(`(?i)(www)\.`)
+	issueRe  = regexp.MustCompile(`#([0-9])`)
+	ghRe     = regexp.MustCompile(`(?i)\b(gh)-([0-9])`)
+	// lineBreakRe also matches the indent of the next line, which is no part of
+	// the text.
+	lineBreakRe = regexp.MustCompile(`\n[ \t]*`)
+	// whiteSpaceRe also matches the white space of Unicode, such as U+00A0.
+	whiteSpaceRe = regexp.MustCompile(`[\s\p{Z}]+`)
 )
 
 const (
@@ -111,50 +116,153 @@ const (
 	maxReasonBytes = 400
 )
 
-// cleanSpan makes agent text safe inside an inline code span, where
-// markdown is not interpreted: it cannot forge a hidden marker, mention a
-// GitHub user or team, close a details block or open a code fence.
-func cleanSpan(s string) string {
-	s = strings.ReplaceAll(s, "&", "&amp;")
-	s = strings.ReplaceAll(s, "<!--", "&lt;!--")
-	s = strings.ReplaceAll(s, "-->", "--&gt;")
-	s = htmlTagRe.ReplaceAllString(s, "&lt;$1")
-	s = atRe.ReplaceAllString(s, "@"+zeroWidthSpace+"$1")
-	s = fenceRe.ReplaceAllStringFunc(s, func(m string) string {
-		return m[:1] + zeroWidthSpace + m[1:]
-	})
-	return s
+// clean makes agent text safe to embed as markdown, outside a code fence. The
+// code spans of s stay as they are (see breakMarkers); the rest is made inert by
+// cleanText.
+func clean(s string) string {
+	var out strings.Builder
+	for _, p := range textParts(s) {
+		if p.code {
+			if strings.HasSuffix(out.String(), "$") {
+				out.WriteString(zeroWidthSpace) // GitHub shows $`…`$ as math
+			}
+			out.WriteString(breakMarkers(p.s))
+		} else {
+			out.WriteString(cleanText(p.s))
+		}
+	}
+	return escapeLineStarts(out.String())
 }
 
-// clean makes agent text safe to embed as markdown, outside a code fence:
-// besides what cleanSpan prevents, it can hold no raw HTML (every "<" is
-// escaped), no image or link ("[" and "](" are escaped), no URL GitHub would
-// turn into a link (a zero-width space follows "://" and "www."), no
-// reference to an issue or pull request ("#12", "owner/repo#12", "GH-12":
-// a zero-width space follows "#" and "GH-"), and no line that starts a
-// heading, quote, list, rule, table row or setext underline (the first
-// character is escaped). The text reads the same.
-func clean(s string) string {
+// plainBreaks writes a carriage return, with its line feed if it has one, as a
+// line break, as GitHub reads it, and every other control character but a tab as
+// a space: some of GitHub's rules take a vertical tab or a form feed for white
+// space.
+func plainBreaks(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\r':
+			return '\n'
+		case unicode.IsControl(r) && r != '\n' && r != '\t':
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// textPart is a piece of a text: a code span with its backticks, or what is
+// between two spans.
+type textPart struct {
+	s    string
+	code bool
+}
+
+// textParts cuts s into its code spans, as CommonMark finds them, and the text
+// around them. In the text every backtick has a backslash before it. So GitHub
+// reads the same spans, and nothing that comes after s pairs with a backtick of
+// it. A span is written on one line, with a space for a line break in it, which is
+// how GitHub shows it.
+func textParts(s string) []textPart {
+	s = plainBreaks(s)
+	var parts []textPart
+	var text strings.Builder
+	endText := func() {
+		if text.Len() > 0 {
+			parts = append(parts, textPart{s: text.String()})
+			text.Reset()
+		}
+	}
+	for i := 0; i < len(s); {
+		n := 1
+		switch pair := s[i:min(i+2, len(s))]; {
+		case pair == `\\` || pair == "\\`": // a backslash or a backtick as itself
+			n = 2
+			text.WriteString(pair)
+		case s[i] != '`':
+			text.WriteByte(s[i])
+		case spanLen(s[i:]) > 0:
+			n = spanLen(s[i:])
+			endText()
+			parts = append(parts, textPart{lineBreakRe.ReplaceAllString(s[i:i+n], " "), true})
+		default:
+			n = backticks(s[i:])
+			text.WriteString(strings.Repeat("\\`", n))
+		}
+		i += n
+	}
+	endText()
+	return parts
+}
+
+// backticks is the number of backticks s starts with.
+func backticks(s string) int { return len(s) - len(strings.TrimLeft(s, "`")) }
+
+// spanLen is the length of the code span that s, which starts with a backtick,
+// starts with; 0 when that run of backticks has no partner in its paragraph. A
+// run of three or more may be a code fence, so its partner must be on its line.
+func spanLen(s string) int {
+	run := backticks(s)
+	for i := run; i < len(s); {
+		switch {
+		case s[i] == '`':
+			n := backticks(s[i:])
+			i += n
+			if n == run {
+				return i
+			}
+		case s[i] == '\n' && (run >= 3 || endsParagraph(s[i+1:])):
+			return 0
+		default:
+			i++
+		}
+	}
+	return 0
+}
+
+// endsParagraph is whether the first line of s is blank, or may start a block
+// that ends the paragraph before it.
+func endsParagraph(s string) bool {
+	line, _, _ := strings.Cut(s, "\n")
+	text := strings.TrimLeft(line, " \t")
+	return text == "" || strings.HasPrefix(text, "```") || strings.HasPrefix(text, "~~~") || escapeLineStarts(line) != line
+}
+
+// cleanText makes text outside a code span inert: it can hold no hidden marker
+// or raw HTML (every "<" is escaped), no mention of a GitHub user or team, no
+// fence of tildes (for backticks see textParts), no image or link ("[" and "]("
+// are escaped), no URL GitHub would turn into a link, which would also take the
+// first backtick of a span after it ("://" and the dot of "www." are escaped, and
+// a zero-width space follows them), and no reference to an issue or pull request
+// ("#12", "owner/repo#12", "GH-12": a zero-width space follows "#" and "GH-").
+// The text reads the same.
+func cleanText(s string) string {
 	s = strings.ReplaceAll(s, "&", "&amp;")
 	s = strings.ReplaceAll(s, "<", "&lt;")
 	s = strings.ReplaceAll(s, "-->", "--&gt;")
 	s = atRe.ReplaceAllString(s, "@"+zeroWidthSpace+"$1")
-	s = fenceRe.ReplaceAllStringFunc(s, func(m string) string {
+	s = tildesRe.ReplaceAllStringFunc(s, func(m string) string {
 		return m[:1] + zeroWidthSpace + m[1:]
 	})
 	s = strings.ReplaceAll(s, "[", `\[`)
 	s = strings.ReplaceAll(s, "](", `]\(`)
-	s = strings.ReplaceAll(s, "://", "://"+zeroWidthSpace)
-	s = wwwRe.ReplaceAllString(s, "${0}"+zeroWidthSpace)
+	s = strings.ReplaceAll(s, "://", `\://`+zeroWidthSpace)
+	s = wwwRe.ReplaceAllString(s, `$1\.`+zeroWidthSpace)
 	s = issueRe.ReplaceAllString(s, "#"+zeroWidthSpace+"$1")
-	s = ghRe.ReplaceAllString(s, "$1-"+zeroWidthSpace+"$2")
-	return escapeLineStarts(s)
+	return ghRe.ReplaceAllString(s, "$1-"+zeroWidthSpace+"$2")
+}
+
+// breakMarkers keeps s, which is code that GitHub shows as it is, from holding a
+// hidden marker: this tool and others look for those in the raw text.
+func breakMarkers(s string) string {
+	return strings.ReplaceAll(s, "<!--", "<!-"+zeroWidthSpace+"-")
 }
 
 // escapeLineStarts puts a backslash before the first character of each line
-// of s when it is #, >, -, *, +, =, _ or |, or before the dot or parenthesis
-// after a leading number, so no line becomes a heading, quote, list item,
-// rule, table row or setext underline.
+// of s when it is #, >, -, *, +, =, _ or |, or a colon before a dash, or before
+// the dot or parenthesis after a leading number, so no line becomes a heading,
+// quote, list item, rule, setext underline, or the row or the delimiter row of a
+// table (which would cut the code spans in it at each "|").
 func escapeLineStarts(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
@@ -166,7 +274,7 @@ func escapeLineStarts(s string) string {
 			continue
 		}
 		switch c := l[j]; {
-		case strings.IndexByte("#>-*+=_|", c) >= 0:
+		case strings.IndexByte("#>-*+=_|", c) >= 0, strings.HasPrefix(l[j:], ":-"):
 			lines[i] = l[:j] + `\` + l[j:]
 		case c >= '0' && c <= '9':
 			k := j
@@ -182,13 +290,29 @@ func escapeLineStarts(s string) string {
 }
 
 // cleanLine is clean for text that must stay on one line.
-func cleanLine(s string) string {
-	return clean(strings.Join(strings.Fields(s), " "))
+func cleanLine(s string) string { return clean(oneLine(s)) }
+
+// oneLine writes s on one line, with one space for white space outside its code
+// spans.
+func oneLine(s string) string {
+	var out strings.Builder
+	for _, p := range textParts(s) {
+		if !p.code {
+			p.s = whiteSpaceRe.ReplaceAllString(p.s, " ")
+		}
+		out.WriteString(p.s)
+	}
+	return strings.TrimSpace(out.String())
 }
 
-// cleanCode is for text inside an inline code span: no backticks, one line.
-func cleanCode(s string) string {
-	return strings.ReplaceAll(cleanSpan(strings.Join(strings.Fields(s), " ")), "`", "'")
+// codeSpan shows s, such as a path or a login, as code on one line. A backtick
+// becomes "'", so nothing in s ends the span.
+func codeSpan(s string) string {
+	s = breakMarkers(strings.ReplaceAll(collapseSpace(plainBreaks(s)), "`", "'"))
+	if s == "" {
+		s = " " // two backticks with nothing between them would be no span
+	}
+	return "`" + s + "`"
 }
 
 // sev returns a known severity, or a fixed placeholder.
@@ -225,17 +349,21 @@ func shortReason(s string) string { return shortLine(s, maxReasonBytes) }
 // shortLine is cleanLine of s, first shortened to n bytes on a character
 // boundary, with " …", when longer.
 func shortLine(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = oneLine(s)
 	if len(s) > n {
-		s = cutBytes(s, n) + " …"
+		cut := cutBytes(s, n)
+		if s[len(cut)] == '`' {
+			cut = strings.TrimSuffix(cut, `\`) // the one oneLine wrote before it
+		}
+		s = cut + " …"
 	}
-	return cleanLine(s)
+	return clean(s)
 }
 
 // fenceParts returns a code fence around text, longer than any backtick run
 // in text: its opening line, the text, and its closing line.
 func fenceParts(lang, text string) (open, body, close string) {
-	text = strings.ReplaceAll(text, "<!--", "<!-"+zeroWidthSpace+"-")
+	text = breakMarkers(text)
 	longest, run := 0, 0
 	for _, r := range text {
 		if r == '`' {
@@ -258,11 +386,11 @@ func fence(lang, text string) string {
 }
 
 func location(path string, line int) string {
-	return fmt.Sprintf("`%s:%d`", cleanCode(path), line)
+	return codeSpan(fmt.Sprintf("%s:%d", path, line))
 }
 
 // loginText shows a login so that it notifies nobody.
-func loginText(login string) string { return "`" + cleanCode(login) + "`" }
+func loginText(login string) string { return codeSpan(login) }
 
 // refusalText says why the acceptance of the Finding id did not count; "" when
 // refused has none.
@@ -298,6 +426,32 @@ func cutBytes(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// cutInert is cutBytes for text that clean returned, which it does not cut inside
+// a code span, an escape or an entity either: what is left of one would be read
+// in another way. It ends before it instead.
+func cutInert(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	end := 0
+	for next := 0; next <= n; {
+		end = next
+		size := 1
+		switch s[end] {
+		case '`':
+			size = max(1, spanLen(s[end:]))
+		case '\\':
+			if s[end+1:] != "" && s[end+1] < utf8.RuneSelf {
+				size = 2
+			}
+		case '&':
+			size = max(1, strings.IndexByte(s[end:], ';')+1)
+		}
+		next += size
+	}
+	return cutBytes(s, end)
 }
 
 // Render builds the review body and one inline comment per anchorable
@@ -403,7 +557,7 @@ func Render(in RenderInput) Review {
 	if len(short) > 7 {
 		short = short[:7]
 	}
-	footer := fmt.Sprintf("Reviews (%d) · Last reviewed commit: `%s`", in.Round, cleanCode(short))
+	footer := fmt.Sprintf("Reviews (%d) · Last reviewed commit: %s", in.Round, codeSpan(short))
 	if in.Elapsed != 0 {
 		footer += " · Reviewed in " + seconds(in.Elapsed)
 	}
@@ -530,8 +684,8 @@ func (b *body) String() string {
 // fitBody renders b within limit bytes. While it is too long it leaves out,
 // in this order: the Diagram; the Pre-existing, last first; the Withdrawn, then
 // the Accepted, then the Fixed lines, last first; the details of the Findings outside the
-// diff, last first; the P2 Findings, last first; then the Summary (shortened
-// on a character boundary, or left out); the Not reviewed lines and the Needs
+// diff, last first; the P2 Findings, last first; then the Summary (shortened,
+// see cutInert, or left out); the Not reviewed lines and the Needs
 // a human check lines, last first; and last the P1 then the P0 Findings. The
 // verdict, which counts every Finding, the Escalated line, the footer and the
 // hidden marker are always kept, and nothing is ever cut inside a code fence
@@ -571,12 +725,10 @@ func fitBody(b *body, limit int) string {
 		const note = " …"
 		for !fits() && b.summary != "" {
 			keep := len(b.summary) - (len(out) - limit) - len(note)
-			if keep <= 0 {
-				b.summary = ""
-				break
+			b.summary = cutInert(strings.TrimSuffix(b.summary, note), keep)
+			if b.summary != "" {
+				b.summary += note
 			}
-			b.summary = strings.TrimSuffix(b.summary, note)
-			b.summary = cutBytes(b.summary, keep) + note
 		}
 	}
 	for b.notReviewedCut < len(b.notReviewed) && !fits() {
@@ -602,7 +754,7 @@ func notReviewedLines(byKind map[string][]string) []string {
 		}
 		shown := make([]string, 0, maxNotReviewedPaths)
 		for _, p := range paths[:min(len(paths), maxNotReviewedPaths)] {
-			shown = append(shown, "`"+cleanCode(p)+"`")
+			shown = append(shown, codeSpan(p))
 		}
 		line := fmt.Sprintf("\n- %s (%d): %s", l.label, len(paths), strings.Join(shown, ", "))
 		if more := len(paths) - maxNotReviewedPaths; more > 0 {
@@ -629,7 +781,7 @@ func unreadPartsLine(unread []DiffPart, total int) string {
 	}
 	shown := make([]string, 0, maxNotReviewedPaths)
 	for _, p := range paths[:min(len(paths), maxNotReviewedPaths)] {
-		shown = append(shown, "`"+cleanCode(p)+"`")
+		shown = append(shown, codeSpan(p))
 	}
 	line := fmt.Sprintf("\n- Diff not read by the reviewer (%d of %d parts, %d files): %s", len(unread), total, len(paths), strings.Join(shown, ", "))
 	if more := len(paths) - maxNotReviewedPaths; more > 0 {
@@ -649,22 +801,22 @@ type commentWriter struct {
 	cut  bool
 }
 
-// write adds the text s, or as much of it as room allows (never ending
-// inside a character); it reports false once it had to cut.
-func (w *commentWriter) write(s string) bool {
+// write adds s, which is text that clean returned, or as much of it as room
+// allows (see cutInert); it reports false once it had to cut.
+func (w *commentWriter) write(s string) bool { return w.add(s, cutInert) }
+
+// quote is write for text in a code fence, where every character is itself.
+func (w *commentWriter) quote(s string) bool { return w.add(s, cutBytes) }
+
+func (w *commentWriter) add(s string, cut func(s string, n int) string) bool {
 	if w.cut {
 		return false
 	}
-	if len(s) <= w.room {
-		w.b.WriteString(s)
-		w.room -= len(s)
-		return true
-	}
-	part := cutBytes(s, w.room)
+	part := cut(s, w.room)
 	w.b.WriteString(part)
 	w.room -= len(part)
-	w.cut = true
-	return false
+	w.cut = len(part) < len(s)
+	return !w.cut
 }
 
 // whole adds the markup s only if all of it fits; it reports false, having
@@ -674,7 +826,7 @@ func (w *commentWriter) whole(s string) bool {
 		w.cut = true
 		return false
 	}
-	return w.write(s)
+	return w.quote(s)
 }
 
 // inlineBody renders a Finding's inline comment within maxCommentBytes. When
@@ -711,9 +863,9 @@ func inlineBody(f Finding) string {
 				w.cut = true
 				return
 			}
-			w.write(open)
+			w.quote(open)
 			w.room -= len(close)
-			full := w.write(quote)
+			full := w.quote(quote)
 			w.b.WriteString(close)
 			if !full || !w.whole("\n") {
 				return

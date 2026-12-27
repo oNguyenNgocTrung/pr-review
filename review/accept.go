@@ -482,8 +482,10 @@ var placeRe = regexp.MustCompile(`:[0-9]+[,)]`)
 // shows is whether a line of q holds the title of f, whole or as the Review
 // shortens it, and no place in another file after it.
 func (q quotedBlock) shows(f Finding) bool {
+	titles := []string{plain(f.Title), plain(strings.TrimSuffix(shortTitle(f.Title), " …")),
+		plain(cutBytes(collapseSpace(f.Title), maxTitleBytes))} // as version 0.3.0 shortened it
 	return slices.ContainsFunc(q.lines, func(line string) bool {
-		return slices.ContainsFunc([]string{plain(f.Title), plain(strings.TrimSuffix(shortTitle(f.Title), " …"))}, func(title string) bool {
+		return slices.ContainsFunc(titles, func(title string) bool {
 			if !holds(line, title) {
 				return false
 			}
@@ -520,15 +522,20 @@ func holds(s, part string) bool {
 	}
 }
 
+// ampRe matches an ampersand written as an entity, as often as that was done.
+var ampRe = regexp.MustCompile(`&(?:amp;)+`)
+
 // plain is s in lower case without what differs between a title and a quote of
 // the Review that shows it: Markdown marks, HTML entities, characters that are
-// not seen, and white space beyond one space.
+// not seen, and white space beyond one space. An entity in the title itself is
+// read too, however often it was escaped: up to version 0.3.0 the Review escaped
+// the code between backticks, and since then it does not.
 func plain(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if strings.ContainsRune("*_`~\\[]", r) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r
-	}, html.UnescapeString(s))
-	return strings.ToLower(collapseSpace(s))
+	}, s)
+	return strings.ToLower(collapseSpace(html.UnescapeString(ampRe.ReplaceAllString(s, "&"))))
 }
