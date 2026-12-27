@@ -1,4 +1,4 @@
-.PHONY: build install test check
+.PHONY: build install test check fakes
 
 # Builds bin/pr-review.
 build:
@@ -17,3 +17,10 @@ test:
 check:
 	go vet ./...
 	@files="$$(gofmt -l .)"; if [ -n "$$files" ]; then echo "run gofmt -w on:"; echo "$$files"; exit 1; fi
+
+# Runs a fake GitHub and a fake Claude, and builds bin/fakes/pr-review against
+# them, to try the command by hand. What it prints says how, and how to end it.
+# exec: a signal to make reaches the fakes, and they remove their folder.
+fakes:
+	@go test -c -o bin/fakes.test ./cmd/pr-review
+	@PR_REVIEW_FAKES="$(CURDIR)/bin/fakes" exec bin/fakes.test -test.run='^TestFakes$$'

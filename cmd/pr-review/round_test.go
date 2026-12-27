@@ -157,6 +157,10 @@ type pullRequest7 struct {
 	onPost func(ctx context.Context)
 	// waiting runs once, before the next Review is taken, when set.
 	waiting func()
+	// refuse is told of a request that is not for this GitHub (elsewhere) or that
+	// it cannot answer, which then fails; without it, the test does.
+	refuse func(r *http.Request, elsewhere bool)
+	token  string // the only one accepted, when set
 	discussion
 }
 
@@ -177,6 +181,7 @@ type discussion struct {
 type comment struct {
 	id, review, replyTo int64
 	login, kind, body   string
+	at                  string // <path>:<line>, of an inline comment of a Review
 }
 
 // talkTime is when the comment with this id was written, or the Review posted
@@ -317,6 +322,13 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 		broken := f.broken
 		f.mu.Unlock()
 		switch what := r.Method + " " + r.URL.Path; {
+		case f.refuse != nil && r.URL.Host != "": // asked as a proxy
+			f.refuse(r, true)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		case f.token != "" && r.Header.Get("Authorization") != "Bearer "+f.token:
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		case what == broken:
 			w.WriteHeader(http.StatusBadGateway)
 			return
@@ -398,7 +410,10 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 		case f.mayPost && what == "POST "+pull+"/reviews":
 			var b struct {
 				Body     string
-				Comments []struct{ Body string }
+				Comments []struct {
+					Path, Body string
+					Line       int
+				}
 			}
 			json.NewDecoder(r.Body).Decode(&b)
 			f.mu.Lock()
@@ -417,7 +432,8 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			f.posted, f.postedAt = append(f.posted, b.Body), append(f.postedAt, talkTime(f.lastID))
 			for _, c := range b.Comments {
 				f.inline = append(f.inline, c.Body)
-				f.add(&f.comments, comment{review: int64(4 + len(f.posted)), login: "me", kind: "User", body: c.Body})
+				f.add(&f.comments, comment{review: int64(4 + len(f.posted)), login: "me", kind: "User", body: c.Body,
+					at: fmt.Sprintf("%s:%d", c.Path, c.Line)})
 			}
 			id, posting := 4+len(f.posted), f.onPost
 			f.mu.Unlock()
@@ -426,6 +442,10 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			}
 			time.Sleep(f.postTakes)
 			v = map[string]any{"id": id, "html_url": "https://github.com/acme/app/pull/7#r5"}
+		case f.refuse != nil:
+			f.refuse(r, false)
+			w.WriteHeader(http.StatusNotFound)
+			return
 		default:
 			t.Errorf("unexpected request %s", what)
 		}
