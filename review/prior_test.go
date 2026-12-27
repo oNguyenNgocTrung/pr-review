@@ -122,6 +122,60 @@ func TestCarryOpenMovesLocation(t *testing.T) {
 	}
 }
 
+// A short quote beside a real one does not hold a moved Finding at its old
+// place.
+func TestCarryOpenShortQuotes(t *testing.T) {
+	root := gateRoot(t)
+	p := []PriorFinding{prior("a", "P1", "app/old.rb", 9)}
+	short := Evidence{Path: "app/a.rb", Line: 3, Quote: "end"}
+
+	a := recheck("open", quoteHere)
+	valid := a.Evidence[0]
+	a.Evidence = []Evidence{short, valid}
+	open, _, _, notes := Carry(p, []Recheck{a}, []error{nil}, root, 2)
+	if len(open) != 1 || len(notes) != 0 {
+		t.Fatalf("open %v, notes %v", open, notes)
+	}
+	if f := open[0]; f.Path != "app/a.rb" || f.Line != 2 || !slices.Equal(f.Evidence, []Evidence{valid}) {
+		t.Errorf("open = %+v, want it at app/a.rb:2 with only the valid quote", f)
+	}
+	if !slices.Equal(a.Evidence, []Evidence{short, valid}) {
+		t.Errorf("the answer's Evidence was changed: %+v", a.Evidence)
+	}
+
+	for name, evidence := range map[string][]Evidence{
+		"only short":        {short, short},
+		"short not in file": {valid, {Path: "app/a.rb", Line: 3, Quote: "fi"}},
+		"long not in file":  {valid, short, {Path: "app/a.rb", Line: 2, Quote: quoteMissing}},
+	} {
+		a.Evidence = evidence
+		open, _, _, notes := Carry(p, []Recheck{a}, []error{nil}, root, 2)
+		if len(open) != 1 || len(notes) != 0 {
+			t.Fatalf("%s: open %v, notes %v", name, open, notes)
+		}
+		if f := open[0]; f.Path != "app/old.rb" || f.Line != 9 || !slices.Equal(f.Evidence, p[0].Evidence) {
+			t.Errorf("%s: open = %+v, want it as it was", name, f)
+		}
+	}
+}
+
+// Short quotes alone settle nothing.
+func TestCarrySettlesNothingOnShortQuotes(t *testing.T) {
+	root := gateRoot(t)
+	p := []PriorFinding{prior("a", "P1", "app/a.rb", 2)}
+	for _, status := range []string{"fixed", "withdrawn"} {
+		a := recheck(status, "end")
+		a.Evidence = append(a.Evidence, Evidence{Path: "app/a.rb", Line: 1, Quote: "class A"})
+		open, fixed, withdrawn, notes := Carry(p, []Recheck{a}, []error{nil}, root, 2)
+		if len(open) != 1 || len(fixed) != 0 || len(withdrawn) != 0 {
+			t.Fatalf("%s: open %v, fixed %v, withdrawn %v", status, open, fixed, withdrawn)
+		}
+		if want := []string{"a: recheck said " + status + " without a quote that exists in the code; kept open"}; !slices.Equal(notes, want) {
+			t.Errorf("notes = %q, want %q", notes, want)
+		}
+	}
+}
+
 func TestCarryErrorKeepsOpen(t *testing.T) {
 	root := gateRoot(t)
 	p := []PriorFinding{prior("a", "P1", "app/a.rb", 2), prior("b", "P2", "app/a.rb", 3)}

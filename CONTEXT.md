@@ -24,7 +24,7 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Pre-existing**: a problem that was there before the pull request and is not caused by it. It is not a Finding.
 
-**Evidence gate**: the check, done by code and not by Claude, that a Finding quotes text really present in a file of the Workspace. Only differences in white space are ignored.
+**Evidence gate**: the check, done by code and not by Claude, that a Finding quotes text really present in a file of the Workspace. Only differences in white space are ignored. Every quote must be in its file, and at least one must have 8 characters or more, not counting white space. A shorter one that is in its file is set aside: it is not part of the Finding's evidence. The new place in an `open` answer of a Recheck passes the same check, or the Finding stays where it was.
 
 **Recheck**: a check, in a later Round, of a Finding that is still open. The answer is `open`, `fixed` or `withdrawn`. When in doubt it is `open`.
 

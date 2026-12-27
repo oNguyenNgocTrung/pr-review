@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -120,6 +121,69 @@ func TestGateDropsNonCodePaths(t *testing.T) {
 	f.Path, f.Evidence[0].Path = ".pr-reviewer/a.rb", ".pr-reviewer/a.rb"
 	if kept, dropped := Gate(Data{Findings: []Finding{f}}, root); len(kept) != 1 {
 		t.Errorf(".pr-reviewer/a.rb dropped: %+v", dropped)
+	}
+}
+
+// Beside a real quote, one that is too short is set aside, but only when it
+// has no other fault.
+func TestGateShortQuotes(t *testing.T) {
+	root := gateRoot(t)
+	writeFixtureFile(t, root, ".git/HEAD", "end\n")
+	at := func(path, quote string) Evidence { return Evidence{Path: path, Line: 3, Quote: quote} }
+	valid, short := ok().Evidence[0], at("app/a.rb", "end")
+	cases := map[string]struct {
+		evidence []Evidence
+		want     string // the reason; "" when the Finding is kept
+	}{
+		"one short":              {[]Evidence{short}, "quote too short"},
+		"several short":          {[]Evidence{short, at("app/a.rb", "class A"), at("app/a.rb", "")}, "quote too short"},
+		"8 characters":           {[]Evidence{at("app/a.rb", "(role: pa")}, ""},
+		"7 characters":           {[]Evidence{at("app/a.rb", "(role: p")}, "quote too short"},
+		"short not in file":      {[]Evidence{valid, at("app/a.rb", "fi")}, "quote not found in app/a.rb"},
+		"short, file missing":    {[]Evidence{valid, at("app/nope.rb", "end")}, "evidence file missing: app/nope.rb"},
+		"short, outside":         {[]Evidence{valid, at("../a.rb", "end")}, "evidence path escapes the workspace: ../a.rb"},
+		"short, not code":        {[]Evidence{valid, at(".git/HEAD", "end")}, "evidence path is not repository code: .git/HEAD"},
+		"empty, file missing":    {[]Evidence{valid, at("app/nope.rb", "")}, "evidence file missing: app/nope.rb"},
+		"long not in file":       {[]Evidence{valid, short, at("app/a.rb", quoteMissing)}, "quote not found in app/a.rb"},
+		"only short, one absent": {[]Evidence{short, at("app/a.rb", "fi")}, "quote not found in app/a.rb"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := ok()
+			f.Evidence = c.evidence
+			kept, dropped := Gate(Data{Findings: []Finding{f}}, root)
+			if c.want == "" {
+				if len(kept) != 1 || len(dropped) != 0 {
+					t.Fatalf("kept=%+v dropped=%+v, want it kept", kept, dropped)
+				}
+				return
+			}
+			if len(kept) != 0 || len(dropped) != 1 {
+				t.Fatalf("kept=%+v dropped=%+v, want it dropped", kept, dropped)
+			}
+			if want := "evidence gate: " + c.want; dropped[0].Reason != want {
+				t.Errorf("reason = %q, want %q", dropped[0].Reason, want)
+			}
+		})
+	}
+}
+
+// The quote of the Finding's own line may be the one set aside.
+func TestGateShortQuoteOfOwnLine(t *testing.T) {
+	f := ok()
+	f.Line = 3
+	valid := Evidence{Path: "app/a.rb", Line: 2, Quote: quoteHere}
+	f.Evidence = []Evidence{{Path: "app/a.rb", Line: 3, Quote: "end"}, valid}
+	given := slices.Clone(f.Evidence)
+	kept, dropped := Gate(Data{Findings: []Finding{f}}, gateRoot(t))
+	if len(kept) != 1 || len(dropped) != 0 {
+		t.Fatalf("kept=%+v dropped=%+v, want it kept", kept, dropped)
+	}
+	if kept[0].Line != 3 || !slices.Equal(kept[0].Evidence, []Evidence{valid}) {
+		t.Errorf("kept = %+v, want line 3 with only the valid quote", kept[0])
+	}
+	if !slices.Equal(f.Evidence, given) {
+		t.Errorf("the Evidence given was changed: %+v", f.Evidence)
 	}
 }
 
