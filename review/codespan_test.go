@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // everywhere is what is posted when every text that the model or a person wrote
@@ -67,6 +68,9 @@ var backtickRunRe = regexp.MustCompile("`+")
 var addressRe = regexp.MustCompile(`^(?i)(https?://|www\.)[^\s<]*`)
 var fenceLineRe = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})([^`]*)$")
 
+// maxRun is the longest run of backticks that GitHub takes for the start of a span.
+const maxRun = 80
+
 // readSpans reads md by the rules of CommonMark and GitHub, on its own, not with the code
 // under test: the code of each span, and what is outside of the spans and of the
 // code fences, with spanMark for each span.
@@ -93,7 +97,7 @@ func readSpans(md string) (spans []string, outside string) {
 			}
 			run := backtickRunRe.FindString(s[i:])
 			end := -1
-			for at := i + len(run); end < 0; {
+			for at := i + len(run); end < 0 && len(run) <= maxRun; {
 				loc := backtickRunRe.FindStringIndex(s[at:])
 				if loc == nil {
 					break
@@ -197,6 +201,66 @@ func TestBackticksAreReadAsGitHubReadsThem(t *testing.T) {
 	} {
 		if got := problemIn(t, commentWith(c.text)); got != c.want {
 			t.Errorf("%s: %q is shown as %q, want %q", name, c.text, got, c.want)
+		}
+	}
+}
+
+// GitHub starts no span with a run of more than 80 backticks, though CommonMark
+// sets no limit.
+func TestLongRunOfBackticks(t *testing.T) {
+	const code = " @name <b>q</b> [l](https://example.com) #1 "
+	for _, n := range []int{maxRun, maxRun + 1, 100} {
+		run := strings.Repeat("`", n)
+		for name, s := range everywhere(run + code + run) {
+			name = fmt.Sprintf("the %s with runs of %d", name, n)
+			notLive(t, name, s)
+			spans, _ := readSpans(s)
+			if got := slices.Contains(spans, code); got != (n <= maxRun) {
+				t.Errorf("%s shows the text as code: %v", name, got)
+			}
+			if n > maxRun && !strings.Contains(s, strings.Repeat("\\`", n)+" @") {
+				t.Errorf("%s does not show the backticks as themselves", name)
+			}
+		}
+	}
+	// Inside a shorter span such a run is code like any other.
+	text := "`a " + strings.Repeat("`", 100) + " @name`"
+	if got := problemIn(t, commentWith(text)); got != text {
+		t.Errorf("%q is shown as %q", text, got)
+	}
+}
+
+// The time to render a text grows with its length, not with the square of it: with
+// that, one clean of these texts takes a minute or so, and there are dozens.
+func TestManyBackticksTakeNoLongTime(t *testing.T) {
+	const size = 300_000
+	fill := func(unit string) string { return strings.Repeat(unit, size/len(unit)) }
+	runs := ""
+	for n := 1; n < 200; n++ {
+		runs += strings.Repeat("`", n) + " "
+	}
+	for name, text := range map[string]string{
+		"runs of one between runs of two":    fill("\\`` "),
+		"the same, on lines":                 fill("\\``\n"),
+		"runs of two between runs of three":  fill("\\``` "),
+		"runs of every length":               fill(runs),
+		"runs of every length without order": fill("\\" + runs),
+		"spans":                              fill("`a` "),
+		"one span":                           "`" + fill("a``\n") + "`",
+		"backticks":                          fill("`"),
+		"backslashes":                        fill("\\") + "`",
+		"dollar signs":                       fill("$`a`"),
+		"ampersands":                         fill("&"),
+	} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			everywhere(text)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatalf("%s: not rendered after a minute", name)
 		}
 	}
 }

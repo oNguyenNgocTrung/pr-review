@@ -173,6 +173,7 @@ func textParts(s string) []textPart {
 			text.Reset()
 		}
 	}
+	alone := map[int]int{} // by the length of a run of backticks: up to where it has no partner
 	for i := 0; i < len(s); {
 		n := 1
 		switch pair := s[i:min(i+2, len(s))]; {
@@ -181,13 +182,21 @@ func textParts(s string) []textPart {
 			text.WriteString(pair)
 		case s[i] != '`':
 			text.WriteByte(s[i])
-		case spanLen(s[i:]) > 0:
-			n = spanLen(s[i:])
-			endText()
-			parts = append(parts, textPart{lineBreakRe.ReplaceAllString(s[i:i+n], " "), true})
 		default:
 			n = backticks(s[i:])
-			text.WriteString(strings.Repeat("\\`", n))
+			end, ok := 0, false
+			if i >= alone[n] { // else the search would end where it did before
+				if end, ok = spanEnd(s[i:]); !ok {
+					alone[n] = i + end
+				}
+			}
+			if !ok {
+				text.WriteString(strings.Repeat("\\`", n))
+				break
+			}
+			n = end
+			endText()
+			parts = append(parts, textPart{lineBreakRe.ReplaceAllString(s[i:i+n], " "), true})
 		}
 		i += n
 	}
@@ -198,26 +207,34 @@ func textParts(s string) []textPart {
 // backticks is the number of backticks s starts with.
 func backticks(s string) int { return len(s) - len(strings.TrimLeft(s, "`")) }
 
-// spanLen is the length of the code span that s, which starts with a backtick,
-// starts with; 0 when that run of backticks has no partner in its paragraph. A
-// run of three or more may be a code fence, so its partner must be on its line.
-func spanLen(s string) int {
+// maxBackticks is the longest run of backticks that GitHub takes for the start of
+// a code span; CommonMark sets no limit.
+const maxBackticks = 80
+
+// spanEnd is the end of the code span that s, which starts with a backtick, starts
+// with. When that run of backticks has no partner in its paragraph, ok is false
+// and end is where the search for one ended. A run of three or more may be a code
+// fence, so its partner must be on its line.
+func spanEnd(s string) (end int, ok bool) {
 	run := backticks(s)
+	if run > maxBackticks {
+		return run, false
+	}
 	for i := run; i < len(s); {
 		switch {
 		case s[i] == '`':
 			n := backticks(s[i:])
 			i += n
 			if n == run {
-				return i
+				return i, true
 			}
 		case s[i] == '\n' && (run >= 3 || endsParagraph(s[i+1:])):
-			return 0
+			return i, false
 		default:
 			i++
 		}
 	}
-	return 0
+	return len(s), false
 }
 
 // endsParagraph is whether the first line of s is blank, or may start a block
@@ -441,7 +458,7 @@ func cutInert(s string, n int) string {
 		size := 1
 		switch s[end] {
 		case '`':
-			size = max(1, spanLen(s[end:]))
+			size, _ = spanEnd(s[end:]) // in such text every backtick is of a span
 		case '\\':
 			if s[end+1:] != "" && s[end+1] < utf8.RuneSelf {
 				size = 2
