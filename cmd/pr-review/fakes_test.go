@@ -109,6 +109,10 @@ func makeFakesFolder(dir string) (remove func() error, err error) {
 			return nil, err
 		}
 		defer old.Close()
+		os.Remove(filepath.Join(dir, "pr-review"))
+		if err := endRuns(filepath.Join(dir, "tmp") + "/"); err != nil {
+			return nil, err
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			return nil, err
 		}
@@ -217,17 +221,17 @@ exec '%s' "$@"
 	}
 	t.Cleanup(func() { // before any folder that a run writes to is removed
 		os.Remove(file)
-		if err := endRuns(built); err != nil {
+		if err := endRuns(built + " "); err != nil {
 			t.Error(err)
 		}
 	})
 }
 
-// endRuns ends what still runs of the program built, as SIGTERM does, and waits
-// until it has ended: after 10 seconds it is killed.
-func endRuns(built string) error {
+// endRuns ends, with SIGTERM, each process whose command line starts with prefix,
+// and waits until it has ended: after 10 seconds it is killed.
+func endRuns(prefix string) error {
 	for i := 0; i < 120; i++ {
-		pids, err := exec.Command("pgrep", "-f", "^"+regexp.QuoteMeta(built)+" ").Output()
+		pids, err := exec.Command("pgrep", "-f", "^"+regexp.QuoteMeta(prefix)).Output()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 { // none
 			return nil
@@ -243,7 +247,7 @@ func endRuns(built string) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return errors.New("a run does not end: " + built)
+	return errors.New("a run does not end: " + prefix)
 }
 
 // gitWith runs git in the bare repository repo, with folder as its files.
@@ -435,8 +439,25 @@ func TestFakesFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".fakes"), nil, 0o644); err != nil { // no run holds it
 		t.Fatal(err)
 	}
+	// A Round of the killed run goes on, and would make its folders again.
+	program := filepath.Join(dir, "tmp", "claude")
+	if err := os.Mkdir(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(testutil.FakeClaude(t), program); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	old := exec.CommandContext(ctx, program, "-p", "/fake sleep:60s")
+	if err := old.Start(); err != nil {
+		t.Fatal(err)
+	}
 	if remove, err = makeFakesFolder(dir); err != nil || there(mine) {
 		t.Fatalf("the folder of a killed run: %v, still there: %v", err, there(mine))
+	}
+	if err := old.Wait(); err == nil || err.Error() != "signal: terminated" {
+		t.Errorf("what still ran in it: %v, want it ended by SIGTERM", err)
 	}
 	if err := remove(); err != nil {
 		t.Error(err)

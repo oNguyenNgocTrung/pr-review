@@ -2,7 +2,7 @@
 
 ## Build and test
 
-You need Go 1.25 or later and git 2.45 or later. The tests also use `curl`, `tar`, `gzip` and `sha256sum` or `shasum`. The scripts are checked with [ShellCheck](https://www.shellcheck.net).
+You need Go 1.25 or later and git 2.45 or later. The tests also use `curl`, `tar`, `gzip`, `pgrep` and `sha256sum` or `shasum`. The scripts are checked with [ShellCheck](https://www.shellcheck.net).
 
 ```bash
 make check                           # go vet and gofmt
