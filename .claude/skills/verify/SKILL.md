@@ -34,7 +34,7 @@ Try all five. Leave one out only when the change cannot reach it, and say why in
 | A terminal, and output that goes to a file | One status line that rewrites itself; plain lines |
 
 - Large: write many files, such as 500 of 100 lines, which give about 100 Parts. One file over 1 MB is left out whole. The fake Claude reads nothing, so every Part counts as not read.
-- Interrupt: in one shell call, start a run with `FAKECLAUDE_SLEEP_MS=30000` and `&`, keep `$!`, wait 3 seconds, `kill -INT` that process and `wait` for its exit code. `pgrep -f "$PWD/[b]in/fakes/tmp"`, from the root of the clone, lists what is still running.
+- Interrupt: in one shell call, start a run with `FAKECLAUDE_SLEEP_MS=30000` and `&`, keep `$!`, wait 3 seconds, `kill -INT` that process and `wait` for its exit code. `pgrep -f "$PWD/[b]in/fakes/tmp"`, from the root of the clone, lists what is still running; run it before the interrupt too, when it must list the run.
 - Hostile: a failure of the hunt is `{"status":"failure","summary":"…","error":{"code":"…","message":"…","retryable":false}}` as `hunt.json`. Send output to a file: `cat -v` shows the characters a terminal hides.
 - Terminal: your shell is none. `python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' bin/fakes/pr-review run …` gives the command one, and ends with its exit code. A status line needs a call that lasts: `FAKECLAUDE_SLEEP_MS=3000`.
 
