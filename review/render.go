@@ -822,8 +822,9 @@ type commentWriter struct {
 // allows (see cutInert); it reports false once it had to cut.
 func (w *commentWriter) write(s string) bool { return w.add(s, cutInert) }
 
-// quote is write for text in a code fence, where every character is itself.
-func (w *commentWriter) quote(s string) bool { return w.add(s, cutBytes) }
+// writeRaw is write for what clean did not return, such as markup of the tool or
+// text in a code fence: it cuts between any two characters.
+func (w *commentWriter) writeRaw(s string) bool { return w.add(s, cutBytes) }
 
 func (w *commentWriter) add(s string, cut func(s string, n int) string) bool {
 	if w.cut {
@@ -843,7 +844,7 @@ func (w *commentWriter) whole(s string) bool {
 		w.cut = true
 		return false
 	}
-	return w.quote(s)
+	return w.writeRaw(s)
 }
 
 // inlineBody renders a Finding's inline comment within maxCommentBytes. When
@@ -880,9 +881,9 @@ func inlineBody(f Finding) string {
 				w.cut = true
 				return
 			}
-			w.quote(open)
+			w.writeRaw(open)
 			w.room -= len(close)
-			full := w.quote(quote)
+			full := w.writeRaw(quote)
 			w.b.WriteString(close)
 			if !full || !w.whole("\n") {
 				return
