@@ -346,19 +346,19 @@ func finalSeverity(c Candidate, v Verdict) string {
 // characters, or "c<n>" (n from 1) when it is empty or taken by an earlier
 // Candidate ("c<n>-2" and so on if a Candidate already uses "c<n>"). One that is
 // in tracked, the ids of other Findings, gets ".2" and so on at its end (see
-// madeFrom). An id made here is not in settled either, those of the Findings this
-// Round found to be fixed: a Candidate that has one of these otherwise is that
-// Finding, found again. Ids are compared as the hidden marker shows them (after
+// madeFrom). An id made here is not that of one of settled either, the Findings
+// this Round found to be fixed: a Candidate that has one of these otherwise is that
+// Finding, found again. So is one in a file of it that gets its id with ".2" and
+// so on. Ids are compared as the hidden marker shows them (after
 // cleanID), so "a b" and "a_b" count as the same id.
-func uniqueIDs(c []Candidate, tracked, settled []string) []string {
-	taken, fixed := map[string]bool{}, map[string]bool{}
+func uniqueIDs(c []Candidate, tracked []string, settled []Settled) []string {
+	taken, fixed := map[string]bool{}, map[string][]Place{}
 	for _, id := range tracked {
 		taken[cleanID(id)] = true
 	}
-	for _, id := range settled {
-		fixed[cleanID(id)] = true
+	for _, s := range settled {
+		fixed[cleanID(s.ID)] = Finding{Path: s.Path, Line: s.Line, Places: s.Places}.allPlaces()
 	}
-	free := func(id string) bool { return !taken[id] && !fixed[id] }
 	numbered := func(id, sign string, free func(string) bool) string {
 		x := id
 		for k := 2; !free(cleanID(x)); k++ {
@@ -373,9 +373,14 @@ func uniqueIDs(c []Candidate, tracked, settled []string) []string {
 		id := cutRunes(x.ID, maxIDChars)
 		switch {
 		case strings.TrimSpace(id) == "" || seen[cleanID(id)]:
-			id = numbered(fmt.Sprintf("c%d", i+1), "-", free)
+			id = numbered(fmt.Sprintf("c%d", i+1), "-", func(id string) bool { return !taken[id] && fixed[id] == nil })
 		case taken[cleanID(id)]:
-			id = numbered(id, ".", free)
+			again := func(p Place) bool {
+				return slices.ContainsFunc(Finding{Path: x.Path, Line: x.Line, Places: x.Places}.allPlaces(), func(q Place) bool { return q.Path == p.Path })
+			}
+			id = numbered(id, ".", func(id string) bool {
+				return !taken[id] && (fixed[id] == nil || slices.ContainsFunc(fixed[id], again))
+			})
 		}
 		seen[cleanID(id)], taken[cleanID(id)] = true, true
 		ids[i] = id

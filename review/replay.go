@@ -686,7 +686,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// withdrawn or accepted.
 	candidates := append(slices.Clone(verify), over...)
 	tracked := slices.Concat(findingIDs(carried), settledIDs(allWithdrawn), acceptedIDs(decided.Accepted))
-	for i, id := range uniqueIDs(candidates, tracked, settledIDs(fixed)) {
+	for i, id := range uniqueIDs(candidates, tracked, fixed) {
 		candidates[i].ID = id
 	}
 	verify, over = candidates[:len(verify)], candidates[len(verify):]
