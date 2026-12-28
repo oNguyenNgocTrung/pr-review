@@ -96,7 +96,7 @@ var (
 	idBadRe  = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 	wwwRe    = regexp.MustCompile(`(?i)(www)\.`)
 	issueRe  = regexp.MustCompile(`#([0-9])`)
-	ghRe     = regexp.MustCompile(`(?i)\b(gh)-([0-9])`)
+	ghRe     = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}])(gh\\?-)([0-9])`)
 	// lineBreakRe also matches the indent of the next line, which is no part of
 	// the text.
 	lineBreakRe = regexp.MustCompile(`\n[ \t]*`)
@@ -123,9 +123,6 @@ func clean(s string) string {
 	var out strings.Builder
 	for _, p := range textParts(s) {
 		if p.code {
-			if strings.HasSuffix(out.String(), "$") {
-				out.WriteString(zeroWidthSpace) // GitHub shows $`…`$ as math
-			}
 			out.WriteString(breakMarkers(p.s))
 		} else {
 			out.WriteString(cleanText(p.s))
@@ -277,8 +274,10 @@ func endsParagraph(s string) bool {
 // are escaped), no URL GitHub would turn into a link, which would also take the
 // first backtick of a span after it ("://" and the dot of "www." are escaped, and
 // a zero-width space follows them), and no reference to an issue or pull request
-// ("#12", "owner/repo#12", "GH-12": a zero-width space follows "#" and "GH-").
-// The text reads the same.
+// ("#12", "owner/repo#12", "GH-12": a zero-width space follows "#" and "GH-"),
+// and no math (a zero-width space follows every "$", as two may come from two
+// texts). A commit SHA stays a link: it leads into the same repository and tells
+// nobody. The text reads the same.
 func cleanText(s string) string {
 	s = strings.ReplaceAll(s, "&", "&amp;")
 	s = strings.ReplaceAll(s, "<", "&lt;")
@@ -291,8 +290,9 @@ func cleanText(s string) string {
 	s = strings.ReplaceAll(s, "](", `]\(`)
 	s = strings.ReplaceAll(s, "://", `\://`+zeroWidthSpace)
 	s = wwwRe.ReplaceAllString(s, `$1\.`+zeroWidthSpace)
+	s = strings.ReplaceAll(s, "$", "$"+zeroWidthSpace)
 	s = issueRe.ReplaceAllString(s, "#"+zeroWidthSpace+"$1")
-	return ghRe.ReplaceAllString(s, "$1-"+zeroWidthSpace+"$2")
+	return ghRe.ReplaceAllString(s, "$1$2"+zeroWidthSpace+"$3")
 }
 
 // breakMarkers keeps s, which is code that GitHub shows as it is, from holding a

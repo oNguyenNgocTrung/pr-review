@@ -105,3 +105,30 @@ func TestHiddenCharactersInADiagram(t *testing.T) {
 		t.Errorf("the body lacks %q:\n%q", want, r.Body)
 	}
 }
+
+// GitHub makes a link to an issue of GH-1, whatever markup is around it.
+func TestIssueKeyIsNoLink(t *testing.T) {
+	const z = zeroWidthSpace
+	for text, want := range map[string]string{
+		"see __GH-1__":     "see __GH-" + z + "1__",
+		`GH\-1 and gh-23`:  `GH\-` + z + "1 and gh-" + z + "23",
+		"(GH-1) GH-1 GH-2": "(GH-" + z + "1) GH-" + z + "1 GH-" + z + "2",
+		"`GH-1` `GH\\-1`":  "`GH-1` `GH\\-1`",
+		"HIGH-1 1GH-1":     "HIGH-1 1GH-1",
+	} {
+		if got := problemIn(t, commentWith(text)); got != want {
+			t.Errorf("%q is shown as %q, want %q", text, got, want)
+		}
+	}
+}
+
+// GitHub makes a link of a full commit SHA: it leads into the same repository and
+// tells nobody.
+func TestCommitSHAStaysALink(t *testing.T) {
+	const text = "since 0123456789abcdef0123456789abcdef01234567 it fails"
+	for name, s := range everywhere(text) {
+		if !strings.Contains(s, text) {
+			t.Errorf("the %s changes the SHA:\n%s", name, s)
+		}
+	}
+}
