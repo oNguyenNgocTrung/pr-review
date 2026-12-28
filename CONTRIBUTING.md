@@ -67,3 +67,4 @@ The [release workflow](.github/workflows/release.yml) stops unless the tag is `v
 - Use the words in [CONTEXT.md](CONTEXT.md) with the meanings given there. When you add a term, add it there too.
 - When you change a flag, a setting or a default, change [README.md](README.md) in the same pull request. The help of a command is printed from its flag definitions: describe a flag there.
 - When `run` starts to need something more, let `pr-review doctor` check it with the same code, and add it to the README's Requirements.
+- Print text that comes from outside, such as an error of GitHub or Claude, a login, a title or the name of a tool, through `onOneLine` in `cmd/pr-review/main.go`, unless `%q` already quotes it: it could change the terminal or add a line that looks like one of the command.
