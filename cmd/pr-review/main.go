@@ -313,6 +313,7 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 		accepted = len(res.Decisions.Accepted)
 	}
 	fmt.Fprintf(stdout, "accepted  %d left as is\n", accepted)
+	fmt.Fprintf(stdout, "held back %d small findings in files unchanged since the last posted round\n", len(res.HeldBack))
 	fmt.Fprintf(stdout, "unverified %d need a human check\n", len(res.Unverified))
 	failed, rechecks := 0, 0
 	for _, st := range res.Stages {

@@ -30,6 +30,8 @@ type RenderInput struct {
 	Round  int
 	Data   Data      // Summary, Diagram and PreExisting are used
 	Open   []Finding // result of Gate, ordered P0, P1, P2, path, line
+	// HeldBack are the Findings that are listed only (see ReplayResult.HeldBack).
+	HeldBack []Finding
 	// Unverified are the Candidates that need a human check: those Assemble
 	// could not settle, then those Gate dropped.
 	Unverified []Unverified
@@ -58,6 +60,10 @@ type RenderInput struct {
 // leaveAsIsNote is the line that RenderInput.Decisions adds.
 const leaveAsIsNote = "To leave a P1 or P2 as is, reply `" + acceptSign + " <reason>` in its thread. If it has no thread, " +
 	"quote its line in a new comment and write that below the quote. This takes write access and counts from the next review."
+
+// heldBackNote says why the Findings of RenderInput.HeldBack are only listed.
+const heldBackNote = "Small problems first seen now, in files that did not change since the last posted review: " +
+	"they do not count, and have no inline comment."
 
 // observeNote is the line a Review has in Observe mode.
 const observeNote = "Observe mode: the Merge Gate stays open regardless of findings."
@@ -492,6 +498,9 @@ func Render(in RenderInput) Review {
 	if n := len(decided.Accepted); n > 0 {
 		verdict += fmt.Sprintf(" Accepted: %d.", n)
 	}
+	if n := len(in.HeldBack); n > 0 {
+		verdict += fmt.Sprintf(" Held back: %d.", n)
+	}
 	byKind := map[string][]string{}
 	for _, f := range in.NotReviewed {
 		byKind[f.Kind] = append(byKind[f.Kind], f.Path)
@@ -538,6 +547,9 @@ func Render(in RenderInput) Review {
 	}
 	if in.Decisions != nil && p1+p2 > 0 {
 		b.leaveAsIs = "\n\n" + leaveAsIsNote
+	}
+	for _, f := range in.HeldBack {
+		b.heldBack = append(b.heldBack, fmt.Sprintf("\n- **%s** %s (%s)", sev(f.Severity), shortTitle(f.Title), location(f.Path, f.Line)))
 	}
 	for _, a := range decided.Accepted {
 		b.accepted = append(b.accepted, fmt.Sprintf("\n- **%s** %s (%s), left as is by %s: %s", sev(a.Severity), shortTitle(a.Title),
@@ -588,6 +600,7 @@ type body struct {
 	head             string // score heading and verdict, never left out
 	findings         []bodyFinding
 	leaveAsIs        string   // follows the findings, or ""
+	heldBack         []string // list items, each starting "\n"
 	accepted         []string // list items, each starting "\n"
 	acceptedCut      int      // trailing accepted lines left out
 	unverified       []string // list items, each starting "\n"
@@ -662,6 +675,9 @@ func (b *body) String() string {
 		if s.Len() > 0 { // no heading over nothing when every Finding is left out
 			sections = append(sections, "## Findings\n"+s.String()+b.leaveAsIs)
 		}
+	}
+	if len(b.heldBack) > 0 {
+		sections = append(sections, "<details><summary>Held back</summary>\n\n"+heldBackNote+"\n"+strings.Join(b.heldBack, "")+"\n\n</details>")
 	}
 	if shown := b.unverified[:len(b.unverified)-b.unverifiedCut]; len(shown) > 0 {
 		more := b.unverifiedMore

@@ -87,7 +87,7 @@ func (u upshot) exitCode() int {
 // rounds runs Rounds of a pull request, all as the same flags and settings ask.
 type rounds struct {
 	// replay is what does not change from one Round to the next: all but Round,
-	// Prior, Withdrawn and what was decided about the earlier Findings.
+	// Last, Prior, Withdrawn and what was decided about the earlier Findings.
 	replay review.ReplayConfig
 	poster review.LocalPoster
 	number int // of -round; 0: the next after one posted, otherwise 1
@@ -146,7 +146,7 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 		}
 	}
 
-	cfg.Prior, cfg.Withdrawn, cfg.Decisions = plan.Prior, plan.Withdrawn, plan.Decisions
+	cfg.Prior, cfg.Withdrawn, cfg.Decisions, cfg.Last = plan.Prior, plan.Withdrawn, plan.Decisions, plan.Last
 	started := 0
 	cfg.Starts = func() {
 		started = cfg.Round

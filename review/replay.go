@@ -64,6 +64,10 @@ type ReplayConfig struct {
 	// about those of Prior (see Publisher.Previous). nil says that the caller does
 	// not look for that; otherwise the Review tells how to leave a Finding as is.
 	Decisions *Decisions
+	// Last is what the last posted Round reviewed (see Publisher.Previous). From
+	// Round 2 a new P2 in a file unchanged since then is held back (see
+	// ReplayResult.HeldBack). The zero value holds nothing back.
+	Last LastRound
 	// QueueMS is how long the Round waited before Replay was called, for a
 	// caller that queues Rounds; copied into Timing.QueueMS.
 	QueueMS int64
@@ -157,6 +161,10 @@ type ReplayResult struct {
 	// Open are the previous Findings still open (see Carry), then the new
 	// Findings, ordered P0, P1, P2, path, line.
 	Open []Finding
+	// HeldBack are new Findings that are not raised, in the order of Open: each a
+	// P2 in files that did not change since the last posted Round. They have no
+	// part in the Score and the Merge Gate, and the next Round does not know them.
+	HeldBack []Finding
 	// Fixed and Withdrawn are the previous Findings this Round settled.
 	Fixed, Withdrawn []Settled
 	// Decisions are as given in ReplayConfig.
@@ -198,7 +206,8 @@ type ReplayResult struct {
 	ConfigProblem      string      // what is wrong with .github/pr-review.yml, if anything
 	Workspace          string      // the Workspace left on disk (kept, or not removable); empty once removed
 	// Warnings are one line each: an open Finding whose line its file does not
-	// have (see placeLines), a hunt answer without a usable Review language,
+	// have (see placeLines), a commit of the last Round that cannot be compared
+	// (see ReplayConfig.Last), a hunt answer without a usable Review language,
 	// and the steps after the Review files were first written that failed
 	// (context copy, Workspace removal). Empty, not nil, when there is none.
 	Warnings    []string
@@ -362,10 +371,12 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (_ ReplayResult, er
 	syncStart := time.Now()
 	endFetch := startPhase(cfg.Progress, PhaseFetch, 0)
 	mirror, err := Mirror{Dir: cfg.MirrorDir}.Sync(ctx, t, remote, cfg.Client.Token, pr.BaseSHA, t.SHA)
-	endFetch(err)
 	if err != nil {
+		endFetch(err)
 		return ReplayResult{}, err
 	}
+	unchanged, warning := unchangedSince(ctx, cfg, t, n, pr.BaseRef, remote, mirror)
+	endFetch(nil)
 	syncTime := time.Since(syncStart)
 
 	if err := os.MkdirAll(cfg.WorkDir, 0o755); err != nil {
@@ -379,7 +390,8 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (_ ReplayResult, er
 		return FetchBlobs(ctx, mirror, remote, cfg.Client.Token, oids)
 	}
 	r := &round{cfg: cfg, t: t, pr: pr, n: n, key: key, ws: ws, ctxOut: filepath.Join(cfg.OutDir, key+".context"),
-		maxTurns: maxTurns, models: models, prompts: ps, concurrency: concurrency, start: start, endSave: func(error) {}}
+		maxTurns: maxTurns, models: models, prompts: ps, concurrency: concurrency, start: start, endSave: func(error) {},
+		unchanged: unchanged, notCompared: warning}
 	out, transcript, err := r.run(ctx, mirror, fetchBlobs)
 	out.BaseRef, out.BaseSHA = pr.BaseRef, pr.BaseSHA
 	out.PriorIDs, out.WithdrawnIDs = priorIDs(cfg.Prior), settledIDs(cfg.Withdrawn)
@@ -502,6 +514,9 @@ type round struct {
 	concurrency int       // recheck or verify calls at once
 	start       time.Time // when Replay started
 	verifyEnd   time.Time // set by run when the verify phase ends
+	// unchanged and notCompared are what unchangedSince returned.
+	unchanged   func(path string) bool
+	notCompared string
 	// endSave ends PhaseSave, which run starts and Replay ends; it does nothing
 	// when run did not get there.
 	endSave func(error)
@@ -708,6 +723,10 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	found, foundWarnings := placeLines(found, ws, anchors, positions)
 	warnings = append(warnings, foundWarnings...)
+	if r.notCompared != "" {
+		warnings = append(warnings, r.notCompared)
+	}
+	found, held := holdBack(found, r.unchanged, fixed)
 	tookForFixed := fixed
 	fixed, notes = foundAgain(fixed, found, notes)
 	open := append(slices.Clone(carried), found...)
@@ -724,7 +743,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	for _, i := range reads.unread() {
 		unreadParts = append(unreadParts, prepared.DiffParts[i])
 	}
-	review := Render(RenderInput{Target: t, Round: r.n, Data: data, Open: open, Unverified: unverified,
+	review := Render(RenderInput{Target: t, Round: r.n, Data: data, Open: open, HeldBack: held, Unverified: unverified,
 		DiffParts: len(prepared.DiffParts), UnreadParts: unreadParts,
 		Anchors: anchors, Observe: cfg.Observe, NotReviewed: notReviewed, Elapsed: time.Since(r.start),
 		Fixed: fixed, Withdrawn: withdrawn, Escalated: r.n >= 3 && !gateOpen,
@@ -747,6 +766,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		Score:      Score(open, r.n),
 		GateOpen:   gateOpen,
 		Open:       nonNil(open),
+		HeldBack:   nonNil(held),
 		Fixed:      nonNil(fixed),
 		Withdrawn:  nonNil(withdrawn),
 		Decisions:  cfg.Decisions,

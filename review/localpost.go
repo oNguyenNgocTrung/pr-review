@@ -29,10 +29,15 @@ type RoundRecord struct {
 	Score      int      `json:"score"`
 	GateOpen   bool     `json:"gate_open"`
 	Unverified int      `json:"unverified"` // how many need a human check
-	Timing     Timing   `json:"timing"`
+	// HeldBack is how many Findings were held back (see ReplayResult.HeldBack).
+	HeldBack int    `json:"held_back,omitempty"`
+	Timing   Timing `json:"timing"`
 	// Base is the pull request's base branch when the Round ran; "" on a
 	// Round stored before it was recorded.
 	Base string `json:"base,omitempty"`
+	// Commit is the commit the Round reviewed; "" on a Round stored before it was
+	// recorded.
+	Commit string `json:"commit,omitempty"`
 }
 
 // LocalPoster posts the Review of a Round run by Replay, as the user whose
@@ -67,6 +72,7 @@ type PostPlan struct {
 	Prior     []PriorFinding
 	Withdrawn []Settled
 	Decisions *Decisions // nil without LocalPoster.LeaveAsIs
+	Last      LastRound
 	Warnings  []string
 	// baseSHA is the pull request's base commit, and fileLanguage reads
 	// .github/pr-review.yml there; Saved calls it only when it needs to.
@@ -256,7 +262,7 @@ func (p LocalPoster) Plan(ctx context.Context, t Target) (PostPlan, error) {
 	if err != nil {
 		return PostPlan{}, err
 	}
-	plan.Prior, plan.Withdrawn, plan.Decisions = previous.Prior, previous.Withdrawn, previous.Decisions
+	plan.Prior, plan.Withdrawn, plan.Decisions, plan.Last = previous.Prior, previous.Withdrawn, previous.Decisions, previous.Last
 	return plan, nil
 }
 
@@ -450,7 +456,8 @@ func NewRoundRecord(n int, res ReplayResult) RoundRecord {
 		}
 	}
 	return RoundRecord{Open: nonNil(open), Fixed: nonNil(res.Fixed), Withdrawn: nonNil(res.Withdrawn), Accepted: res.Decisions.value().Accepted,
-		AnswersDue: res.Answers, Score: res.Score, GateOpen: res.GateOpen, Unverified: len(res.Unverified), Timing: res.Timing, Base: res.BaseRef}
+		AnswersDue: res.Answers, Score: res.Score, GateOpen: res.GateOpen, Unverified: len(res.Unverified), HeldBack: len(res.HeldBack), Timing: res.Timing,
+		Base: res.BaseRef, Commit: res.Target.SHA}
 }
 
 // FoldedReview renders the Review of Round n with result res again without
