@@ -18,6 +18,8 @@ type Previous struct {
 	Prior     []PriorFinding
 	Withdrawn []Settled
 	Decisions *Decisions
+	// Last is what the last Round reviewed, as its record says.
+	Last LastRound
 }
 
 // Previous works out what the next Round of t's pull request starts from, given
@@ -46,6 +48,7 @@ func (p Publisher) previous(ctx context.Context, t Target, login string, rounds 
 		ids = append(ids, r.ReviewID)
 		numbers[r.ReviewID] = r.Round
 	}
+	out.Last = LastRound{Commit: latest.Commit, Base: latest.Base}
 	tracked := append(findingIDs(latest.Open), acceptedIDs(latest.Accepted)...)
 	if leaveAsIs {
 		out.Decisions.Late = latest.AnswersDue

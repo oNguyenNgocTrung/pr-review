@@ -64,6 +64,11 @@ type ReplayConfig struct {
 	// about those of Prior (see Publisher.Previous). nil says that the caller does
 	// not look for that; otherwise the Review tells how to leave a Finding as is.
 	Decisions *Decisions
+	// Last is what the last posted Round reviewed (see Publisher.Previous). From
+	// Round 2 a new P2 in a file unchanged since then is held back, unless a Finding
+	// in that file was just rechecked as fixed (see ReplayResult.HeldBack). The zero
+	// value holds nothing back.
+	Last LastRound
 	// QueueMS is how long the Round waited before Replay was called, for a
 	// caller that queues Rounds; copied into Timing.QueueMS.
 	QueueMS int64
@@ -157,6 +162,10 @@ type ReplayResult struct {
 	// Open are the previous Findings still open (see Carry), then the new
 	// Findings, ordered P0, P1, P2, path, line.
 	Open []Finding
+	// HeldBack are new Findings that are not raised, in the order of Open: each a
+	// P2 in files that did not change since the last posted Round. They have no
+	// part in the Score and the Merge Gate, and the next Round does not know them.
+	HeldBack []Finding
 	// Fixed and Withdrawn are the previous Findings this Round settled.
 	Fixed, Withdrawn []Settled
 	// Decisions are as given in ReplayConfig.
@@ -172,7 +181,8 @@ type ReplayResult struct {
 	// settle, then the Findings the evidence gate dropped.
 	Unverified []Unverified
 	// Data is as assembled from the calls, before the evidence gate; its
-	// Rejected end with the Candidates DropKnown removed.
+	// Rejected end with those that are a Finding known already (see
+	// knownFindings).
 	Data       Data
 	Review     Review
 	CostUSD    float64  // sum over Stages
@@ -198,7 +208,9 @@ type ReplayResult struct {
 	ConfigProblem      string      // what is wrong with .github/pr-review.yml, if anything
 	Workspace          string      // the Workspace left on disk (kept, or not removable); empty once removed
 	// Warnings are one line each: an open Finding whose line its file does not
-	// have (see placeLines), a hunt answer without a usable Review language,
+	// have (see placeLines), a Finding moved to another of its places (see
+	// goodPlaceFirst), a commit of the last Round that cannot be compared
+	// (see ReplayConfig.Last), a hunt answer without a usable Review language,
 	// and the steps after the Review files were first written that failed
 	// (context copy, Workspace removal). Empty, not nil, when there is none.
 	Warnings    []string
@@ -227,30 +239,32 @@ type ReplayResult struct {
 // earlier Round), .pr-review/prior.json is written, {"open": [...],
 // "withdrawn": [...]}, Findings without Replies, for the hunt call to leave
 // alone; a Finding just rechecked as fixed is not in it. Then the hunt call
-// returns Candidates; DropKnown removes those already tracked (same as a
-// previous Finding Carry kept open, or as one withdrawn in this or an earlier
-// Round) into Data.Rejected, and dropAccepted does the same with the id of one
-// in cfg.Decisions.Accepted, unless the Candidate is more severe than all that is
-// tracked under that id (see acceptedLimits); one that its verify call finds not
-// to be is moved to Data.Rejected then. A Candidate without an id of its own gets
-// one that no tracked Finding has (see uniqueIDs). An accepted Finding is not rechecked, is named to the hunt call in
-// prior.json ("accepted", without who accepted it and why) and has no part in
-// the Score, the Merge Gate and Escalated. Each Candidate
-// to verify (see Order) is written to .pr-review/candidates/<n>.json, n from
-// 1, and gets its own verify call, whose prompt names only that file. In
-// each of the recheck and verify phases at most cfg.VerifyConcurrency
-// (default VerifyConcurrency) calls run at once, each bounded by
-// VerifyMaxBudgetUSD, VerifyMaxTurns and verifyTimeout. Assemble, then Gate,
-// turn the verify answers into new Findings, Rejected and Unverified. A
-// previous Finding rechecked as fixed that a new Finding has the same id as
-// is open again: it leaves Fixed, and Notes say so. An open Finding whose line
-// its file does not have is moved to the line meant, or to one of its Evidence
-// (see placeLines), and Warnings say so. The open set is the kept previous Findings then the new ones, ordered P0, P1,
-// P2, path, line; the Score, the Merge Gate and the Review use it, and the
-// Review says the pull request is Escalated when the Round is 3 or later and
-// the Merge Gate is closed. Each call writes its Transcript, even when it
-// fails, to <OutDir>/<key>.hunt.jsonl, .recheck-<n>.jsonl or
-// .verify-<n>.jsonl.
+// returns Candidates; those already tracked (same as a previous Finding Carry
+// kept open, as one withdrawn in this or an earlier Round, or as one in
+// cfg.Decisions.Accepted) go into Data.Rejected, unless they name a new place or
+// are more severe; one that its verify call finds to be neither follows then (see
+// knownFindings). A Candidate without an id of its own gets one that no tracked
+// Finding has (see uniqueIDs). An accepted Finding is not rechecked, is named to
+// the hunt call in prior.json ("accepted", without who accepted it and why) and
+// has no part in the Score, the Merge Gate and Escalated. Each Candidate to verify
+// (see Order) is written to .pr-review/candidates/<n>.json, n from 1, and gets its
+// own verify call, whose prompt names only that file. In each of the recheck and
+// verify phases at most cfg.VerifyConcurrency (default VerifyConcurrency) calls run
+// at once, each bounded by VerifyMaxBudgetUSD, VerifyMaxTurns and verifyTimeout.
+// Assemble, then Gate, turn the verify answers into new Findings, Rejected and
+// Unverified. A previous Finding rechecked as fixed that a new Finding has the same
+// id as is open again: it leaves Fixed, and Notes say so. An open Finding whose
+// line its file does not have is moved to the line meant, or to one of its Evidence
+// (see placeLines), and Warnings say so. Of the other places a Finding names, up to
+// maxPlaces that are lines of files of the repository are kept, and one of them
+// takes the place of a first one that is not (see withPlaces). From Round 2, a new
+// P2 whose files are the same as at cfg.Last, and in none of which a Finding was
+// just rechecked as fixed, is not open but in HeldBack (see unchangedSince and
+// holdBack). The open set is the kept previous Findings then the new ones, ordered
+// P0, P1, P2, path, line; the Score, the Merge Gate and the Review use it, and the
+// Review says the pull request is Escalated when the Round is 3 or later and the
+// Merge Gate is closed. Each call writes its Transcript, even when it fails, to
+// <OutDir>/<key>.hunt.jsonl, .recheck-<n>.jsonl or .verify-<n>.jsonl.
 //
 // A failed hunt call fails the Round and no Review file is written; a failed
 // recheck call only keeps its Finding open, and a failed verify call only
@@ -362,10 +376,12 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (_ ReplayResult, er
 	syncStart := time.Now()
 	endFetch := startPhase(cfg.Progress, PhaseFetch, 0)
 	mirror, err := Mirror{Dir: cfg.MirrorDir}.Sync(ctx, t, remote, cfg.Client.Token, pr.BaseSHA, t.SHA)
-	endFetch(err)
 	if err != nil {
+		endFetch(err)
 		return ReplayResult{}, err
 	}
+	unchanged, warning := unchangedSince(ctx, cfg, t, n, pr.BaseRef, remote, mirror)
+	endFetch(nil)
 	syncTime := time.Since(syncStart)
 
 	if err := os.MkdirAll(cfg.WorkDir, 0o755); err != nil {
@@ -379,7 +395,8 @@ func Replay(ctx context.Context, cfg ReplayConfig, t Target) (_ ReplayResult, er
 		return FetchBlobs(ctx, mirror, remote, cfg.Client.Token, oids)
 	}
 	r := &round{cfg: cfg, t: t, pr: pr, n: n, key: key, ws: ws, ctxOut: filepath.Join(cfg.OutDir, key+".context"),
-		maxTurns: maxTurns, models: models, prompts: ps, concurrency: concurrency, start: start, endSave: func(error) {}}
+		maxTurns: maxTurns, models: models, prompts: ps, concurrency: concurrency, start: start, endSave: func(error) {},
+		unchanged: unchanged, notCompared: warning}
 	out, transcript, err := r.run(ctx, mirror, fetchBlobs)
 	out.BaseRef, out.BaseSHA = pr.BaseRef, pr.BaseSHA
 	out.PriorIDs, out.WithdrawnIDs = priorIDs(cfg.Prior), settledIDs(cfg.Withdrawn)
@@ -502,6 +519,9 @@ type round struct {
 	concurrency int       // recheck or verify calls at once
 	start       time.Time // when Replay started
 	verifyEnd   time.Time // set by run when the verify phase ends
+	// unchanged and notCompared are what unchangedSince returned.
+	unchanged   func(path string) bool
+	notCompared string
 	// endSave ends PhaseSave, which run starts and Replay ends; it does nothing
 	// when run did not get there.
 	endSave func(error)
@@ -604,6 +624,9 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	carried, fixed, withdrawn, notes := Carry(prior, answers, recheckErrs, ws, r.n)
 	// Their lines may come from an earlier Round's patch, not from this one.
 	carried, warnings := placeLines(carried, ws, anchors, nil)
+	inRepository := repositoryLines(ws, contextReason(prepared.Submodules, prepared.Companions))
+	carried, movedWarnings := withPlaces(carried, inRepository)
+	warnings = append(warnings, movedWarnings...)
 	// What the hunt must leave alone: what is still tracked after the
 	// recheck, never a Finding just rechecked as fixed.
 	allWithdrawn := append(slices.Clone(cfg.Withdrawn), withdrawn...)
@@ -648,14 +671,14 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	language, languageWarning := usedLanguage(prepared.Language, prepared.FileLanguage, hunt.Language)
 	// A Finding rechecked as fixed is not known any more: found again, it is
 	// reported again.
-	known := make([]PriorFinding, len(carried))
-	for i, f := range carried {
-		known[i] = PriorFinding{Finding: f}
-	}
+	inWorkspace := inFilesOf(repositoryLines(ws, func(string) string { return "" }))
+	known := knownOf(carried, allWithdrawn, decided.Accepted, inWorkspace)
 	var dropped []Rejected
-	hunt.Candidates, dropped = DropKnown(hunt.Candidates, known, allWithdrawn)
-	limitOf := acceptedLimits(decided.Accepted, carried, allWithdrawn)
-	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, limitOf)
+	hunt.Candidates, dropped = known.candidates(hunt.Candidates)
+	// Not before: the places cut could be the only new ones.
+	for i, c := range hunt.Candidates {
+		hunt.Candidates[i].Places = otherPlaces(Place{c.Path, c.Line}, c.Places, nil)
+	}
 
 	verifyStart := time.Now()
 	verify, over := Order(hunt.Candidates, MaxCandidates)
@@ -663,11 +686,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// withdrawn or accepted.
 	candidates := append(slices.Clone(verify), over...)
 	tracked := slices.Concat(findingIDs(carried), settledIDs(allWithdrawn), acceptedIDs(decided.Accepted))
-	limits := map[int]Settled{} // of those that passed dropAccepted by the hunt's severity
-	for i, id := range uniqueIDs(candidates, tracked, settledIDs(fixed)) {
-		if limit, is := limitOf(candidates[i].ID); is {
-			limits[i] = limit
-		}
+	for i, id := range uniqueIDs(candidates, tracked, fixed) {
 		candidates[i].ID = id
 	}
 	verify, over = candidates[:len(verify)], candidates[len(verify):]
@@ -689,17 +708,21 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	verifyTime := r.verifyEnd.Sub(verifyStart)
 	r.endSave = startPhase(cfg.Progress, PhaseSave, 0)
 
-	// The check has the last word on the severity. What it finds no more severe
-	// than the limit is what a person has left as is.
+	// Checked only because the hunt called it more severe than a known Finding: when
+	// the check finds it not worth reporting, it is that Finding.
 	settledVerdicts := slices.Clone(verdicts)
-	for i, limit := range limits {
-		if i < len(verify) && errs[i] == nil && verdicts[i].Verdict == "confirmed" &&
-			(verdicts[i].Severity == "none" || !moreSevere(finalSeverity(verify[i], verdicts[i]), limit.Severity)) {
-			settledVerdicts[i] = Verdict{Verdict: "refuted", Reason: knownAs(limit)}
+	for i, c := range verify {
+		if c.asHunted.rejectAs != "" && errs[i] == nil && verdicts[i].Verdict == "confirmed" && verdicts[i].Severity == "none" {
+			settledVerdicts[i] = Verdict{Verdict: "refuted", Reason: c.asHunted.rejectAs}
 		}
 	}
 	data := Assemble(hunt, verify, settledVerdicts, errs, over)
 	data.Rejected = append(data.Rejected, dropped...)
+	data.Findings, dropped = known.findings(data.Findings, verify)
+	data.Rejected = append(data.Rejected, dropped...)
+	// Only the files yet: placeLines may still correct the line of a first place.
+	data.Findings, movedWarnings = goodPlaceFirst(data.Findings, inFilesOf(inRepository))
+	warnings = append(warnings, movedWarnings...)
 	found, gateDropped := Gate(data, ws)
 	found, inSubmodule := contextFindings(found, prepared.Submodules, prepared.Companions)
 	positions, err := partPositions(ws, prepared.DiffParts)
@@ -708,6 +731,14 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	found, foundWarnings := placeLines(found, ws, anchors, positions)
 	warnings = append(warnings, foundWarnings...)
+	found, movedWarnings = withPlaces(found, inRepository)
+	warnings = append(warnings, movedWarnings...)
+	found, dropped = known.findings(found, verify) // the lines are the right ones only now
+	data.Rejected = append(data.Rejected, dropped...)
+	if r.notCompared != "" {
+		warnings = append(warnings, r.notCompared)
+	}
+	found, held := holdBack(found, r.unchanged, prior, fixed)
 	tookForFixed := fixed
 	fixed, notes = foundAgain(fixed, found, notes)
 	open := append(slices.Clone(carried), found...)
@@ -724,7 +755,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	for _, i := range reads.unread() {
 		unreadParts = append(unreadParts, prepared.DiffParts[i])
 	}
-	review := Render(RenderInput{Target: t, Round: r.n, Data: data, Open: open, Unverified: unverified,
+	review := Render(RenderInput{Target: t, Round: r.n, Data: data, Open: open, HeldBack: held, Unverified: unverified,
 		DiffParts: len(prepared.DiffParts), UnreadParts: unreadParts,
 		Anchors: anchors, Observe: cfg.Observe, NotReviewed: notReviewed, Elapsed: time.Since(r.start),
 		Fixed: fixed, Withdrawn: withdrawn, Escalated: r.n >= 3 && !gateOpen,
@@ -747,6 +778,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 		Score:      Score(open, r.n),
 		GateOpen:   gateOpen,
 		Open:       nonNil(open),
+		HeldBack:   nonNil(held),
 		Fixed:      nonNil(fixed),
 		Withdrawn:  nonNil(withdrawn),
 		Decisions:  cfg.Decisions,
@@ -817,6 +849,21 @@ func phaseError(ctx context.Context, limit error) error {
 // each becomes Unverified with its severity kept. Evidence quoted from it is
 // not affected.
 func contextFindings(open []Finding, subs []Submodule, comps []Companion) (kept []Finding, moved []Unverified) {
+	reasonOf := contextReason(subs, comps)
+	for _, f := range open {
+		reason := reasonOf(f.Path)
+		if reason == "" {
+			kept = append(kept, f)
+			continue
+		}
+		moved = append(moved, f.unverified(reason))
+	}
+	return kept, moved
+}
+
+// contextReason returns why a Finding at a path is not one of the change: the
+// path lies in a loaded submodule or companion. For any other path that is "".
+func contextReason(subs []Submodule, comps []Companion) func(path string) string {
 	type area struct{ path, reason string }
 	var areas []area
 	for _, c := range comps {
@@ -829,23 +876,15 @@ func contextFindings(open []Finding, subs []Submodule, comps []Companion) (kept 
 			areas = append(areas, area{s.Path, "points at code in the submodule " + s.Path + ", which is not part of this change"})
 		}
 	}
-	for _, f := range open {
-		p := strings.ToLower(filepath.ToSlash(filepath.Clean(f.Path)))
-		reason := ""
+	return func(path string) string {
+		p := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
 		for _, a := range areas {
 			if l := strings.ToLower(a.path); p == l || strings.HasPrefix(p, l+"/") {
-				reason = a.reason
-				break
+				return a.reason
 			}
 		}
-		if reason == "" {
-			kept = append(kept, f)
-			continue
-		}
-		moved = append(moved, Unverified{ID: f.ID, Severity: f.Severity, Title: f.Title, Path: f.Path, Line: f.Line,
-			Claim: f.Problem, Reason: reason})
+		return ""
 	}
-	return kept, moved
 }
 
 // docsOnly reports whether files is not empty and each of them is a

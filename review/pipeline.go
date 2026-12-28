@@ -21,6 +21,12 @@ type Candidate struct {
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
 	Claim    string `json:"claim"`
+	// Places are the other places of the same mistake, which the hunt says the same
+	// fix settles; at most maxPlaces count. One that turns out to need another fix
+	// stays.
+	Places []Place `json:"places,omitempty"`
+
+	asHunted hunted // set by knownFindings.candidates
 }
 
 // Hunt is the data the hunt call returns.
@@ -48,6 +54,12 @@ type Verdict struct {
 	// worth reporting. It is "none" for the other verdicts.
 	Severity       string `json:"severity"`
 	SeverityReason string `json:"severity_reason"`
+	// Path and Line are the first place where the claim is true: the
+	// Candidate's own, or one of its Places when it is not true there. Places
+	// are the others. They count only for a Candidate with Places.
+	Path   string  `json:"path"`
+	Line   int     `json:"line"`
+	Places []Place `json:"places"`
 }
 
 // Unverified is a Candidate nobody could confirm or refute, with the reason.
@@ -60,6 +72,8 @@ type Unverified struct {
 	Line     int    `json:"line"`
 	Claim    string `json:"claim"`
 	Reason   string `json:"reason"`
+	// Places are the other places of the same mistake.
+	Places []Place `json:"places,omitempty"`
 }
 
 const (
@@ -92,7 +106,7 @@ func HuntSchema() map[string]any {
 			"language": str(),
 			"summary":  str(),
 			"diagram":  str(),
-			"candidates": list([]any{"id", "severity", "kind", "title", "path", "line", "claim"}, map[string]any{
+			"candidates": list([]any{"id", "severity", "kind", "title", "path", "line", "claim", "places"}, map[string]any{
 				"id":       map[string]any{"type": "string", "minLength": 1},
 				"severity": map[string]any{"type": "string", "enum": []any{"P0", "P1", "P2"}},
 				"kind":     map[string]any{"type": "string", "enum": []any{"bug", "checklist", "spec"}},
@@ -100,6 +114,7 @@ func HuntSchema() map[string]any {
 				"path":     str(),
 				"line":     map[string]any{"type": "integer"},
 				"claim":    str(),
+				"places":   placesSchema(),
 			}),
 			"pre_existing": list([]any{"title", "path", "line", "note"}, map[string]any{
 				"title": str(),
@@ -117,7 +132,7 @@ func VerifySchema() map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	return map[string]any{
 		"type":     "object",
-		"required": []any{"verdict", "reason", "problem", "breaks", "fix", "reach", "evidence", "severity", "severity_reason"},
+		"required": []any{"verdict", "reason", "problem", "breaks", "fix", "reach", "evidence", "severity", "severity_reason", "path", "line", "places"},
 		"properties": map[string]any{
 			"verdict":         map[string]any{"type": "string", "enum": []any{"confirmed", "refuted", "unverifiable"}},
 			"reason":          str(),
@@ -127,6 +142,9 @@ func VerifySchema() map[string]any {
 			"reach":           str(),
 			"severity":        map[string]any{"type": "string", "enum": []any{"P0", "P1", "P2", "none"}},
 			"severity_reason": str(),
+			"path":            str(),
+			"line":            map[string]any{"type": "integer"},
+			"places":          placesSchema(),
 			"evidence": map[string]any{
 				"type": "array",
 				"items": map[string]any{
@@ -246,15 +264,16 @@ func Order(c []Candidate, limit int) (verify, over []Candidate) {
 // the verifier's severity (see finalSeverity); one the verifier rates "none"
 // is accurate but not worth reporting and goes to Rejected, or to Unverified
 // when its own severity is P0 or P1, so a large downgrade gets a human check.
-// A Candidate with
-// an empty id, or an id an earlier Candidate has (as the hidden marker shows
-// it), gets the id "c<n>", n counting from 1 over verify then over.
+// Of a Candidate with several places, the Finding has those the verify call
+// confirmed (see Verdict.Places): its first one may be another of them. A
+// Candidate with an empty id, or an id an earlier Candidate has (as the hidden
+// marker shows it), gets the id "c<n>", n counting from 1 over verify then over.
 func Assemble(h Hunt, verify []Candidate, verdicts []Verdict, errs []error, over []Candidate) Data {
 	d := Data{Summary: h.Summary, Diagram: h.Diagram, PreExisting: h.PreExisting}
 	ids := uniqueIDs(append(slices.Clone(verify), over...), nil, nil)
 	unverified := func(c Candidate, id, reason string) {
 		d.Unverified = append(d.Unverified, Unverified{ID: id, Severity: c.Severity, Title: c.Title,
-			Path: c.Path, Line: c.Line, Claim: c.Claim, Reason: reason})
+			Path: c.Path, Line: c.Line, Places: c.Places, Claim: c.Claim, Reason: reason})
 	}
 	rejected := func(c Candidate, id, reason string) {
 		d.Rejected = append(d.Rejected, Rejected{ID: id, Severity: c.Severity, Title: c.Title, Path: c.Path, Line: c.Line, Reason: reason})
@@ -280,8 +299,9 @@ func Assemble(h Hunt, verify []Candidate, verdicts []Verdict, errs []error, over
 				rejected(c, ids[i], withReason("confirmed but not worth reporting", why))
 				continue
 			}
+			first, places := confirmedPlaces(c, v)
 			d.Findings = append(d.Findings, Finding{ID: ids[i], Severity: finalSeverity(c, v), Kind: c.Kind, Title: c.Title,
-				Path: c.Path, Line: c.Line, Problem: v.Problem, Breaks: v.Breaks, Fix: v.Fix, Reach: v.Reach, Evidence: v.Evidence})
+				Path: first.Path, Line: first.Line, Places: places, Problem: v.Problem, Breaks: v.Breaks, Fix: v.Fix, Reach: v.Reach, Evidence: v.Evidence})
 		case "refuted":
 			if strings.TrimSpace(v.Reason) == "" {
 				unverified(c, ids[i], "refuted without a reason")
@@ -326,17 +346,18 @@ func finalSeverity(c Candidate, v Verdict) string {
 // characters, or "c<n>" (n from 1) when it is empty or taken by an earlier
 // Candidate ("c<n>-2" and so on if a Candidate already uses "c<n>"). One that is
 // in tracked, the ids of other Findings, gets ".2" and so on at its end (see
-// madeFrom). An id "c<n>" is not in settled either, those of the Findings this
-// Round found to be fixed: a Candidate that has one of these otherwise is that
-// Finding, found again. Ids are compared as the hidden marker shows them (after
+// madeFrom). An id made here is not that of one of settled either, the Findings
+// this Round found to be fixed: a Candidate that has one of these otherwise is that
+// Finding, found again. So is one in a file of it that gets its id with ".2" and
+// so on. Ids are compared as the hidden marker shows them (after
 // cleanID), so "a b" and "a_b" count as the same id.
-func uniqueIDs(c []Candidate, tracked, settled []string) []string {
-	taken, fixed := map[string]bool{}, map[string]bool{}
+func uniqueIDs(c []Candidate, tracked []string, settled []Settled) []string {
+	taken, fixed := map[string]bool{}, map[string][]Place{}
 	for _, id := range tracked {
 		taken[cleanID(id)] = true
 	}
-	for _, id := range settled {
-		fixed[cleanID(id)] = true
+	for _, s := range settled {
+		fixed[cleanID(s.ID)] = Finding{Path: s.Path, Line: s.Line, Places: s.Places}.allPlaces()
 	}
 	numbered := func(id, sign string, free func(string) bool) string {
 		x := id
@@ -352,9 +373,14 @@ func uniqueIDs(c []Candidate, tracked, settled []string) []string {
 		id := cutRunes(x.ID, maxIDChars)
 		switch {
 		case strings.TrimSpace(id) == "" || seen[cleanID(id)]:
-			id = numbered(fmt.Sprintf("c%d", i+1), "-", func(id string) bool { return !taken[id] && !fixed[id] })
+			id = numbered(fmt.Sprintf("c%d", i+1), "-", func(id string) bool { return !taken[id] && fixed[id] == nil })
 		case taken[cleanID(id)]:
-			id = numbered(id, ".", func(id string) bool { return !taken[id] })
+			again := func(p Place) bool {
+				return slices.ContainsFunc(Finding{Path: x.Path, Line: x.Line, Places: x.Places}.allPlaces(), func(q Place) bool { return q.Path == p.Path })
+			}
+			id = numbered(id, ".", func(id string) bool {
+				return !taken[id] && (fixed[id] == nil || slices.ContainsFunc(fixed[id], again))
+			})
 		}
 		seen[cleanID(id)], taken[cleanID(id)] = true, true
 		ids[i] = id

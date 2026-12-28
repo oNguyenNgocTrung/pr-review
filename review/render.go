@@ -30,6 +30,8 @@ type RenderInput struct {
 	Round  int
 	Data   Data      // Summary, Diagram and PreExisting are used
 	Open   []Finding // result of Gate, ordered P0, P1, P2, path, line
+	// HeldBack are the Findings that are listed only (see ReplayResult.HeldBack).
+	HeldBack []Finding
 	// Unverified are the Candidates that need a human check: those Assemble
 	// could not settle, then those Gate dropped.
 	Unverified []Unverified
@@ -58,6 +60,10 @@ type RenderInput struct {
 // leaveAsIsNote is the line that RenderInput.Decisions adds.
 const leaveAsIsNote = "To leave a P1 or P2 as is, reply `" + acceptSign + " <reason>` in its thread. If it has no thread, " +
 	"quote its line in a new comment and write that below the quote. This takes write access and counts from the next review."
+
+// heldBackNote says why the Findings of RenderInput.HeldBack are only listed.
+const heldBackNote = "New small problems, in files that did not change since the last posted review: " +
+	"they do not count, and have no inline comment."
 
 // observeNote is the line a Review has in Observe mode.
 const observeNote = "Observe mode: the Merge Gate stays open regardless of findings."
@@ -525,6 +531,9 @@ func Render(in RenderInput) Review {
 	if n := len(decided.Accepted); n > 0 {
 		verdict += fmt.Sprintf(" Accepted: %d.", n)
 	}
+	if n := len(in.HeldBack); n > 0 {
+		verdict += fmt.Sprintf(" Held back: %d.", n)
+	}
 	byKind := map[string][]string{}
 	for _, f := range in.NotReviewed {
 		byKind[f.Kind] = append(byKind[f.Kind], f.Path)
@@ -538,7 +547,8 @@ func Render(in RenderInput) Review {
 	b := body{head: fmt.Sprintf("## Confidence Score: %d/5\n\n%s", Score(in.Open, in.Round), verdict)}
 	if in.Escalated {
 		b.head += fmt.Sprintf("\nEscalated: P0 or P1 findings are still open after %d rounds. "+
-			"A person needs to decide; the author should stop pushing fixes.", in.Round)
+			"A person needs to decide; the author should stop pushing fixes. "+
+			"Step back and reconsider the approach instead of making another small fix.", in.Round)
 	}
 	if in.Observe {
 		b.head += "\n\n" + observeNote
@@ -567,17 +577,31 @@ func Render(in RenderInput) Review {
 		if why := refusalText(decided.Refused, f.ID); why != "" {
 			e.line += ". " + why
 		}
+		if also := alsoAt(f.Places); also != "" {
+			e.line += "\n   Also at: " + also
+		}
 		b.findings = append(b.findings, e)
 	}
 	if in.Decisions != nil && p1+p2 > 0 {
 		b.leaveAsIs = "\n\n" + leaveAsIsNote
+	}
+	for _, f := range in.HeldBack {
+		line := fmt.Sprintf("\n- **%s** %s (%s)", sev(f.Severity), shortTitle(f.Title), location(f.Path, f.Line))
+		if also := alsoAt(f.Places); also != "" {
+			line += "\n  Also at: " + also
+		}
+		b.heldBack = append(b.heldBack, line)
 	}
 	for _, a := range decided.Accepted {
 		b.accepted = append(b.accepted, fmt.Sprintf("\n- **%s** %s (%s), left as is by %s: %s", sev(a.Severity), shortTitle(a.Title),
 			location(a.Path, a.Line), loginText(a.Acceptance.Login), shortReason(a.Acceptance.Reason)))
 	}
 	for _, u := range in.Unverified[:min(len(in.Unverified), maxUnverifiedLines)] {
-		b.unverified = append(b.unverified, fmt.Sprintf("\n- **%s** %s (%s): %s", sev(u.Severity), shortTitle(u.Title), location(u.Path, u.Line), shortReason(u.Reason)))
+		line := fmt.Sprintf("\n- **%s** %s (%s): %s", sev(u.Severity), shortTitle(u.Title), location(u.Path, u.Line), shortReason(u.Reason))
+		if also := alsoAt(u.Places); also != "" {
+			line += "\n  Also at: " + also
+		}
+		b.unverified = append(b.unverified, line)
 	}
 	if more := len(in.Unverified) - maxUnverifiedLines; more > 0 {
 		b.unverifiedMore = fmt.Sprintf("\n- and %d more", more)
@@ -628,6 +652,8 @@ type body struct {
 	head             string // score heading and verdict, never left out
 	findings         []bodyFinding
 	leaveAsIs        string   // follows the findings, or ""
+	heldBack         []string // list items, each starting "\n"
+	heldBackCut      int      // trailing heldBack lines left out
 	accepted         []string // list items, each starting "\n"
 	acceptedCut      int      // trailing accepted lines left out
 	unverified       []string // list items, each starting "\n"
@@ -659,11 +685,11 @@ type bodyFinding struct {
 }
 
 // omitted counts the items left out or shortened: the Diagram, each
-// Pre-existing, Fixed, Accepted and Withdrawn line, each Finding whose details or line
+// Pre-existing, Held back, Fixed, Accepted and Withdrawn line, each Finding whose details or line
 // are gone, each Unverified and Not reviewed line (and the Unverified behind
 // a dropped "and N more" line), and the Summary.
 func (b *body) omitted() int {
-	n := b.preCut + b.fixedCut + b.acceptedCut + b.withdrawnCut + b.unverifiedCut + b.notReviewedCut
+	n := b.preCut + b.fixedCut + b.acceptedCut + b.heldBackCut + b.withdrawnCut + b.unverifiedCut + b.notReviewedCut
 	if b.unverifiedCut > 0 {
 		n += b.unverifiedHidden // the "and N more" line goes with them
 	}
@@ -703,6 +729,9 @@ func (b *body) String() string {
 			sections = append(sections, "## Findings\n"+s.String()+b.leaveAsIs)
 		}
 	}
+	if shown := b.heldBack[:len(b.heldBack)-b.heldBackCut]; len(shown) > 0 {
+		sections = append(sections, "<details><summary>Held back</summary>\n\n"+heldBackNote+"\n"+strings.Join(shown, "")+"\n\n</details>")
+	}
 	if shown := b.unverified[:len(b.unverified)-b.unverifiedCut]; len(shown) > 0 {
 		more := b.unverifiedMore
 		if b.unverifiedCut > 0 {
@@ -740,11 +769,11 @@ func (b *body) String() string {
 
 // fitBody renders b within limit bytes. While it is too long it leaves out,
 // in this order: the Diagram; the Pre-existing, last first; the Withdrawn, then
-// the Accepted, then the Fixed lines, last first; the details of the Findings outside the
-// diff, last first; the P2 Findings, last first; then the Summary (shortened,
-// see cutInert, or left out); the Not reviewed lines and the Needs
-// a human check lines, last first; and last the P1 then the P0 Findings. The
-// verdict, which counts every Finding, the Escalated line, the footer and the
+// the Accepted, then the Fixed, then the Held back lines, last first; the details
+// of the Findings outside the diff, last first; the P2 Findings, last first; then
+// the Summary (shortened, see cutInert, or left out); the Not reviewed lines and
+// the Needs a human check lines, last first; and last the P1 then the P0 Findings.
+// The verdict, which counts every Finding, the Escalated line, the footer and the
 // hidden marker are always kept, and nothing is ever cut inside a code fence
 // (the Diagram, the only one, goes whole).
 func fitBody(b *body, limit int) string {
@@ -765,6 +794,9 @@ func fitBody(b *body, limit int) string {
 	}
 	for b.fixedCut < len(b.fixed) && !fits() {
 		b.fixedCut++
+	}
+	for b.heldBackCut < len(b.heldBack) && !fits() {
+		b.heldBackCut++
 	}
 	for i := len(b.findings) - 1; i >= 0 && !fits(); i-- {
 		b.findings[i].showDetail = false
@@ -907,6 +939,7 @@ func inlineBody(f Finding) string {
 			!section("**Problem:**\n", clean(strings.TrimSpace(f.Problem))) ||
 			!section("**What breaks:**\n", clean(strings.TrimSpace(f.Breaks))) ||
 			!section("**Fix:**\n", clean(strings.TrimSpace(f.Fix))) ||
+			len(f.Places) > 0 && !section("**Also at:**\n", alsoAt(f.Places)) ||
 			!w.whole("<details><summary>Evidence</summary>\n") {
 			return
 		}

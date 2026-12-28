@@ -242,7 +242,7 @@ func TestDecodeHunt(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Candidate{ID: "x", Severity: "P0", Kind: "bug", Title: "t", Path: "a.rb", Line: 4, Claim: "c"}
-	if h.Summary != "s" || len(h.Candidates) != 1 || h.Candidates[0] != want || len(h.PreExisting) != 1 {
+	if h.Summary != "s" || len(h.Candidates) != 1 || !reflect.DeepEqual(h.Candidates[0], want) || len(h.PreExisting) != 1 {
 		t.Errorf("decoded = %+v", h)
 	}
 	h, err = DecodeHunt(json.RawMessage(`{"summary":"x","diagram":"","candidates":[],"pre_existing":[]}`))
@@ -421,7 +421,7 @@ func TestUniqueIDsCapped(t *testing.T) {
 	long := strings.Repeat("x", 12000)
 	// Ids of other Findings are taken; that of a fixed one is only for a
 	// Candidate that has it itself.
-	got := uniqueIDs([]Candidate{{ID: "a b"}, {ID: "gone"}, {}, {}, {}, {ID: long}}, []string{"a_b", "a_b.2", "c3", long[:64]}, []string{"c4", "gone"})
+	got := uniqueIDs([]Candidate{{ID: "a b"}, {ID: "gone"}, {}, {}, {}, {ID: long}}, []string{"a_b", "a_b.2", "c3", long[:64]}, []Settled{{ID: "c4"}, {ID: "gone"}})
 	if want := []string{"a b.3", "gone", "c3-2", "c4-2", "c5", long[:62] + ".2"}; !slices.Equal(got, want) {
 		t.Errorf("ids = %q, want %q", got, want)
 	}

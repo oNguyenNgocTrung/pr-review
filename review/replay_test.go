@@ -376,7 +376,7 @@ func TestReplayTwoStage(t *testing.T) {
 	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(res.Context, "candidates", "1.json"))), &c); err != nil {
 		t.Fatalf("candidates/1.json: %v", err)
 	}
-	if c != candidate("one", "P1") {
+	if !reflect.DeepEqual(c, candidate("one", "P1")) {
 		t.Errorf("candidates/1.json = %+v", c)
 	}
 	for _, cl := range calls {
@@ -2141,7 +2141,7 @@ func TestReplayDropsWithdrawnCandidate(t *testing.T) {
 	e := newReplayEnv(t)
 	e.cfg.Round = 2
 	e.cfg.Prior = []PriorFinding{priorFinding("nil-user", "P1", 1)}
-	e.cfg.Withdrawn = []Settled{{ID: "old", Severity: "P2", Round: 1, Reason: "cached"}}
+	e.cfg.Withdrawn = []Settled{{ID: "old", Severity: "P2", Path: "app/a.rb", Line: 1, Round: 1, Reason: "cached"}}
 	dir := setStages(t, huntOutcome(candidate("nil-user", "P1"), candidate("old", "P2")))
 	setRechecks(t, dir, recheckOutcome(Recheck{Status: "withdrawn", Reason: "the caller checks it",
 		Evidence: []Evidence{{Path: "app/a.rb", Line: 1, Quote: "puts 'a head'"}}}))
@@ -2234,7 +2234,7 @@ func TestReplayWritesPriorJSON(t *testing.T) {
 	if len(got.Open) != 1 || got.Open[0].ID != "minor" || got.Open[0].Line != 2 {
 		t.Errorf("prior.json open = %+v, want minor only, where the recheck found it", got.Open)
 	}
-	if len(got.Withdrawn) != 2 || got.Withdrawn[0] != e.cfg.Withdrawn[0] || got.Withdrawn[1].ID != "gone" || got.Withdrawn[1].Round != 2 {
+	if len(got.Withdrawn) != 2 || !reflect.DeepEqual(got.Withdrawn[0], e.cfg.Withdrawn[0]) || got.Withdrawn[1].ID != "gone" || got.Withdrawn[1].Round != 2 {
 		t.Errorf("prior.json withdrawn = %+v, want the earlier one then gone", got.Withdrawn)
 	}
 	if strings.Contains(raw, "REPLY-TEXT") || strings.Contains(raw, `"replies"`) || strings.Contains(raw, `"major"`) {
@@ -2286,7 +2286,7 @@ func TestReplayGivesFreeIDs(t *testing.T) {
 	e.cfg.Round = 2
 	e.cfg.Prior = []PriorFinding{priorFinding("c5", "P1", 1)}
 	e.cfg.Withdrawn = []Settled{{ID: "c4", Severity: "P2", Round: 1, Reason: "cached"}}
-	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "c3", Severity: "P1"}}, {Finding: Finding{ID: "input", Severity: "P2"}}}}
+	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "c3", Severity: "P1", Path: "app/a.rb"}}, {Finding: Finding{ID: "input", Severity: "P2", Path: "app/a.rb"}}}}
 	hunted := func(id, severity string) Candidate {
 		return Candidate{ID: id, Severity: severity, Kind: "bug", Title: "T", Path: "app/a.rb", Line: 2}
 	}
@@ -2314,8 +2314,8 @@ func TestReplayGivesFreeIDs(t *testing.T) {
 func TestReplayReportsWhatIsMoreSevereBesideASimilarID(t *testing.T) {
 	e := newReplayEnv(t)
 	e.cfg.Round = 2
-	e.cfg.Withdrawn = []Settled{{ID: "http-404", Severity: "P0", Round: 1, Reason: "cached"}, {ID: "http-2", Severity: "P0", Round: 1, Reason: "cached"}}
-	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "http", Severity: "P2"}}}}
+	e.cfg.Withdrawn = []Settled{{ID: "http-404", Severity: "P0", Path: "app/a.rb", Round: 1, Reason: "cached"}, {ID: "http-2", Severity: "P0", Path: "app/a.rb", Round: 1, Reason: "cached"}}
+	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "http", Severity: "P2", Path: "app/a.rb"}}}}
 	v := confirmed("x", "puts 'a head'")
 	v.Severity = "P0"
 	setStages(t, huntOutcome(Candidate{ID: "http", Severity: "P0", Kind: "bug", Title: "T", Path: "app/a.rb", Line: 2}), verdictOutcome(v))

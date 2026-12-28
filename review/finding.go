@@ -33,6 +33,9 @@ type Finding struct {
 	Fix      string     `json:"fix"`
 	Reach    string     `json:"reach"`
 	Evidence []Evidence `json:"evidence"`
+	// Places are the other places with the same problem, at most maxPlaces: lines
+	// of files of the repository. Path and Line are the first place.
+	Places []Place `json:"places,omitempty"`
 	// FirstRound is the Round that raised the Finding; 0 means the current
 	// one. A Finding carried from an earlier Round gets no new inline comment.
 	FirstRound int `json:"first_round,omitempty"`
@@ -111,8 +114,7 @@ func Gate(d Data, root string) (kept []Finding, unverified []Unverified) {
 			reason = "duplicate id"
 		}
 		if reason != "" {
-			unverified = append(unverified, Unverified{ID: f.ID, Severity: f.Severity, Title: f.Title,
-				Path: f.Path, Line: f.Line, Claim: f.Problem, Reason: "evidence gate: " + reason})
+			unverified = append(unverified, f.unverified("evidence gate: "+reason))
 			continue
 		}
 		seen[f.ID] = true

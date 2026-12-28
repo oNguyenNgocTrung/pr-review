@@ -10,27 +10,29 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Candidate**: a claim that something is wrong, made by the hunt and not yet checked. It is not a Finding.
 
-**Finding**: a problem that was confirmed and passed the evidence gate. It has a place in the code and says what breaks. It stays open until it is fixed, withdrawn or Accepted.
+**Finding**: a problem that was confirmed and passed the evidence gate. It has a place in the code and says what breaks. When the same mistake with the same fix is in several places, it is one Finding that names up to 10 other places (one that turns out to need another fix stays with it), and it is fixed only when none of them has the problem any more. When its first place falls away, the first good one of the others takes its place. It stays open until it is fixed, withdrawn or Accepted. One that is Held back is never open.
 
-**Rejected**: a Candidate that is not reported: refuted with a reason, confirmed but rated not worth reporting when the hunt called it P2, or about a Finding already open, withdrawn or Accepted. `run` prints how many there are as `rejected`; the Review does not list them.
+**Rejected**: a Candidate that is not reported: refuted with a reason, confirmed but rated not worth reporting when the hunt called it P2, or about a Finding already open, withdrawn or Accepted. It is about one of these when it names a place of an open Finding, or has the id of one of the three and is in the same file, where a moved line cannot be told from a new place, or in no file. The id alone is enough when none of that Finding's files is there any more: one may have been renamed. It is not when the hunt calls it more severe than that Finding and the check agrees. A Candidate with other places too goes on with those. `run` prints how many there are as `rejected`; the Review does not list them.
 
 **Unverified**: a claim a person should check, because the tool could not settle it. The Review lists it under "Needs a human check". It does not affect the score. A claim becomes Unverified when:
 
 - its verify call could neither confirm nor refute it, failed, gave an unknown verdict, or refuted it without a reason;
 - it was not checked, because the hunt found more Candidates than a Round verifies;
-- the verify call confirmed it but rated it not worth reporting, although the hunt called it P0 or P1, unless it has the id of an Accepted Finding: then it is Rejected;
+- the verify call confirmed it but rated it not worth reporting, although the hunt called it P0 or P1, unless it was checked only because the hunt called it more severe than a Finding that is known at its places: then it is Rejected;
 - its evidence did not pass the evidence gate;
 - it is a Finding whose place is inside a loaded Companion or submodule, which is not part of the change.
+
+**Held back**: a new P2 of Round 2 or later whose files, those of all its places, are the same as at the commit of the last posted Round. The Review lists it in a folded section and counts it in the verdict line. It has no inline comment, does not count for the Confidence Score, and is not tracked: the next Round does not recheck it, and may raise it when its file changes. A P0 or P1 is never Held back, nor is a P2 in a file of a Finding that this Round rechecked as fixed: it may be that one, found again under another id. When the files cannot be compared, nothing is Held back.
 
 **Pre-existing**: a problem that was there before the pull request and is not caused by it. It is not a Finding.
 
 **Evidence gate**: the check, done by code and not by Claude, that a Finding quotes text really present in a file of the Workspace. Only differences in white space are ignored. Every quote must be in its file, and at least one must have 8 characters or more, not counting white space. A shorter one that is in its file is set aside: it is not part of the Finding's evidence. The new place in an `open` answer of a Recheck passes the same check, or the Finding stays where it was.
 
-**Recheck**: a check, in a later Round, of a Finding that is still open. The answer is `open`, `fixed` or `withdrawn`. When in doubt it is `open`.
+**Recheck**: a check, in a later Round, of a Finding that is still open. The answer is `open`, `fixed` or `withdrawn`. It is `fixed` only when no place of the Finding has the problem; with `open`, the Finding goes on with the places that still have it. It is `withdrawn` only when the Finding was wrong at every place. When in doubt it is `open`.
 
 **Reply**: a comment in the thread of a Finding's inline comment on GitHub, other than an Answer. A recheck reads it as a claim to check; it settles nothing alone, with one exception: an acceptance.
 
-**Accepted**: a Finding, P1 or P2, that a person with write access to the repository decided to leave as is. It is a state beside open, fixed and withdrawn: it does not count for the Confidence Score, the Merge Gate or Escalated, and is neither rechecked nor reported again. A Candidate with its id that is more severe, also after its verify call, is another problem, and becomes a Finding with an id made from it. From then on, only what is more severe than both is another one again. The Review lists it with the person's login and reason.
+**Accepted**: a Finding, P1 or P2, that a person with write access to the repository decided to leave as is. It is a state beside open, fixed and withdrawn: it does not count for the Confidence Score, the Merge Gate or Escalated, and is neither rechecked nor reported again. A Candidate with its id that is in another file, or is more severe also after its verify call, is another problem, and becomes a Finding with an id made from it. From then on, only what is more severe than those of them in its file, or in a file of neither, is another one again. The Review lists it with the person's login and reason.
 
 **Acceptance**: the comment that asks to leave a Finding as is: a Reply that starts with `Left as is:` followed by a reason or, for a Finding without a thread, a comment on the pull request that quotes the Finding's line and has those words below the quote. It counts, and makes the Finding Accepted, when the Finding is a P1 or a P2, the comment was written after the Review that raised it, for a Finding that was not a P0 or less severe then, and its author is a person whose write access GitHub confirms. It then counts as long as the comment is there with the same text; after any edit, also of the reason only, the comment is looked at anew and GitHub is asked again. An edit does not change when the comment was written. A Finding rechecked as fixed and found again in the same Round is still the one raised before; found again in a later Round, it is a new one.
 
@@ -52,7 +54,7 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Merge Gate**: closed while a P0 or P1 Finding is open, otherwise open. An Accepted P1 does not close it. The tool only reports it; it does not stop anyone from merging.
 
-**Escalated**: a pull request whose Merge Gate is still closed at the end of Round 3 or later. A person should decide what to do next.
+**Escalated**: a pull request whose Merge Gate is still closed at the end of Round 3 or later. A person should decide what to do next, and the Review suggests to reconsider the approach instead of making another small fix.
 
 ## What the change is compared with
 

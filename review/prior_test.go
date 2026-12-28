@@ -44,7 +44,7 @@ func TestCarryFixedNeedsQuote(t *testing.T) {
 		t.Fatalf("open %v, fixed %v, withdrawn %v, notes %v", open, fixed, withdrawn, notes)
 	}
 	want := Settled{ID: "a", Severity: "P1", Title: "title a", Path: "app/a.rb", Line: 2, FirstRound: 2, Round: 3, Reason: "reason fixed"}
-	if fixed[0] != want {
+	if !reflect.DeepEqual(fixed[0], want) {
 		t.Errorf("fixed = %+v, want %+v", fixed[0], want)
 	}
 
@@ -220,29 +220,6 @@ func TestCarryOrder(t *testing.T) {
 	open, _, _, _ := Carry(p, nil, nil, root, 2)
 	if got, want := ids(open), []string{"p0", "p1a1", "p1a2", "p1b", "p2"}; !slices.Equal(got, want) {
 		t.Errorf("order = %v, want %v", got, want)
-	}
-}
-
-func TestDropKnown(t *testing.T) {
-	p := []PriorFinding{prior("open-1", "P1", "app/a.rb", 10)}
-	withdrawn := []Settled{{ID: "gone", Severity: "P1", Round: 2, Reason: "the caller checks it"}}
-	c := []Candidate{
-		{ID: "open-1", Severity: "P1", Title: "same id", Path: "lib/x.rb", Line: 1},
-		{ID: "gone", Severity: "P0", Title: "withdrawn id", Path: "lib/y.rb", Line: 1},
-		{ID: "new-1", Severity: "P2", Title: "same place", Path: "app/a.rb", Line: 10},
-		{ID: "new-2", Severity: "P2", Title: "other line", Path: "app/a.rb", Line: 11},
-	}
-	kept, dropped := DropKnown(c, p, withdrawn)
-	if len(kept) != 1 || kept[0].ID != "new-2" {
-		t.Errorf("kept = %+v", kept)
-	}
-	want := []Rejected{
-		{ID: "open-1", Severity: "P1", Title: "same id", Path: "lib/x.rb", Line: 1, Reason: "already open as open-1"},
-		{ID: "gone", Severity: "P0", Title: "withdrawn id", Path: "lib/y.rb", Line: 1, Reason: "withdrawn in round 2: the caller checks it"},
-		{ID: "new-1", Severity: "P2", Title: "same place", Path: "app/a.rb", Line: 10, Reason: "already open as open-1"},
-	}
-	if !reflect.DeepEqual(dropped, want) {
-		t.Errorf("dropped = %+v\nwant %+v", dropped, want)
 	}
 }
 
