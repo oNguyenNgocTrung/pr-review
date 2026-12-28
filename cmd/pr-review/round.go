@@ -136,7 +136,7 @@ func (r *rounds) run(ctx context.Context, t review.Target, starts func(round int
 			// has settled.
 			return endedBy(err)
 		case err != nil:
-			fmt.Fprintf(r.stdout, "warning   reviewing as round 1, without earlier rounds: %v\n", err)
+			warn(r.stdout, "reviewing as round 1, without earlier rounds: "+err.Error())
 		case next.Posted != nil:
 			return r.alreadyPosted(next)
 		default:
@@ -195,12 +195,12 @@ func (r *rounds) round(ctx context.Context, t review.Target, cfg review.ReplayCo
 
 func (r *rounds) warn(warnings []string) {
 	for _, w := range warnings {
-		fmt.Fprintf(r.stdout, "warning   %s\n", w)
+		warn(r.stdout, w)
 	}
 }
 
 func (r *rounds) alreadyPosted(plan review.PostPlan) upshot {
-	fmt.Fprintf(r.stdout, "posted    already, round %d: %s\n", plan.Round, plan.Posted.URL)
+	fmt.Fprintf(r.stdout, "posted    already, round %d: %s\n", plan.Round, onOneLine(plan.Posted.URL))
 	return upshot{result: alreadyReviewed}
 }
 
@@ -216,7 +216,7 @@ func (r *rounds) postReview(ctx context.Context, plan review.PostPlan, res revie
 	if err != nil {
 		return endedBy(fmt.Errorf("review not posted: %w", err))
 	}
-	fmt.Fprintf(r.stdout, "posted    round %d as %s: %s\n", plan.Round, plan.Login, rv.URL)
+	fmt.Fprintf(r.stdout, "posted    round %d as %s: %s\n", plan.Round, onOneLine(plan.Login), onOneLine(rv.URL))
 	if answered > 0 {
 		fmt.Fprintf(r.stdout, "answered  %s\n", count(answered, "thread"))
 	}

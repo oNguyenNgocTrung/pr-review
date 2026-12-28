@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -152,6 +153,10 @@ type pullRequest7 struct {
 	loginStatus  int    // the answer to the read of the token's user; 0: its login
 	badPosts     int    // so many posts are answered with an error first
 	badPost      int    // the status of that answer; 0: 502
+	downStatus   int    // the status of an answer when down is set; 0: 502
+	refusal      string // the body of every answer with an error status
+	login        string // of the token's user; "": me
+	address      string // of every Review; "": see reviewURL
 	// onPost runs before the answer to a post, when set; ctx is that of the
 	// request, done once nobody waits for the answer.
 	onPost func(ctx context.Context)
@@ -323,49 +328,53 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 		const pull = "/repos/acme/app/pulls/7"
 		var v any
 		f.mu.Lock()
-		broken := f.broken
+		broken, refusal := f.broken, f.refusal
 		f.mu.Unlock()
+		refuse := func(status int) {
+			w.WriteHeader(status)
+			io.WriteString(w, refusal)
+		}
 		switch what := r.Method + " " + r.URL.Path; {
 		case f.onRefused != nil && r.URL.Host != "": // asked as a proxy
 			f.onRefused(r, true)
-			w.WriteHeader(http.StatusForbidden)
+			refuse(http.StatusForbidden)
 			return
 		case f.token != "" && r.Header.Get("Authorization") != "Bearer "+f.token:
-			w.WriteHeader(http.StatusUnauthorized)
+			refuse(http.StatusUnauthorized)
 			return
 		case what == broken:
-			w.WriteHeader(http.StatusBadGateway)
+			refuse(http.StatusBadGateway)
 			return
 		case what == "GET "+pull:
 			f.mu.Lock()
 			if f.reads++; f.onRead != nil {
 				f.onRead(f.reads)
 			}
-			state, merged, head, down := f.state, f.merged, f.head, f.down
+			state, merged, head, down, status := f.state, f.merged, f.head, f.down, cmp.Or(f.downStatus, http.StatusBadGateway)
 			f.mu.Unlock()
 			if down {
-				w.WriteHeader(http.StatusBadGateway)
+				refuse(status)
 				return
 			}
 			v = map[string]any{"number": 7, "state": cmp.Or(state, "open"), "merged": merged, "title": "T",
 				"base": map[string]any{"ref": "main", "sha": f.base}, "head": map[string]any{"sha": head}}
 		case f.configStatus != 0 && what == "GET /repos/acme/app/contents/.github":
-			w.WriteHeader(f.configStatus)
+			refuse(f.configStatus)
 			return
 		case f.mayPost && what == "GET /user":
 			f.mu.Lock()
 			status := f.loginStatus
 			f.mu.Unlock()
 			if status != 0 {
-				w.WriteHeader(status)
+				refuse(status)
 				return
 			}
-			v = map[string]any{"login": "me"}
+			v = map[string]any{"login": cmp.Or(f.login, "me")}
 		case f.mayPost && what == "GET "+pull+"/reviews":
 			reviews := []any{}
 			for i, body := range f.reviews() {
-				reviews = append(reviews, map[string]any{"id": reviewID(i + 1), "html_url": reviewURL(i + 1), "body": body, "submitted_at": f.postedAt[i],
-					"user": map[string]any{"login": "me", "type": "User"}})
+				reviews = append(reviews, map[string]any{"id": reviewID(i + 1), "html_url": cmp.Or(f.address, reviewURL(i+1)), "body": body, "submitted_at": f.postedAt[i],
+					"user": map[string]any{"login": cmp.Or(f.login, "me"), "type": "User"}})
 			}
 			v = reviews
 		case f.mayPost && what == "GET "+pull+"/comments":
@@ -387,7 +396,7 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 				status = http.StatusNotFound
 			}
 			if status != 0 {
-				w.WriteHeader(status)
+				refuse(status)
 				return
 			}
 			v = map[string]any{"permission": permission}
@@ -408,7 +417,7 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 			}
 			f.mu.Unlock()
 			if status != 0 {
-				w.WriteHeader(status)
+				refuse(status)
 				return
 			}
 		case f.mayPost && what == "POST "+pull+"/reviews":
@@ -425,7 +434,7 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 				f.badPosts--
 				status := cmp.Or(f.badPost, http.StatusBadGateway)
 				f.mu.Unlock()
-				w.WriteHeader(status)
+				refuse(status)
 				return
 			}
 			if f.waiting != nil {
@@ -445,10 +454,10 @@ func reviewable(t *testing.T, files ...string) *pullRequest7 {
 				posting(r.Context())
 			}
 			time.Sleep(f.postTakes)
-			v = map[string]any{"id": reviewID(n), "html_url": reviewURL(n)}
+			v = map[string]any{"id": reviewID(n), "html_url": cmp.Or(f.address, reviewURL(n))}
 		case f.onRefused != nil:
 			f.onRefused(r, false)
-			w.WriteHeader(http.StatusNotFound)
+			refuse(http.StatusNotFound)
 			return
 		default:
 			t.Errorf("unexpected request %s", what)
