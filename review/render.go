@@ -62,7 +62,7 @@ const leaveAsIsNote = "To leave a P1 or P2 as is, reply `" + acceptSign + " <rea
 	"quote its line in a new comment and write that below the quote. This takes write access and counts from the next review."
 
 // heldBackNote says why the Findings of RenderInput.HeldBack are only listed.
-const heldBackNote = "Small problems first seen now, in files that did not change since the last posted review: " +
+const heldBackNote = "Small problems that no earlier review raised, in files that did not change since the last posted one: " +
 	"they do not count, and have no inline comment."
 
 // observeNote is the line a Review has in Observe mode.
