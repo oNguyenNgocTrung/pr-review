@@ -10,7 +10,7 @@ The words this tool uses in its output, documentation and code. Each has one mea
 
 **Candidate**: a claim that something is wrong, made by the hunt and not yet checked. It is not a Finding.
 
-**Finding**: a problem that was confirmed and passed the evidence gate. It has a place in the code and says what breaks. When the same mistake with the same fix is in several places, it is one Finding that names up to 10 other places, and it is fixed only when none of them has the problem any more. It stays open until it is fixed, withdrawn or Accepted. One that is Held back is never open.
+**Finding**: a problem that was confirmed and passed the evidence gate. It has a place in the code and says what breaks. When the same mistake with the same fix is in several places, it is one Finding that names up to 10 other places, and it is fixed only when none of them has the problem any more. When its first place falls away, the first good one of the others takes its place. It stays open until it is fixed, withdrawn or Accepted. One that is Held back is never open.
 
 **Rejected**: a Candidate that is not reported: refuted with a reason, confirmed but rated not worth reporting when the hunt called it P2, or about a Finding already open, withdrawn or Accepted. `run` prints how many there are as `rejected`; the Review does not list them.
 
@@ -22,13 +22,13 @@ The words this tool uses in its output, documentation and code. Each has one mea
 - its evidence did not pass the evidence gate;
 - it is a Finding whose place is inside a loaded Companion or submodule, which is not part of the change.
 
-**Held back**: a new P2 of Round 2 or later whose files, those of all its places, are the same as at the commit of the last posted Round. The Review lists it in a folded section and counts it in the verdict line. It has no inline comment, does not count for the Confidence Score, and is not tracked: the next Round does not recheck it, and may raise it when its file changes. A P0 or P1 is never Held back, nor is a P2 found again in the Round that rechecked it as fixed. When the files cannot be compared, nothing is Held back.
+**Held back**: a new P2 of Round 2 or later whose files, those of all its places, are the same as at the commit of the last posted Round. The Review lists it in a folded section and counts it in the verdict line. It has no inline comment, does not count for the Confidence Score, and is not tracked: the next Round does not recheck it, and may raise it when its file changes. A P0 or P1 is never Held back, nor is a P2 in a file of a Finding that this Round rechecked as fixed: it may be that one, found again under another id. When the files cannot be compared, nothing is Held back.
 
 **Pre-existing**: a problem that was there before the pull request and is not caused by it. It is not a Finding.
 
 **Evidence gate**: the check, done by code and not by Claude, that a Finding quotes text really present in a file of the Workspace. Only differences in white space are ignored. Every quote must be in its file, and at least one must have 8 characters or more, not counting white space. A shorter one that is in its file is set aside: it is not part of the Finding's evidence. The new place in an `open` answer of a Recheck passes the same check, or the Finding stays where it was.
 
-**Recheck**: a check, in a later Round, of a Finding that is still open. The answer is `open`, `fixed` or `withdrawn`. It is `fixed` only when no place of the Finding has the problem; with `open`, the Finding goes on with the places that still have it. When in doubt it is `open`.
+**Recheck**: a check, in a later Round, of a Finding that is still open. The answer is `open`, `fixed` or `withdrawn`. It is `fixed` only when no place of the Finding has the problem; with `open`, the Finding goes on with the places that still have it. It is `withdrawn` only when the Finding was wrong at every place. When in doubt it is `open`.
 
 **Reply**: a comment in the thread of a Finding's inline comment on GitHub, other than an Answer. A recheck reads it as a claim to check; it settles nothing alone, with one exception: an acceptance.
 

@@ -245,7 +245,7 @@ The tool is built not to spend paid extra usage. It ends a Round at its first Cl
    - Otherwise it uses a line the Finding quotes from that file.
    - With neither, it keeps the line as given.
 
-   When the same mistake is in several places, it is one Finding. The Review and its inline comment, at the first place, list the others, at most 10. A place that is not a line of a file of the repository is left out.
+   When the same mistake is in several places, it is one Finding. The Review and its inline comment, at the first place, list the others, at most 10. A place that is not a line of a file of the repository is left out, the first one too when another is good. "Needs a human check" lists all the places of a Candidate as well.
 6. **Write.** The tool writes the Review and deletes the Workspace.
 
 Findings have a severity:
@@ -262,9 +262,9 @@ After you post a Review and new commits arrive, run the tool again. It is the ne
 
 - Each open Finding from earlier Rounds is rechecked against the new code. The replies in its thread are read as claims to check, not as proof.
 - A Finding is marked fixed or withdrawn only when a quote from the code shows it. Otherwise it stays open.
-- A Finding with several places is fixed only when none of them has the problem any more. Until then it stays open with the places that still have it.
+- A Finding with several places is fixed only when none of them has the problem any more. Until then it stays open with the places that still have it. A new place of the same mistake is checked and raised as a Finding of its own.
 - The whole diff is hunted again, not only the new commits. A new P0 or P1 is always raised.
-- A new P2 is raised only when one of its files changed since the last posted Round. Otherwise it is Held back: listed in a folded section of the Review and counted in the verdict line, without an inline comment and without an effect on the score. It is not rechecked later. `run` prints how many there are. Why: [ADR 2](docs/adr/0002-a-later-round-holds-back-late-small-findings.md).
+- A new P2 is raised only when one of its files changed since the last posted Round, or when it is in a file of a Finding that this Round just rechecked as fixed. Otherwise it is Held back: listed in a folded section of the Review and counted in the verdict line, without an inline comment and without an effect on the score. It is not rechecked later. `run` prints how many there are. Why: [ADR 2](docs/adr/0002-a-later-round-holds-back-late-small-findings.md).
 - Files are compared by what they hold, so a force push alone changes nothing. When they cannot be compared, every new Finding is raised: when the last Round was posted by a version that did not record its commit, when its `*.posted.json` file is lost, when the pull request has another base branch now, or when the old commit cannot be fetched. For the last one `run` prints a warning.
 - From Round 3 on, when a P0 or P1 is still open, the Review says that a person needs to decide, and suggests to reconsider the approach.
 - A P1 or P2 that somebody [left as is](#leave-a-finding-as-is) is not rechecked, and not reported again.

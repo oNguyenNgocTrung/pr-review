@@ -4,7 +4,7 @@ Date: 2026-12-28
 
 ## Context
 
-Every Round hunts over the whole change, so a later one may raise anything the earlier ones did not see. Authors fix, push and get new Findings again. In a history of about 700 Reviews, 947 Findings first appeared in Round 2 or later: 731 P2 and 216 P1. About a third of them were in a file that had not changed since the Round before. Of 444 later Rounds, 98 raised nothing new.
+Every Round hunts over the whole change, so a later one may raise anything the earlier ones did not see. Authors fix, push and get new Findings again. In a history of about 700 Reviews, 947 Findings first appeared in Round 2 or later: 731 P2 and 216 P1. 369 of them, 39%, were in a file that had not changed since the Round before. Of 444 later Rounds, 98 raised nothing new.
 
 ## Decision
 
@@ -13,7 +13,7 @@ From Round 2, a new P2 is **Held back** when its files are the same as at the co
 - The severity that counts is the final one, set by the verify call. The hunt's guess decides nothing.
 - Files are compared by content and mode, not by history. So a force push that changes nothing in a file leaves it unchanged, and a merge of the base branch that changes it does not.
 - A Finding with several places is held back only when none of their files changed.
-- A P2 found again right after its recheck said fixed is raised: it is not a late one.
+- A P2 in a file of a Finding that this Round rechecked as fixed is raised. It may be that Finding, found again: the hunt is not told the old id, so it may give it another one.
 - When the comparison cannot be made, everything is raised as before. That is so when the commit of the last Round is not recorded, when the pull request has another base branch now, or when that commit cannot be fetched. Only the last one gives a warning. None of them ends the Round.
 - What was held back is not tracked. The next Round does not recheck it. It may raise it when its file changes, or hold it back again.
 
