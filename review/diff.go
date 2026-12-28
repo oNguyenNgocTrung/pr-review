@@ -1,9 +1,11 @@
 package review
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Anchors maps a file's new path to the new-side line numbers of a unified
@@ -93,19 +95,34 @@ func count(s string) int {
 	return n
 }
 
-// newPath extracts the path from the text after "+++ ": "b/<path>", possibly
-// git-quoted, or /dev/null (returns "").
+// newPath extracts the path from a name of the new side of a diff: "b/<path>",
+// possibly git-quoted, or /dev/null (returns "").
 func newPath(s string) string {
-	if i := strings.IndexByte(s, '\t'); i >= 0 {
-		s = s[:i]
-	}
-	if strings.HasPrefix(s, `"`) {
-		if u, err := strconv.Unquote(s); err == nil {
-			s = u
-		}
-	}
-	if s == "/dev/null" || !strings.HasPrefix(s, "b/") {
+	path, ok := strings.CutPrefix(diffName(s), "b/")
+	if !ok {
 		return ""
 	}
-	return s[len("b/"):]
+	return path
+}
+
+// diffName reads a name as git writes it in a diff: in quotes when it holds a
+// quote, a backslash or a control character, and with a tab after it when it holds
+// a space.
+func diffName(s string) string {
+	s, _, _ = strings.Cut(s, "\t")
+	if !strings.HasPrefix(s, `"`) {
+		return s
+	}
+	var ascii strings.Builder // Unquote would replace the bytes that are not UTF-8
+	for _, c := range []byte(s) {
+		if c < utf8.RuneSelf {
+			ascii.WriteByte(c)
+		} else {
+			fmt.Fprintf(&ascii, `\%o`, c)
+		}
+	}
+	if u, err := strconv.Unquote(ascii.String()); err == nil {
+		return u
+	}
+	return s
 }

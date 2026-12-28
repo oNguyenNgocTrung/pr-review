@@ -176,9 +176,9 @@ func (d *doctor) github(ctx context.Context) {
 		}
 		d.gap(check, g)
 	case err != nil:
-		d.note(check, fmt.Sprintf("from %s; its account could not be read (%v)", source, err))
+		d.note(check, fmt.Sprintf("from %s; its account could not be read (%s)", source, onOneLine(err.Error())))
 	default:
-		d.ok(check, fmt.Sprintf("from %s, account %s", source, login))
+		d.ok(check, fmt.Sprintf("from %s, account %s", source, onOneLine(login)))
 	}
 }
 

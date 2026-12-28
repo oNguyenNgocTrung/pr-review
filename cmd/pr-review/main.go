@@ -134,9 +134,16 @@ func endSignals() []os.Signal {
 	return signals
 }
 
+// fail prints err on one line, whatever it holds of an answer of GitHub or
+// Claude, and returns the exit code.
 func fail(stderr io.Writer, err error) int {
-	fmt.Fprintln(stderr, "error:", err)
+	fmt.Fprintln(stderr, "error:", onOneLine(err.Error()))
 	return 1
+}
+
+// warn prints a warning that a Round goes on after, on one line as fail does.
+func warn(stdout io.Writer, text string) {
+	fmt.Fprintf(stdout, "warning   %s\n", onOneLine(text))
 }
 
 // splitRepo parses "owner/repo"; ok is false when GitHub could have no
@@ -260,7 +267,7 @@ func runCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			Lang:              language,
 			Progress:          shown.observer(),
 		},
-		poster: review.LocalPoster{OutDir: dirs.out, Lang: language, LeaveAsIs: true, Warn: func(w string) { fmt.Fprintf(stdout, "warning   %s\n", w) }, Pub: review.Publisher{
+		poster: review.LocalPoster{OutDir: dirs.out, Lang: language, LeaveAsIs: true, Warn: func(text string) { warn(stdout, text) }, Pub: review.Publisher{
 			BaseURL: githubAPI, TokenFunc: func(context.Context) (string, error) { return c.Token, nil }}},
 		post:   *post,
 		stdout: stdout,
@@ -292,7 +299,7 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 			fmt.Fprintf(stdout, "workspace %s\n", res.Workspace)
 		}
 		for _, w := range res.Warnings {
-			fmt.Fprintf(stdout, "warning   %s\n", w)
+			warn(stdout, w)
 		}
 		return 0
 	}
@@ -362,13 +369,13 @@ func report(stdout io.Writer, res review.ReplayResult, keep bool) int {
 		fmt.Fprintf(stdout, "workspace %s\n", res.Workspace)
 	}
 	for _, w := range res.Warnings {
-		fmt.Fprintf(stdout, "warning   %s\n", w)
+		warn(stdout, w)
 	}
 	if len(res.Stages) > 0 {
 		fmt.Fprintf(stdout, "transcripts %s\n", strings.TrimSuffix(res.Stages[0].Transcript, ".hunt.jsonl")+".{hunt,recheck-<n>,verify-<n>}.jsonl")
 	}
 	if len(res.Forbidden) > 0 {
-		fmt.Fprintf(stdout, "WARNING: tools outside the allowed list were used: %s\n", strings.Join(res.Forbidden, ", "))
+		fmt.Fprintf(stdout, "WARNING: tools outside the allowed list were used: %s\n", onOneLine(strings.Join(res.Forbidden, ", ")))
 		return 2
 	}
 	return 0
@@ -407,7 +414,7 @@ func casesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 	for _, bc := range comments {
 		fmt.Fprintf(stdout, "%d\t%s\t%s\t%d\t%s\t%s\n",
-			bc.PR, tsv(bc.CommitSHA), tsv(bc.Path), bc.Line, tsv(bc.Title), tsv(bc.URL))
+			bc.PR, onOneLine(bc.CommitSHA), onOneLine(bc.Path), bc.Line, onOneLine(bc.Title), onOneLine(bc.URL))
 	}
 	return 0
 }
@@ -458,7 +465,10 @@ func maintainCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	return code
 }
 
-// tsv keeps a field on one line and in one column.
-func tsv(s string) string {
-	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r == '\t' || r == '\n' || r == '\r' }), " ")
+// onOneLine is text from outside, such as an error of GitHub or a name in a
+// Transcript, as the command prints it: within its line and its column, and
+// without what could change the terminal. See review.Printable.
+func onOneLine(s string) string {
+	words := strings.FieldsFunc(s, func(r rune) bool { return r == '\t' || r == '\n' || r == '\r' })
+	return review.Printable(strings.Join(words, " "))
 }

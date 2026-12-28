@@ -537,7 +537,8 @@ func writeDiff(ctx context.Context, m, ctxDir, mergeBase, sha string, pathspec [
 	if err != nil {
 		return err
 	}
-	args := append(mirrorArgs(m), "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", mergeBase, sha)
+	// Without quotePath Claude reads "trang-é.rb" and not the octal code of each byte.
+	args := append(mirrorArgs(m), "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", mergeBase, sha)
 	err = gitTo(ctx, gitEnv(), nil, f, append(args, pathspec...)...)
 	if cerr := f.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("review: workspace: %w", cerr)

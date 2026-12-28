@@ -490,14 +490,22 @@ func (q quotedBlock) shows(f Finding) bool {
 				return false
 			}
 			_, rest, _ := strings.Cut(line, title)
-			return !placeRe.MatchString(rest) || holds(rest, plain(f.Path))
+			return !placeRe.MatchString(rest) ||
+				slices.ContainsFunc(shownNames(f.Path), func(name string) bool { return holds(rest, name) })
 		})
 	})
 }
 
 func (q quotedBlock) hasPlace(path string, line int) bool {
-	place := plain(location(path, line))
-	return slices.ContainsFunc(q.lines, func(l string) bool { return holds(l, place) })
+	return slices.ContainsFunc(shownNames(fmt.Sprintf("%s:%d", path, line)), func(place string) bool {
+		return slices.ContainsFunc(q.lines, func(l string) bool { return holds(l, place) })
+	})
+}
+
+// shownNames are the forms, plain (see plain), in which a Review shows name: that
+// of codeSpan, and that of version 0.3.1, which wrote no character out.
+func shownNames(name string) []string {
+	return []string{plain(codeSpan(name)), plain(strings.ReplaceAll(plainBreaks(name), "`", "'"))}
 }
 
 // holds is whether part is in s, and not as a piece of a longer word, number or

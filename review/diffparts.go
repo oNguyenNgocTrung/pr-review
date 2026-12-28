@@ -174,38 +174,22 @@ func sectionChunks(sec []byte, maxBytes, maxLines int) []diffChunk {
 // sectionPath is the path a file's diff is about: the new path, or the old
 // one of a deleted file.
 func sectionPath(lines [][]byte) string {
-	var old, first string
+	path := ""
 	for _, l := range lines {
 		s := strings.TrimRight(string(l), "\r\n")
-		switch {
-		case strings.HasPrefix(s, "@@"):
-			if old != "" {
-				return old
-			}
-			return first
-		case strings.HasPrefix(s, "+++ b/"):
-			return unquotePath(s[len("+++ b/"):])
-		case strings.HasPrefix(s, "--- a/"):
-			old = unquotePath(s[len("--- a/"):])
-		case strings.HasPrefix(s, "rename to "):
-			first = unquotePath(s[len("rename to "):])
-		case strings.HasPrefix(s, "diff --git ") && first == "":
-			if i := strings.LastIndex(s, " b/"); i >= 0 {
-				first = unquotePath(s[i+len(" b/"):])
-			}
+		if strings.HasPrefix(s, "@@") {
+			break
+		}
+		if name, ok := strings.CutPrefix(s, "diff --git "); ok {
+			// Both sides hold the same name, unless a "rename to" follows.
+			path = newPath(name[(len(name)+1)/2:])
+		} else if name, ok := strings.CutPrefix(s, "rename to "); ok {
+			path = diffName(name)
+		} else if name, ok := strings.CutPrefix(s, "+++ "); ok && newPath(name) != "" {
+			path = newPath(name)
 		}
 	}
-	if old != "" {
-		return old
-	}
-	return first
-}
-
-// unquotePath drops the tab git puts after a path with spaces and a trailing
-// quote of a quoted path.
-func unquotePath(s string) string {
-	s, _, _ = strings.Cut(s, "\t")
-	return strings.TrimSuffix(s, `"`)
+	return path
 }
 
 // writeDiffParts cuts <ctxDir>/diff.patch into <ctxDir>/diff/<nnn>.patch and
