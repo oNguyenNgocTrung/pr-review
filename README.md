@@ -263,7 +263,7 @@ After you post a Review and new commits arrive, run the tool again. It is the ne
 - Each open Finding from earlier Rounds is rechecked against the new code. The replies in its thread are read as claims to check, not as proof.
 - A Finding is marked fixed or withdrawn only when a quote from the code shows it. Otherwise it stays open.
 - A Finding with several places is fixed only when none of them has the problem any more. Until then it stays open with the places that still have it. A new place of the same mistake is checked as a Candidate of its own.
-- A Candidate at a place of an open Finding is not raised again, unless the check rates it P0 or P1 and above that Finding. One with the id of an earlier Finding, whatever became of it but fixed, is that Finding when it is in the same file: a moved line cannot be told from a new place. In another file it is new.
+- A Candidate at a place of an open Finding is not raised again, unless the hunt calls it P0 or P1 and above that Finding, and the check agrees. One with the id of an earlier Finding, whatever became of it but fixed, is that Finding when it is in the same file: a moved line cannot be told from a new place. In another file it is new, unless that Finding's files are gone: then one may have been renamed.
 - The whole diff is hunted again, not only the new commits. A new P0 or P1 is always raised.
 - A new P2 is raised only when one of its files changed since the last posted Round, or when it is in a file of a Finding that this Round just rechecked as fixed. Otherwise it is Held back: listed in a folded section of the Review and counted in the verdict line, without an inline comment and without an effect on the score. It is not rechecked later. `run` prints how many there are. Why: [ADR 2](docs/adr/0002-a-later-round-holds-back-late-small-findings.md).
 - Files are compared by what they hold, so a force push alone changes nothing. When they cannot be compared, every new Finding is raised: when the last Round was posted by a version that did not record its commit, when its `*.posted.json` file is lost, when the pull request has another base branch now, or when the old commit cannot be fetched. For the last one `run` prints a warning.
@@ -283,7 +283,7 @@ Left as is: page 2 is a placeholder until the redesign.
 
 From the next Round on, the Finding is Accepted:
 
-- It does not count for the score, the Merge Gate or the line that says a person needs to decide, and it is neither rechecked nor reported again. Only something that the check too finds more severe, and that the hunt gives the same name, is reported, as a Finding of its own. It is reported once: what the hunt then finds under that name has to be more severe again.
+- It does not count for the score, the Merge Gate or the line that says a person needs to decide, and it is neither rechecked nor reported again. What the hunt gives the same name is reported, as a Finding of its own, only when the check too finds it more severe, or finds it in another file while the Finding's own file is still there. It is reported once: what the hunt then finds under that name in the same file has to be more severe again.
 - Each Review lists it under "Accepted", with your login and your reason, so that nobody takes it for fixed.
 - It stays so until the pull request ends, **also when the code around it changes**: nobody looks at it again. To open it again, delete the reply, or edit those words away. A later reply does not undo it.
 
