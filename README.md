@@ -238,12 +238,14 @@ The tool is built not to spend paid extra usage. It ends a Round at its first Cl
 
 1. **Prepare.** The tool fetches the commit into a local mirror, then writes the source files into a temporary folder, the Workspace.
 2. **Hunt.** One Claude call reads the whole diff and the code around it, and lists Candidates: claims that something is wrong.
-3. **Verify.** Each Candidate goes to a separate Claude call that tries to prove it wrong. The Candidate is confirmed, refuted, or left Unverified. This call also sets the final severity.
+3. **Verify.** Each Candidate goes to a separate Claude call that tries to prove it wrong. The Candidate is confirmed, refuted, or left Unverified. This call also sets the final severity, and checks each place of a Candidate that names several.
 4. **Evidence gate.** Code, not Claude, checks each confirmed Candidate. It must quote real lines of the repository's files, with at least one quote of 8 characters or more, not counting white space. A shorter quote that is in its file is set aside: it proves nothing, and the Review does not show it. If any quote is not in its file, or all are too short, the Candidate becomes Unverified instead of a Finding.
 5. **Place.** The tool checks that the line of each open Finding is in its file. When it is not, `run` prints a warning and the tool looks for the right line:
    - For a new Finding, the number may be a patch position: the line's place in a Part, one of the pieces of the diff the hunt was given. The tool uses the file's line that the Parts show there, unless the Finding quotes only other lines of that file.
    - Otherwise it uses a line the Finding quotes from that file.
    - With neither, it keeps the line as given.
+
+   When the same mistake is in several places, it is one Finding. The Review and its inline comment, at the first place, list the others, at most 10. A place that is not a line of a file of the repository is left out.
 6. **Write.** The tool writes the Review and deletes the Workspace.
 
 Findings have a severity:
@@ -260,7 +262,11 @@ After you post a Review and new commits arrive, run the tool again. It is the ne
 
 - Each open Finding from earlier Rounds is rechecked against the new code. The replies in its thread are read as claims to check, not as proof.
 - A Finding is marked fixed or withdrawn only when a quote from the code shows it. Otherwise it stays open.
-- The whole diff is hunted again, not only the new commits.
+- A Finding with several places is fixed only when none of them has the problem any more. Until then it stays open with the places that still have it.
+- The whole diff is hunted again, not only the new commits. A new P0 or P1 is always raised.
+- A new P2 is raised only when one of its files changed since the last posted Round. Otherwise it is Held back: listed in a folded section of the Review and counted in the verdict line, without an inline comment and without an effect on the score. It is not rechecked later. `run` prints how many there are. Why: [ADR 2](docs/adr/0002-a-later-round-holds-back-late-small-findings.md).
+- Files are compared by what they hold, so a force push alone changes nothing. When they cannot be compared, every new Finding is raised: when the last Round was posted by a version that did not record its commit, when its `*.posted.json` file is lost, when the pull request has another base branch now, or when the old commit cannot be fetched. For the last one `run` prints a warning.
+- From Round 3 on, when a P0 or P1 is still open, the Review says that a person needs to decide, and suggests to reconsider the approach.
 - A P1 or P2 that somebody [left as is](#leave-a-finding-as-is) is not rechecked, and not reported again.
 - With `-post`, the tool [answers](#posting) new replies in the threads of the Findings that were still open or accepted after the last Round.
 
