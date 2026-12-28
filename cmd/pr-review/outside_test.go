@@ -167,11 +167,11 @@ func TestHostileCase(t *testing.T) {
 	t.Setenv("GH_TOKEN", "tok")
 	fakeGitHub(t, "", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode([]any{map[string]any{"user": map[string]any{"login": "review-bot[bot]"},
-			"pull_request_url": "https://api.github.com/repos/acme/app/pulls/12", "original_commit_id": "abc",
-			"path": "app/\x1b[2J\ta.rb", "original_line": 3, "body": "### Wrong \x1b[2J\tsum", "html_url": "https://github.example/r1"}})
+			"pull_request_url": "https://api.github.com/repos/acme/app/pulls/12", "original_commit_id": "abc\x1b[2J\tdef",
+			"path": "app/\x1b[2J\ta.rb", "original_line": 3, "body": "### Wrong \x1b[2J\tsum", "html_url": "https://github.example/r1\x1b[2J\tr2"}})
 	})
 	code, out := command("cases", "-repo", "acme/app", "-bot", "review-bot[bot]")
-	if want := "12\tabc\tapp/?[2J a.rb\t3\tWrong ?[2J sum\thttps://github.example/r1\n"; code != 0 || out != want {
+	if want := "12\tabc?[2J def\tapp/?[2J a.rb\t3\tWrong ?[2J sum\thttps://github.example/r1?[2J r2\n"; code != 0 || out != want {
 		t.Errorf("code %d, printed %q, want %q", code, out, want)
 	}
 }
