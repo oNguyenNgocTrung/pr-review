@@ -617,7 +617,8 @@ func TestPromptsTellAboutPlaces(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"SKILL.md": {"The same mistake with the same fix is one candidate that names every place you found, at most 10 beside the first",
 			"search for the same one elsewhere before you list it", "Different mistakes that only look alike, or that need different fixes, are separate candidates.",
-			"A place that no entry names is new, even for the same mistake: report it as a candidate of its own, with a new id"},
+			"A place in a file that no entry of the same mistake names is new: report it as a candidate of its own, with a new id.",
+			"In a file an entry names, its line may only have moved: that is the same finding"},
 		"verify.md": {"check the claim at its own `path` and `line` and at each of them", "`places` are the other places of the candidate where the claim is true",
 			"they are that place instead, with the right line", "Never leave out a place in silence where the claim is true",
 			"When it is true at none and you cannot decide for one, the verdict is `unverifiable`", "makes the claim false, at every place when the candidate has `places`", "the severity is that of the worst place"},

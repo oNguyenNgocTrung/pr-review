@@ -9,21 +9,22 @@ import (
 // withdrawn or accepted.
 type knownFinding struct {
 	id, severity string
-	open         bool    // only then are its places those of this Round's code
-	places       []Place // of a withdrawn one only the first
-	reason       string  // why a Candidate that is this Finding is rejected
+	open         bool // only then are its places those of this Round's code
+	places       []Place
+	reason       string // why a Candidate that is this Finding is rejected
 }
 
 // knownFindings decides which places of a Candidate, and then of the Finding made
 // of it, are new. A place is known when an open Finding has it. It is also known
 // when it is in a file of a Finding that has the Candidate's id, or an id made
-// from it (see named): a moved line cannot be told from a new place there. A
-// known place counts all the same when the problem is more severe than the
-// Finding that has it.
+// from it (see named): a moved line cannot be told from a new place there. When
+// none of that Finding's files is there any more, one may have been renamed: then
+// the id alone makes a place known. So it does for a place in no file. A known
+// place counts all the same when the problem is more severe than the Finding that
+// has it.
 type knownFindings struct {
 	all []knownFinding
-	// inFile is whether a place is in a file of the Workspace; nil when that is
-	// not known.
+	// inFile is whether a place is in a file of the Workspace.
 	inFile func(Place) bool
 }
 
@@ -33,9 +34,9 @@ type hunted struct {
 	// exact is whether the Candidate names a place that an open Finding with its
 	// id has. Another line of that file is then another place.
 	exact bool
-	// guess is not "" when the Candidate has known places only, and is checked
+	// rejectAs is not "" when the Candidate has known places only, and is checked
 	// because the hunt calls it more severe: the reason to reject it otherwise.
-	guess string
+	rejectAs string
 }
 
 func knownOf(open []Finding, withdrawn []Settled, accepted []AcceptedFinding, inFile func(Place) bool) knownFindings {
@@ -44,7 +45,7 @@ func knownOf(open []Finding, withdrawn []Settled, accepted []AcceptedFinding, in
 		k.all = append(k.all, knownFinding{f.ID, f.Severity, true, f.allPlaces(), "already open as " + f.ID})
 	}
 	for _, w := range withdrawn {
-		k.all = append(k.all, knownFinding{w.ID, w.Severity, false, []Place{Place{w.Path, w.Line}.clean()},
+		k.all = append(k.all, knownFinding{w.ID, w.Severity, false, Finding{Path: w.Path, Line: w.Line, Places: w.Places}.allPlaces(),
 			fmt.Sprintf("withdrawn in round %d: %s", w.Round, w.Reason)})
 	}
 	for _, a := range accepted {
@@ -65,8 +66,11 @@ func (k knownFindings) named(f knownFinding, id string) bool {
 func (k knownFindings) at(h hunted, p Place) (at knownFinding, ok bool) {
 	p = p.clean()
 	for _, f := range k.all {
-		is := f.open && slices.Contains(f.places, p) ||
-			k.named(f, h.id) && !(f.open && h.exact) && slices.ContainsFunc(f.places, func(q Place) bool { return q.Path == p.Path })
+		byID := func() bool {
+			return slices.ContainsFunc(f.places, func(q Place) bool { return q.Path == p.Path }) ||
+				!slices.ContainsFunc(f.places, k.inFile) || !k.inFile(p)
+		}
+		is := f.open && slices.Contains(f.places, p) || k.named(f, h.id) && !(f.open && h.exact) && byID()
 		if is && (!ok || moreSevere(f.severity, at.severity)) {
 			at, ok = f, true
 		}
@@ -95,11 +99,11 @@ func (k knownFindings) candidates(cs []Candidate) (kept []Candidate, dropped []R
 			h.exact = h.exact || has && k.named(f, c.ID)
 		}
 		if !known {
-			c.hunted = h
+			c.asHunted = h
 			kept = append(kept, c)
 			continue
 		}
-		if k.inFile != nil && slices.ContainsFunc(places, k.inFile) {
+		if slices.ContainsFunc(places, k.inFile) {
 			places = slices.DeleteFunc(places, func(p Place) bool { return !k.inFile(p) })
 		}
 		var fresh, worse []Place
@@ -112,14 +116,14 @@ func (k knownFindings) candidates(cs []Candidate) (kept []Candidate, dropped []R
 			}
 		}
 		if len(fresh) == 0 {
-			h.guess = reason
+			h.rejectAs = reason
 		}
 		left := append(fresh, worse...)
 		if len(left) == 0 {
 			dropped = append(dropped, Rejected{ID: c.ID, Severity: c.Severity, Title: c.Title, Path: c.Path, Line: c.Line, Reason: reason})
 			continue
 		}
-		c.Path, c.Line, c.Places, c.hunted = left[0].Path, left[0].Line, left[1:], h
+		c.Path, c.Line, c.Places, c.asHunted = left[0].Path, left[0].Line, left[1:], h
 		kept = append(kept, c)
 	}
 	return kept, dropped
@@ -131,7 +135,7 @@ func (k knownFindings) findings(fs []Finding, verify []Candidate) (kept []Findin
 	for _, f := range fs {
 		var h hunted
 		if i := slices.IndexFunc(verify, func(c Candidate) bool { return c.ID == f.ID }); i >= 0 {
-			h = verify[i].hunted
+			h = verify[i].asHunted
 		}
 		reason := ""
 		left := slices.DeleteFunc(f.allPlaces(), func(p Place) bool {

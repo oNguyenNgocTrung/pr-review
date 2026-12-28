@@ -49,6 +49,8 @@ type Settled struct {
 	FirstRound int    `json:"first_round"`
 	Round      int    `json:"round"` // the Round that settled it
 	Reason     string `json:"reason"`
+	// Places are the other places the Finding had.
+	Places []Place `json:"places,omitempty"`
 }
 
 // Recheck is the data one recheck call returns for one previous Finding.
@@ -160,7 +162,7 @@ func Carry(prior []PriorFinding, answers []Recheck, errs []error, root string, r
 				continue
 			}
 			s := Settled{ID: f.ID, Severity: f.Severity, Title: f.Title, Path: f.Path, Line: f.Line,
-				FirstRound: f.FirstRound, Round: round, Reason: a.Reason}
+				FirstRound: f.FirstRound, Round: round, Reason: a.Reason, Places: f.Places}
 			if a.Status == "fixed" {
 				fixed = append(fixed, s)
 			} else {
@@ -196,19 +198,6 @@ func sortPrior(ps []PriorFinding) {
 func compareFindings(a, b Finding) int {
 	return cmp.Or(cmp.Compare(severityRank[a.Severity], severityRank[b.Severity]),
 		cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line))
-}
-
-// DropKnown removes the Candidates that are an open Finding of an earlier Round,
-// or a withdrawn one: each becomes a Rejected with the reason. A Candidate that
-// also names a place that neither has goes on without the others, and one more
-// severe than that Finding goes on whole (see knownFindings). Ids are compared as
-// the hidden marker shows them (after cleanID).
-func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept []Candidate, dropped []Rejected) {
-	open := make([]Finding, len(prior))
-	for i, p := range prior {
-		open[i] = p.Finding
-	}
-	return knownOf(open, withdrawn, nil, nil).candidates(c)
 }
 
 // moreSevere is whether severity a is known and more severe than b.

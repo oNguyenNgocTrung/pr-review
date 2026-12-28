@@ -246,10 +246,11 @@ type ReplayResult struct {
 // knownFindings). A Candidate without an id of its own gets one that no tracked
 // Finding has (see uniqueIDs). An accepted Finding is not rechecked, is named to
 // the hunt call in prior.json ("accepted", without who accepted it and why) and
-// has no part in the Score, the Merge Gate and Escalated. Each Candidate to verify (see Order) is written to .pr-review/candidates/<n>.json, n from
-// 1, and gets its own verify call, whose prompt names only that file. In
-// each of the recheck and verify phases at most cfg.VerifyConcurrency
-// (default VerifyConcurrency) calls run at once, each bounded by
+// has no part in the Score, the Merge Gate and Escalated. Each Candidate to verify
+// (see Order) is written to .pr-review/candidates/<n>.json, n from 1, and gets its
+// own verify call, whose prompt names only that file. In each of the recheck and
+// verify phases at most cfg.VerifyConcurrency (default VerifyConcurrency) calls run
+// at once, each bounded by
 // VerifyMaxBudgetUSD, VerifyMaxTurns and verifyTimeout. Assemble, then Gate,
 // turn the verify answers into new Findings, Rejected and Unverified. A
 // previous Finding rechecked as fixed that a new Finding has the same id as
@@ -260,12 +261,11 @@ type ReplayResult struct {
 // them takes the place of a first one that is not (see withPlaces). From Round 2,
 // a new P2 whose files are the same as at cfg.Last, and in none of which a Finding
 // was just rechecked as fixed, is not open but in HeldBack (see unchangedSince and
-// holdBack). The open set is the kept previous Findings
-// then the new ones, ordered P0, P1, P2, path, line; the Score, the Merge Gate
-// and the Review use it, and the Review says the pull request is Escalated when
-// the Round is 3 or later and the Merge Gate is closed. Each call writes its
-// Transcript, even when it fails, to <OutDir>/<key>.hunt.jsonl,
-// .recheck-<n>.jsonl or .verify-<n>.jsonl.
+// holdBack). The open set is the kept previous Findings then the new ones, ordered
+// P0, P1, P2, path, line; the Score, the Merge Gate and the Review use it, and the
+// Review says the pull request is Escalated when the Round is 3 or later and the
+// Merge Gate is closed. Each call writes its Transcript, even when it fails, to
+// <OutDir>/<key>.hunt.jsonl, .recheck-<n>.jsonl or .verify-<n>.jsonl.
 //
 // A failed hunt call fails the Round and no Review file is written; a failed
 // recheck call only keeps its Finding open, and a failed verify call only
@@ -709,12 +709,12 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	verifyTime := r.verifyEnd.Sub(verifyStart)
 	r.endSave = startPhase(cfg.Progress, PhaseSave, 0)
 
-	// The check has the last word on the severity, and may have moved a place. What
-	// it finds no more severe than the known Finding is that Finding.
+	// Checked only because the hunt called it more severe than a known Finding: when
+	// the check finds it not worth reporting, it is that Finding.
 	settledVerdicts := slices.Clone(verdicts)
 	for i, c := range verify {
-		if c.hunted.guess != "" && errs[i] == nil && verdicts[i].Verdict == "confirmed" && verdicts[i].Severity == "none" {
-			settledVerdicts[i] = Verdict{Verdict: "refuted", Reason: c.hunted.guess}
+		if c.asHunted.rejectAs != "" && errs[i] == nil && verdicts[i].Verdict == "confirmed" && verdicts[i].Severity == "none" {
+			settledVerdicts[i] = Verdict{Verdict: "refuted", Reason: c.asHunted.rejectAs}
 		}
 	}
 	data := Assemble(hunt, verify, settledVerdicts, errs, over)

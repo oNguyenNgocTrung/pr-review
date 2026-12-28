@@ -2,93 +2,127 @@ package review
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
 // knownTwice is the Finding "twice" of an earlier Round, at lib/same.rb:1 and
-// app/a.rb:1. Of a withdrawn one the record has only the first place.
+// app/a.rb:1.
 func knownTwice(cfg *ReplayConfig, state, sev string) {
-	f := priorFinding("twice", sev, 1)
-	f.Path, f.Places = "lib/same.rb", []Place{{"app/a.rb", 1}}
-	cfg.Prior, cfg.Withdrawn, cfg.Decisions = nil, nil, nil
+	knownAt(cfg, state, sev, "twice", Place{"lib/same.rb", 1}, Place{"app/a.rb", 1})
+}
+
+// knownAt makes the Finding id of an earlier Round the only one that is known.
+func knownAt(cfg *ReplayConfig, state, sev, id string, first Place, others ...Place) {
+	cfg.Prior, cfg.Withdrawn, cfg.Decisions = nil, nil, &Decisions{}
+	alsoKnownAt(cfg, state, sev, id, first, others...)
+}
+
+func alsoKnownAt(cfg *ReplayConfig, state, sev, id string, first Place, others ...Place) {
+	f := priorFinding(id, sev, first.Line)
+	f.Path, f.Places = first.Path, others
 	switch state {
 	case "withdrawn":
-		cfg.Withdrawn = []Settled{{ID: "twice", Severity: sev, Title: f.Title, Path: f.Path, Line: f.Line, Round: 1, Reason: "it is cached"}}
+		cfg.Withdrawn = append(cfg.Withdrawn, Settled{ID: id, Severity: sev, Title: f.Title, Path: f.Path, Line: f.Line, Places: others, Round: 1, Reason: "it is cached"})
 	case "accepted":
-		cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: f.Finding, Acceptance: Acceptance{Login: "octocat", Reason: "on purpose"}}}}
+		cfg.Decisions.Accepted = append(cfg.Decisions.Accepted, AcceptedFinding{Finding: f.Finding, Acceptance: Acceptance{Login: "octocat", Reason: "on purpose"}})
 	default:
-		cfg.Prior = []PriorFinding{f}
+		cfg.Prior = append(cfg.Prior, f)
 	}
 }
 
 // Every way a Candidate can meet a Finding that is known already, up to what is
-// raised. The Finding is a P1 or a P2 and each way is tried with three severities:
-// the hunt and the check both call it no more severe, only the hunt calls it more
-// severe, both do. Each also with a new place in another file beside it.
+// raised. The Finding is a P2 and each way is tried with three severities: the
+// hunt and the check both call it a P2, only the hunt calls it a P1, both do. Each
+// also with a new place in another file beside it.
 func TestCandidateThatMeetsAKnownFinding(t *testing.T) {
 	const raised, known = "raised", "known"
 	always, worse := [3]string{raised, raised, raised}, [3]string{known, known, raised}
 	first, second := Place{"lib/same.rb", 1}, Place{"app/a.rb", 1}
 	moved, elsewhere, nowhere := Place{"lib/same.rb", 2}, Place{"lib/other.rb", 1}, Place{"lib/none.rb", 1}
+	// Where the Findings are that are known: twice, or twice in files that are gone
+	// now, or twice and beside it twice.2 in lib/other.rb.
+	const here, gone, beside2 = "here", "in files that are gone", "beside twice.2"
 	e := secondRound(t)
 	e.cfg.Last = LastRound{} // nothing is held back: that is not the matter here
 	for _, c := range []struct {
-		state, id string
-		at        Place
-		want      [3]string
+		state, where, id string
+		at               Place
+		want             [3]string
 	}{
-		{"open", "other", first, worse},
-		{"open", "other", second, worse},
-		{"open", "other", moved, always},
-		{"open", "other", elsewhere, always},
-		{"open", "other", nowhere, always},
+		{"open", here, "other", first, worse},
+		{"open", here, "other", second, worse},
+		{"open", here, "other", moved, always},
+		{"open", here, "other", elsewhere, always},
+		{"open", here, "other", nowhere, always},
 
-		{"open", "twice", first, worse},
-		{"open", "twice", second, worse},
-		{"open", "twice", moved, worse},
-		{"open", "twice", elsewhere, always},
-		{"open", "twice", nowhere, always},
+		{"open", here, "twice", first, worse},
+		{"open", here, "twice", second, worse},
+		{"open", here, "twice", moved, worse},
+		{"open", here, "twice", elsewhere, always},
+		{"open", here, "twice", nowhere, worse},
+		{"open", gone, "twice", elsewhere, worse},
+		{"open", beside2, "twice", elsewhere, worse},
 
-		{"withdrawn", "twice", first, worse},
-		{"withdrawn", "twice", second, always}, // the record does not know this place
-		{"withdrawn", "twice", moved, worse},
-		{"withdrawn", "twice", elsewhere, always},
-		{"withdrawn", "twice", nowhere, always},
+		{"withdrawn", here, "other", first, always},
+		{"withdrawn", here, "twice", first, worse},
+		{"withdrawn", here, "twice", second, worse},
+		{"withdrawn", here, "twice", moved, worse},
+		{"withdrawn", here, "twice", elsewhere, always},
+		{"withdrawn", here, "twice", nowhere, worse},
+		{"withdrawn", gone, "twice", elsewhere, worse},
+		{"withdrawn", beside2, "twice", elsewhere, worse},
 
-		{"accepted", "twice", first, worse},
-		{"accepted", "twice", second, worse},
-		{"accepted", "twice", moved, worse},
-		{"accepted", "twice", elsewhere, always},
-		{"accepted", "twice", nowhere, always},
+		{"accepted", here, "other", first, always},
+		{"accepted", here, "twice", first, worse},
+		{"accepted", here, "twice", second, worse},
+		{"accepted", here, "twice", moved, worse},
+		{"accepted", here, "twice", elsewhere, always},
+		{"accepted", here, "twice", nowhere, worse},
+		{"accepted", gone, "twice", elsewhere, worse},
+		{"accepted", beside2, "twice", elsewhere, worse},
 	} {
-		for _, sev := range []struct{ known, higher string }{{"P2", "P1"}, {"P1", "P0"}} {
-			for i, s := range [][2]string{{sev.known, sev.known}, {sev.higher, sev.known}, {sev.higher, sev.higher}} {
-				for _, beside := range []bool{false, true} {
-					if beside && (c.at == elsewhere || sev.known == "P1") {
-						continue // the same again
+		for i, s := range [][2]string{{"P2", "P2"}, {"P1", "P2"}, {"P1", "P1"}} {
+			for _, beside := range []bool{false, true} {
+				if beside && c.at == elsewhere {
+					continue // the same again
+				}
+				t.Run(fmt.Sprintf("%s %s, id %s at %s:%d, hunt %s, check %s, a new place beside it: %v", c.state, c.where, c.id, filepath.Base(c.at.Path), c.at.Line, s[0], s[1], beside), func(t *testing.T) {
+					line, knownAs := "Problem twice (`lib/same.rb:1`)", "twice"
+					if c.where == gone {
+						knownAt(&e.cfg, c.state, "P2", "twice", Place{"lib/before.rb", 1}, Place{"app/before.rb", 1})
+						line = "Problem twice (`lib/before.rb:1`)"
+					} else {
+						knownTwice(&e.cfg, c.state, "P2")
 					}
-					name := fmt.Sprintf("%s %s, id %s at %s:%d, hunt %s, check %s, a new place beside it: %v", c.state, sev.known, c.id, c.at.Path, c.at.Line, s[0], s[1], beside)
-					knownTwice(&e.cfg, c.state, sev.known)
-					cand, v := candidateAt(c.id, s[0], c.at.Path), rated(c.id, s[1], "app/a.rb")
+					if c.where == beside2 {
+						alsoKnownAt(&e.cfg, c.state, "P2", "twice.2", Place{"lib/other.rb", 2})
+						line, knownAs = "Problem twice.2 (`lib/other.rb:2`)", "twice.2"
+					}
+					reason := map[string]string{"open": "already open as " + knownAs, "withdrawn": "withdrawn in round 1: it is cached",
+						"accepted": "a person left it as is; not more severe than " + knownAs + " (P2)"}[c.state]
+					// The quote is of the place itself or, when that is in no file, of
+					// one that is not known.
+					quoted := c.at.Path
+					if c.at == nowhere {
+						quoted = elsewhere.Path
+					}
+					cand, v := candidateAt(c.id, s[0], c.at.Path), rated(c.id, s[1], quoted)
 					cand.Line, v.Path, v.Line = c.at.Line, c.at.Path, c.at.Line
 					if beside {
 						cand.Places, v.Places = []Place{elsewhere}, []Place{elsewhere}
 					}
-					dir := setStages(t, huntOutcome(cand), verdictOutcome(v))
-					if c.state == "open" {
-						setRechecks(t, dir, recheckOutcome(Recheck{Status: "open", Reason: "still", Path: "lib/same.rb", Line: 1, Places: []Place{{"app/a.rb", 1}},
-							Evidence: []Evidence{{Path: "lib/same.rb", Line: 1, Quote: "puts 'same one'"}}}))
-					}
+					setStages(t, huntOutcome(cand), verdictOutcome(v)) // the rechecks fail, so what is open stays as it is
 					res := replayed(t, e)
 
 					var at []Place
 					for _, f := range res.Open {
-						if f.ID != "twice" {
+						if !slices.ContainsFunc(e.cfg.Prior, func(p PriorFinding) bool { return p.ID == f.ID }) {
 							at = append(at, f.allPlaces()...)
 							if f.Severity != s[1] {
-								t.Errorf("%s: raised as %s", name, f.Severity)
+								t.Errorf("raised as %s", f.Severity)
 							}
 						}
 					}
@@ -103,22 +137,51 @@ func TestCandidateThatMeetsAKnownFinding(t *testing.T) {
 					slices.SortFunc(at, byPlace)
 					slices.SortFunc(want, byPlace)
 					if !slices.Equal(at, want) {
-						t.Errorf("%s: raised at %v, want %v; Rejected = %+v", name, at, want, res.Data.Rejected)
+						t.Errorf("raised at %v, want %v; Rejected = %+v", at, want, res.Data.Rejected)
 					}
 					if len(want) > 0 {
-						continue
+						return
 					}
 					// What is not raised is counted once, and the Review has the line of
 					// the known Finding. Only a withdrawn one was listed in its own Round.
-					if len(res.Data.Rejected) != 1 {
-						t.Errorf("%s: Rejected = %+v, want one", name, res.Data.Rejected)
+					if len(res.Data.Rejected) != 1 || res.Data.Rejected[0].Reason != reason {
+						t.Errorf("Rejected = %+v, want one: %s", res.Data.Rejected, reason)
 					}
-					if line := "Problem twice (`lib/same.rb:1`)"; strings.Contains(res.Review.Body, line) != (c.state != "withdrawn") {
-						t.Errorf("%s: want the line of the known Finding unless it is withdrawn:\n%s", name, res.Review.Body)
+					if strings.Contains(res.Review.Body, line) != (c.state != "withdrawn") {
+						t.Errorf("want the line %q unless it is withdrawn:\n%s", line, res.Review.Body)
 					}
-				}
+				})
 			}
 		}
+	}
+}
+
+// A Finding withdrawn at several places is kept with all of them.
+func TestWithdrawnFindingKeepsItsPlaces(t *testing.T) {
+	e := secondRound(t)
+	knownTwice(&e.cfg, "open", "P1")
+	setRechecks(t, setStages(t, huntOutcome(candidateAt("twice", "P1", "app/a.rb")), verdictOutcome(rated("twice", "P1", "app/a.rb"))),
+		recheckOutcome(Recheck{Status: "withdrawn", Reason: "it is cached", Path: "lib/same.rb", Line: 1,
+			Evidence: []Evidence{{Path: "lib/same.rb", Line: 1, Quote: "puts 'same one'"}}}))
+	res := replayed(t, e)
+	if len(res.Open) != 0 || len(res.Data.Rejected) != 1 {
+		t.Errorf("Open, Rejected = %+v, %+v; want it known as withdrawn", res.Open, res.Data.Rejected)
+	}
+	if raw := readFile(t, filepath.Join(res.Context, "prior.json")); !strings.Contains(raw, `"app/a.rb"`) {
+		t.Errorf("the hunt is not told of the other place: %s", raw)
+	}
+}
+
+// The id of a Finding just fixed is not one to give to a new Finding.
+func TestNewFindingDoesNotTakeTheIDOfAFixedOne(t *testing.T) {
+	e := secondRound(t)
+	knownAt(&e.cfg, "withdrawn", "P1", "twice", Place{"lib/same.rb", 1})
+	alsoKnownAt(&e.cfg, "open", "P1", "twice.2", Place{"app/a.rb", 1})
+	setRechecks(t, setStages(t, huntOutcome(candidateAt("twice", "P1", "lib/other.rb")), verdictOutcome(rated("twice", "P1", "lib/other.rb"))),
+		recheckOutcome(Recheck{Status: "fixed", Reason: "gone", Path: "app/a.rb", Line: 1,
+			Evidence: []Evidence{{Path: "app/a.rb", Line: 1, Quote: "puts 'a head'"}}}))
+	if res := replayed(t, e); idsOf(res.Open) != "twice.3" || len(res.Fixed) != 1 || res.Fixed[0].ID != "twice.2" {
+		t.Errorf("Open, Fixed = %+v, %+v; want twice.3 open and twice.2 fixed", res.Open, res.Fixed)
 	}
 }
 

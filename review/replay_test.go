@@ -2234,7 +2234,7 @@ func TestReplayWritesPriorJSON(t *testing.T) {
 	if len(got.Open) != 1 || got.Open[0].ID != "minor" || got.Open[0].Line != 2 {
 		t.Errorf("prior.json open = %+v, want minor only, where the recheck found it", got.Open)
 	}
-	if len(got.Withdrawn) != 2 || got.Withdrawn[0] != e.cfg.Withdrawn[0] || got.Withdrawn[1].ID != "gone" || got.Withdrawn[1].Round != 2 {
+	if len(got.Withdrawn) != 2 || !reflect.DeepEqual(got.Withdrawn[0], e.cfg.Withdrawn[0]) || got.Withdrawn[1].ID != "gone" || got.Withdrawn[1].Round != 2 {
 		t.Errorf("prior.json withdrawn = %+v, want the earlier one then gone", got.Withdrawn)
 	}
 	if strings.Contains(raw, "REPLY-TEXT") || strings.Contains(raw, `"replies"`) || strings.Contains(raw, `"major"`) {
