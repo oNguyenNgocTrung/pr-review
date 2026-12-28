@@ -114,8 +114,7 @@ func Gate(d Data, root string) (kept []Finding, unverified []Unverified) {
 			reason = "duplicate id"
 		}
 		if reason != "" {
-			unverified = append(unverified, Unverified{ID: f.ID, Severity: f.Severity, Title: f.Title,
-				Path: f.Path, Line: f.Line, Claim: f.Problem, Reason: "evidence gate: " + reason})
+			unverified = append(unverified, f.unverified("evidence gate: "+reason))
 			continue
 		}
 		seen[f.ID] = true

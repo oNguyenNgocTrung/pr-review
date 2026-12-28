@@ -255,14 +255,15 @@ type ReplayResult struct {
 // is open again: it leaves Fixed, and Notes say so. An open Finding whose line
 // its file does not have is moved to the line meant, or to one of its Evidence
 // (see placeLines), and Warnings say so. Of the other places a Finding names, up
-// to maxPlaces that are lines of files of the repository are kept (see
-// withPlaces). From Round 2, a new P2 whose files are the same as at cfg.Last is
-// not open but in HeldBack (see unchangedSince and holdBack). The open set is the kept previous Findings then the new ones, ordered P0, P1,
-// P2, path, line; the Score, the Merge Gate and the Review use it, and the
-// Review says the pull request is Escalated when the Round is 3 or later and
-// the Merge Gate is closed. Each call writes its Transcript, even when it
-// fails, to <OutDir>/<key>.hunt.jsonl, .recheck-<n>.jsonl or
-// .verify-<n>.jsonl.
+// to maxPlaces that are lines of files of the repository are kept, and one of
+// them takes the place of a first one that is not (see withPlaces). From Round 2,
+// a new P2 whose files are the same as at cfg.Last is not open but in HeldBack
+// (see unchangedSince and holdBack). The open set is the kept previous Findings
+// then the new ones, ordered P0, P1, P2, path, line; the Score, the Merge Gate
+// and the Review use it, and the Review says the pull request is Escalated when
+// the Round is 3 or later and the Merge Gate is closed. Each call writes its
+// Transcript, even when it fails, to <OutDir>/<key>.hunt.jsonl,
+// .recheck-<n>.jsonl or .verify-<n>.jsonl.
 //
 // A failed hunt call fails the Round and no Review file is written; a failed
 // recheck call only keeps its Finding open, and a failed verify call only
@@ -623,7 +624,8 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// Their lines may come from an earlier Round's patch, not from this one.
 	carried, warnings := placeLines(carried, ws, anchors, nil)
 	inRepository := repositoryLines(ws, contextReason(prepared.Submodules, prepared.Companions))
-	carried = withPlaces(carried, inRepository)
+	carried, movedWarnings := withPlaces(carried, inRepository)
+	warnings = append(warnings, movedWarnings...)
 	// What the hunt must leave alone: what is still tracked after the
 	// recheck, never a Finding just rechecked as fixed.
 	allWithdrawn := append(slices.Clone(cfg.Withdrawn), withdrawn...)
@@ -666,9 +668,6 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	huntCall.report.ended(huntStage, StageEnd{Candidates: len(hunt.Candidates)}, nil)
 	endHunt(nil)
 	language, languageWarning := usedLanguage(prepared.Language, prepared.FileLanguage, hunt.Language)
-	for i, c := range hunt.Candidates {
-		hunt.Candidates[i].Places = otherPlaces(Place{c.Path, c.Line}, c.Places, nil)
-	}
 	// A Finding rechecked as fixed is not known any more: found again, it is
 	// reported again.
 	known := make([]PriorFinding, len(carried))
@@ -679,6 +678,10 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	hunt.Candidates, dropped = DropKnown(hunt.Candidates, known, allWithdrawn)
 	limitOf := acceptedLimits(decided.Accepted, carried, allWithdrawn)
 	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, limitOf)
+	// Not before: the places cut could be the only new ones.
+	for i, c := range hunt.Candidates {
+		hunt.Candidates[i].Places = otherPlaces(Place{c.Path, c.Line}, c.Places, nil)
+	}
 
 	verifyStart := time.Now()
 	verify, over := Order(hunt.Candidates, MaxCandidates)
@@ -715,11 +718,6 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// The check has the last word on the severity. What it finds no more severe
 	// than the limit is what a person has left as is.
 	settledVerdicts := slices.Clone(verdicts)
-	for i, v := range settledVerdicts {
-		if !inRepository(Place{v.Path, v.Line}) {
-			settledVerdicts[i].Path, settledVerdicts[i].Line = "", 0
-		}
-	}
 	for i, limit := range limits {
 		if i < len(verify) && errs[i] == nil && verdicts[i].Verdict == "confirmed" &&
 			(verdicts[i].Severity == "none" || !moreSevere(finalSeverity(verify[i], verdicts[i]), limit.Severity)) {
@@ -728,6 +726,9 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	data := Assemble(hunt, verify, settledVerdicts, errs, over)
 	data.Rejected = append(data.Rejected, dropped...)
+	// Only the files yet: placeLines may still correct the line of a first place.
+	data.Findings, movedWarnings = goodPlaceFirst(data.Findings, inFilesOf(inRepository))
+	warnings = append(warnings, movedWarnings...)
 	found, gateDropped := Gate(data, ws)
 	found, inSubmodule := contextFindings(found, prepared.Submodules, prepared.Companions)
 	positions, err := partPositions(ws, prepared.DiffParts)
@@ -736,11 +737,12 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	}
 	found, foundWarnings := placeLines(found, ws, anchors, positions)
 	warnings = append(warnings, foundWarnings...)
-	found = withPlaces(found, inRepository)
+	found, movedWarnings = withPlaces(found, inRepository)
+	warnings = append(warnings, movedWarnings...)
 	if r.notCompared != "" {
 		warnings = append(warnings, r.notCompared)
 	}
-	found, held := holdBack(found, r.unchanged, fixed)
+	found, held := holdBack(found, r.unchanged, prior, fixed)
 	tookForFixed := fixed
 	fixed, notes = foundAgain(fixed, found, notes)
 	open := append(slices.Clone(carried), found...)
@@ -858,8 +860,7 @@ func contextFindings(open []Finding, subs []Submodule, comps []Companion) (kept 
 			kept = append(kept, f)
 			continue
 		}
-		moved = append(moved, Unverified{ID: f.ID, Severity: f.Severity, Title: f.Title, Path: f.Path, Line: f.Line,
-			Claim: f.Problem, Reason: reason})
+		moved = append(moved, f.unverified(reason))
 	}
 	return kept, moved
 }

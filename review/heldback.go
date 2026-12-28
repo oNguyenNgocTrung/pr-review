@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
 )
 
 // LastRound says what the last posted Round reviewed. The zero value is that of
@@ -55,16 +54,31 @@ func filesAt(ctx context.Context, mirror, commit string) (map[string]treeEntry, 
 }
 
 // holdBack takes out of found, the new Findings of a Round, each P2 whose
-// files, those of all its places, are unchanged since the last Round. One with an id of fixed stays: this
-// Round rechecked it as fixed, so it is not a late one. A nil unchanged holds
-// nothing back.
-func holdBack(found []Finding, unchanged func(path string) bool, fixed []Settled) (raised, held []Finding) {
+// files, those of all its places, are unchanged since the last Round. A nil
+// unchanged holds nothing back. Findings of prior with an id of fixed are those
+// this Round rechecked as fixed. A P2 with the id of one, or in a file of one,
+// stays: it may be that Finding, found again.
+func holdBack(found []Finding, unchanged func(path string) bool, prior []PriorFinding, fixed []Settled) (raised, held []Finding) {
 	if unchanged == nil {
 		return found, nil
 	}
+	ids, files := map[string]bool{}, map[string]bool{}
+	for _, s := range fixed {
+		ids[cleanID(s.ID)] = true
+	}
+	for _, p := range prior {
+		if ids[cleanID(p.ID)] {
+			for _, at := range p.allPlaces() {
+				files[at.Path] = true
+			}
+		}
+	}
 	for _, f := range found {
-		again := slices.ContainsFunc(fixed, func(s Settled) bool { return cleanID(s.ID) == cleanID(f.ID) })
-		if f.Severity == "P2" && !again && unchanged(f.Path) && !slices.ContainsFunc(f.Places, func(p Place) bool { return !unchanged(p.Path) }) {
+		late := f.Severity == "P2" && !ids[cleanID(f.ID)]
+		for _, at := range f.allPlaces() {
+			late = late && unchanged(at.Path) && !files[at.Path]
+		}
+		if late {
 			held = append(held, f)
 		} else {
 			raised = append(raised, f)

@@ -17,7 +17,7 @@ Find the code the finding is about at the commit under review: read the full fun
 Give exactly one status.
 
 - `fixed`: the code at the commit under review no longer has the problem. Quote the code that shows it, exactly as it appears in the file, with its path and line. When the finding has `places`, check its own place and each of them: it is `fixed` only when none has the problem any more.
-- `withdrawn`: the code shows the finding was wrong from the start: the problem never existed, even before the new commits. Quote the code that shows it, exactly as it appears in the file, with its path and line.
+- `withdrawn`: the code shows the finding was wrong from the start: the problem never existed, even before the new commits. Quote the code that shows it, exactly as it appears in the file, with its path and line. When the finding has `places`, it is `withdrawn` only when the finding was wrong at every place. When it was wrong at some and right at others, leave out those where it was wrong: it is `open` when another still has the problem, else `fixed`.
 - `open`: anything else, including when you are not sure. Give the current `path` and `line` of the problem, and quote the lines that still have it as `evidence`. A line number is always the line's number in the source file, never a patch position (its place in `.pr-review/diff.patch`): open the file to get it. When the finding has `places`, give the first place that still has the problem as `path` and `line`, and the others that still have it as `places`.
 
 A reply alone never justifies `fixed` or `withdrawn`. If you cannot quote code that shows the problem is gone, or was never there, the status is `open`.

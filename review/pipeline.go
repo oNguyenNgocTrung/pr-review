@@ -69,6 +69,8 @@ type Unverified struct {
 	Line     int    `json:"line"`
 	Claim    string `json:"claim"`
 	Reason   string `json:"reason"`
+	// Places are the other places of the same mistake.
+	Places []Place `json:"places,omitempty"`
 }
 
 const (
@@ -260,16 +262,15 @@ func Order(c []Candidate, limit int) (verify, over []Candidate) {
 // is accurate but not worth reporting and goes to Rejected, or to Unverified
 // when its own severity is P0 or P1, so a large downgrade gets a human check.
 // Of a Candidate with several places, the Finding has those the verify call
-// confirmed (see Verdict.Places): its first one may be another of them.
-// A Candidate with
-// an empty id, or an id an earlier Candidate has (as the hidden marker shows
-// it), gets the id "c<n>", n counting from 1 over verify then over.
+// confirmed (see Verdict.Places): its first one may be another of them. A
+// Candidate with an empty id, or an id an earlier Candidate has (as the hidden
+// marker shows it), gets the id "c<n>", n counting from 1 over verify then over.
 func Assemble(h Hunt, verify []Candidate, verdicts []Verdict, errs []error, over []Candidate) Data {
 	d := Data{Summary: h.Summary, Diagram: h.Diagram, PreExisting: h.PreExisting}
 	ids := uniqueIDs(append(slices.Clone(verify), over...), nil, nil)
 	unverified := func(c Candidate, id, reason string) {
 		d.Unverified = append(d.Unverified, Unverified{ID: id, Severity: c.Severity, Title: c.Title,
-			Path: c.Path, Line: c.Line, Claim: c.Claim, Reason: reason})
+			Path: c.Path, Line: c.Line, Places: c.Places, Claim: c.Claim, Reason: reason})
 	}
 	rejected := func(c Candidate, id, reason string) {
 		d.Rejected = append(d.Rejected, Rejected{ID: id, Severity: c.Severity, Title: c.Title, Path: c.Path, Line: c.Line, Reason: reason})

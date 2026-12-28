@@ -177,16 +177,37 @@ func TestLaterRoundComparesARewrittenBranchByContent(t *testing.T) {
 	}
 }
 
+// The hunt is not told the id of a Finding rechecked as fixed, so it may give the
+// same problem another one. Every P2 in a file of that Finding is raised.
 func TestLaterRoundRaisesAgainWhatItTookForFixed(t *testing.T) {
-	e := secondRound(t)
-	prior := priorFinding("back", "P2", 1)
-	prior.Path = "lib/same.rb"
-	e.cfg.Prior = []PriorFinding{prior}
-	dir := setStages(t, huntOutcome(candidateAt("back", "P2", "lib/same.rb")), verdictOutcome(rated("back", "P2", "lib/same.rb")))
-	setRechecks(t, dir, recheckOutcome(Recheck{Status: "fixed", Reason: "gone", Path: "lib/same.rb", Line: 1,
-		Evidence: []Evidence{{Path: "lib/same.rb", Line: 2, Quote: "puts 'same two'"}}}))
-	if res := replayed(t, e); idsOf(res.Open) != "back" || len(res.HeldBack) != 0 || len(res.Fixed) != 0 {
-		t.Errorf("Open, HeldBack, Fixed = %+v, %+v, %+v; want it open again", res.Open, res.HeldBack, res.Fixed)
+	for _, c := range []struct {
+		name, id string
+		prior    Place
+		others   []Place
+		held     bool
+	}{
+		{"same id", "back", Place{"lib/same.rb", 1}, nil, false},
+		{"another id", "other-name", Place{"lib/same.rb", 1}, nil, false},
+		{"another id, at another place", "other-name", Place{"app/a.rb", 1}, []Place{{"lib/same.rb", 1}}, false},
+		{"another file", "other-name", Place{"app/a.rb", 1}, nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := secondRound(t)
+			prior := priorFinding("back", "P2", 1)
+			prior.Path, prior.Line, prior.Places = c.prior.Path, c.prior.Line, c.others
+			e.cfg.Prior = []PriorFinding{prior}
+			dir := setStages(t, huntOutcome(candidateAt(c.id, "P2", "lib/same.rb")), verdictOutcome(rated(c.id, "P2", "lib/same.rb")))
+			setRechecks(t, dir, recheckOutcome(Recheck{Status: "fixed", Reason: "gone", Path: c.prior.Path, Line: 1,
+				Evidence: []Evidence{{Path: "lib/same.rb", Line: 2, Quote: "puts 'same two'"}}}))
+			res := replayed(t, e)
+			open, held := c.id, ""
+			if c.held {
+				open, held = held, open
+			}
+			if idsOf(res.Open) != open || idsOf(res.HeldBack) != held || (len(res.Fixed) == 0) != (c.id == "back") {
+				t.Errorf("Open, HeldBack, Fixed = %+v, %+v, %+v; want %q, %q", res.Open, res.HeldBack, res.Fixed, open, held)
+			}
+		})
 	}
 }
 
@@ -258,6 +279,122 @@ func TestFindingWhoseFirstPlaceFallsAway(t *testing.T) {
 	if len(res.Open) != 1 || res.Open[0].Path != "app/a.rb" || res.Open[0].Line != 1 || !slices.Equal(res.Open[0].Places, []Place{{"app/a.rb", 2}}) {
 		t.Errorf("Open = %+v, want it at app/a.rb:1 and :2", res.Open)
 	}
+}
+
+// The verify call may correct the line of the place it names instead, or copy a
+// line that the file does not have.
+func TestFindingAtAnotherLineOfAPlaceNamed(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		hunted, given int
+	}{{"corrected", 3, 1}, {"past the end", 99, 99}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := severalPlaces(t, "P1", nil, nil)
+			cand, v := candidateAt("twice", "P1", "lib/other.rb"), rated("twice", "P1", "app/a.rb")
+			cand.Places = []Place{{"app/a.rb", c.hunted}}
+			v.Path, v.Line = "app/a.rb", c.given
+			setStages(t, huntOutcome(cand), verdictOutcome(v))
+			if res := replayed(t, e); len(res.Open) != 1 || res.Open[0].place() != (Place{"app/a.rb", 1}) || res.GateOpen {
+				t.Errorf("Open = %+v, want it at app/a.rb:1", res.Open)
+			}
+		})
+	}
+}
+
+// A first place that is not a line of the repository falls away as another does.
+func TestFindingWhoseFirstPlaceIsNotInTheRepository(t *testing.T) {
+	for _, first := range []Place{{"app/none.rb", 1}, {"lib/other.rb", 99}, {".pr-review/pr.json", 1}, {"../outside.rb", 1}} {
+		t.Run(first.Path, func(t *testing.T) {
+			e := secondRound(t)
+			c, v := candidateAt("twice", "P1", first.Path), rated("twice", "P1", "app/a.rb")
+			c.Line, c.Places, v.Places = first.Line, []Place{{"app/no.rb", 1}, {"app/a.rb", 1}, {"app/a.rb", 2}}, []Place{{"app/no.rb", 1}, {"app/a.rb", 1}, {"app/a.rb", 2}}
+			v.Path, v.Line = c.Path, c.Line
+			setStages(t, huntOutcome(c), verdictOutcome(v))
+			res := replayed(t, e)
+			if len(res.Open) != 1 || res.Open[0].place() != (Place{"app/a.rb", 1}) || !slices.Equal(res.Open[0].Places, []Place{{"app/a.rb", 2}}) ||
+				res.GateOpen || len(res.Review.Comments) != 1 {
+				t.Errorf("Open, GateOpen, Comments = %+v, %v, %d; want it at app/a.rb:1 and :2", res.Open, res.GateOpen, len(res.Review.Comments))
+			}
+			if n := len(res.Warnings); n == 0 || !strings.HasSuffix(res.Warnings[n-1], "using app/a.rb:1, another of its places") {
+				t.Errorf("Warnings = %q, want one that says where the Finding is now", res.Warnings)
+			}
+		})
+	}
+}
+
+func TestOpenFindingWhoseFirstFileIsGone(t *testing.T) {
+	e := openTwice(t)
+	e.cfg.Prior[0].Path = "lib/gone.rb"
+	setStages(t, huntOutcome()) // the recheck fails
+	if res := replayed(t, e); len(res.Open) != 1 || res.Open[0].place() != (Place{"app/a.rb", 1}) || !slices.Equal(res.Open[0].Places, []Place{{"app/a.rb", 2}}) {
+		t.Errorf("Open = %+v, want it at app/a.rb:1 and :2", res.Open)
+	}
+}
+
+// What a submodule holds is not part of the change, but the same mistake in the
+// repository is.
+func TestFindingWhoseFirstPlaceIsInASubmodule(t *testing.T) {
+	root := t.TempDir()
+	sub := buildSubRepo(t, root, "o/server.git", subFiles, nil)
+	e := newReplayEnvWith(t, fixtureOpts{root: root, gitlinks: map[string]string{"server": sub},
+		headExtra: map[string]string{".gitmodules": serverGitmodules}})
+	e.cfg.Allow = Allow{"o/r", "o/server"}
+	c, v := candidateAt("twice", "P1", "server/api/server.rb"), rated("twice", "P1", "app/a.rb")
+	c.Places, v.Places = []Place{{"app/a.rb", 1}}, []Place{{"app/a.rb", 1}}
+	v.Path, v.Line = c.Path, c.Line
+	inside, vInside := c, v
+	inside.ID, inside.Places, vInside.Places = "inside", []Place{{"server/api/server.rb", 2}}, []Place{{"server/api/server.rb", 2}}
+	setStages(t, huntOutcome(c, inside), verdictOutcome(v), verdictOutcome(vInside))
+	res := replayed(t, e)
+	if len(res.Open) != 1 || res.Open[0].place() != (Place{"app/a.rb", 1}) || len(res.Open[0].Places) != 0 || res.GateOpen {
+		t.Errorf("Open, GateOpen = %+v, %v; want it at app/a.rb:1 and the Merge Gate closed", res.Open, res.GateOpen)
+	}
+	if want := "which is not part of this change\n  Also at: `server/api/server.rb:2`"; strings.Count(res.Review.Body, "which is not part of this change") != 1 || !strings.Contains(res.Review.Body, want) {
+		t.Errorf("want only the other one to need a human check, at both places:\n%s", res.Review.Body)
+	}
+}
+
+// Whatever keeps a Candidate from being confirmed, a human must check all its places.
+func TestNeedsAHumanCheckNamesEveryPlace(t *testing.T) {
+	places := []Place{{"app/a.rb", 1}, {"app/a.rb", 2}}
+	const also = "\n  Also at: `app/a.rb:1`, `app/a.rb:2`"
+	noQuote, elsewhere := rated("twice", "P1", "lib/other.rb"), rated("twice", "P1", "lib/other.rb")
+	noQuote.Places, noQuote.Evidence = places, []Evidence{{Path: "app/a.rb", Line: 1, Quote: "not in the file"}}
+	elsewhere.Severity = "none"
+	for name, verdicts := range map[string][]any{
+		"unverifiable":        {verdictOutcome(Verdict{Verdict: "unverifiable", Reason: "depends on the server", Severity: "none"})},
+		"failed call":         nil,
+		"evidence gate":       {verdictOutcome(noQuote)},
+		"not worth reporting": {verdictOutcome(elsewhere)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := secondRound(t)
+			c := candidateAt("twice", "P1", "lib/other.rb")
+			c.Places = places
+			setStages(t, huntOutcome(c), verdicts...)
+			if res := replayed(t, e); len(res.Open) != 0 || strings.Count(res.Review.Body, also) != 1 {
+				t.Errorf("Open = %+v; the Review lacks %q:\n%s", res.Open, also, res.Review.Body)
+			}
+		})
+	}
+	t.Run("over the limit", func(t *testing.T) {
+		e := secondRound(t)
+		var cs []Candidate
+		for i := range MaxCandidates + 1 {
+			cs = append(cs, candidateAt(fmt.Sprintf("n%d", i), "P1", "lib/other.rb"))
+		}
+		cs[MaxCandidates].Places = places
+		setStages(t, huntOutcome(cs...))
+		if res := replayed(t, e); strings.Count(res.Review.Body, also) != 1 {
+			t.Errorf("the Review lacks %q:\n%s", also, res.Review.Body)
+		}
+	})
+	t.Run("context", func(t *testing.T) {
+		_, moved := contextFindings([]Finding{{ID: "a", Severity: "P1", Path: "server/x.rb", Places: places}}, []Submodule{{Path: "server", Loaded: true}}, nil)
+		if len(moved) != 1 || !slices.Equal(moved[0].Places, places) {
+			t.Errorf("moved = %+v, want its places", moved)
+		}
+	})
 }
 
 func TestFindingWithOneChangedFileIsNotHeldBack(t *testing.T) {
@@ -360,6 +497,48 @@ func TestCandidateAtAPlaceOfAnOpenFindingIsKnown(t *testing.T) {
 	}
 }
 
+// The recheck does not look for new places of a known mistake, so those that the
+// hunt names go to the verify call as a Candidate of their own.
+func TestCandidateWithANewPlaceOfAKnownMistake(t *testing.T) {
+	var many []Place
+	for i := range 11 {
+		many = append(many, Place{"lib/many.rb", i + 1})
+	}
+	for _, c := range []struct {
+		name, id, want string
+		first          Place
+		others         []Place
+	}{
+		{"same id", "twice", "twice.2", Place{"lib/many.rb", 1}, []Place{{"lib/many.rb", 2}, {"lib/other.rb", 1}}},
+		{"same first place", "other-name", "other-name", Place{"lib/many.rb", 1}, []Place{{"lib/other.rb", 1}}},
+		{"same id, the new place first", "twice", "twice.2", Place{"lib/other.rb", 1}, []Place{{"lib/many.rb", 1}}},
+		{"after more places than one Finding names", "twice", "twice.2", many[0], append(slices.Clone(many[1:]), Place{"lib/other.rb", 1})},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := secondRound(t)
+			e.target.SHA = pushed(t, e.f, e.target.SHA, map[string]string{"lib/many.rb": strings.Repeat("puts 'one of many'\n", 11)})
+			prior := priorFinding("twice", "P2", 1)
+			prior.Path, prior.Places = "lib/many.rb", many[1:]
+			e.cfg.Prior = []PriorFinding{prior}
+			cand, v := candidateAt(c.id, "P1", c.first.Path), rated(c.id, "P1", "lib/other.rb")
+			cand.Line, cand.Places = c.first.Line, c.others
+			v.Path, v.Line = "lib/other.rb", 1
+			setRechecks(t, setStages(t, huntOutcome(cand), verdictOutcome(v)), recheckOutcome(Recheck{Status: "open", Reason: "still",
+				Path: "lib/many.rb", Line: 1, Places: many[1:], Evidence: []Evidence{{Path: "lib/many.rb", Line: 1, Quote: "puts 'one of many'"}}}))
+			res := replayed(t, e)
+			if idsOf(res.Open) != c.want+" twice" || res.GateOpen || len(res.Data.Rejected) != 0 {
+				t.Fatalf("Open, GateOpen, Rejected = %+v, %v, %+v; want %s raised and the Merge Gate closed", res.Open, res.GateOpen, res.Data.Rejected, c.want)
+			}
+			if f := res.Open[0]; f.Severity != "P1" || f.place() != (Place{"lib/other.rb", 1}) || len(f.Places) != 0 {
+				t.Errorf("Open[0] = %+v, want a P1 at lib/other.rb:1 only", f)
+			}
+			if raw := readFile(t, filepath.Join(res.Context, "candidates", "1.json")); strings.Contains(raw, "many.rb") {
+				t.Errorf("the verify call is told of a place that is open already: %s", raw)
+			}
+		})
+	}
+}
+
 func TestReviewSuggestsToReconsiderTheApproach(t *testing.T) {
 	const sentence = "Step back and reconsider the approach"
 	for _, c := range []struct {
@@ -437,9 +616,12 @@ func TestFoldedReviewListsHeldBack(t *testing.T) {
 func TestPromptsTellAboutPlaces(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"SKILL.md": {"The same mistake with the same fix is one candidate that names every place you found, at most 10 beside the first",
-			"search for the same one elsewhere before you list it", "Different mistakes that only look alike, or that need different fixes, are separate candidates."},
-		"verify.md":  {"check the claim at its own `path` and `line` and at each of them", "`places` are the other places of the candidate where the claim is true"},
-		"recheck.md": {"it is `fixed` only when none has the problem any more", "the others that still have it as `places`"},
+			"search for the same one elsewhere before you list it", "Different mistakes that only look alike, or that need different fixes, are separate candidates.",
+			"A place that no open entry names is new, even for the same mistake: report it as a candidate of its own, with a new id"},
+		"verify.md": {"check the claim at its own `path` and `line` and at each of them", "`places` are the other places of the candidate where the claim is true",
+			"they are that place instead, with the right line", "Never leave out a place in silence where the claim is true", "the severity is that of the worst place"},
+		"recheck.md": {"it is `fixed` only when none has the problem any more", "the others that still have it as `places`",
+			"it is `withdrawn` only when the finding was wrong at every place"},
 	} {
 		text := builtinPrompt(t, name)
 		for _, want := range wants {

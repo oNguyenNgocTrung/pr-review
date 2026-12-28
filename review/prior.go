@@ -200,16 +200,18 @@ func compareFindings(a, b Finding) int {
 
 // DropKnown removes Candidates already tracked: same id as a previous open
 // Finding or as a withdrawn one, or a path and line that a previous open Finding
-// has, its other places included. The other places of a Candidate that is kept
-// are without those. Ids are compared as the hidden marker shows them (after cleanID).
-// Each dropped Candidate becomes a Rejected with the reason.
+// has, its other places included. Ids are compared as the hidden marker shows
+// them (after cleanID). A Candidate with several places is without those that an
+// open Finding has: the first of the rest is then its own, and it is dropped as
+// already open only when none is left. Each dropped Candidate becomes a Rejected
+// with the reason.
 func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept []Candidate, dropped []Rejected) {
 	openIDs := map[string]string{}
 	openAt := map[Place]string{}
 	for _, p := range prior {
 		openIDs[cleanID(p.ID)] = p.ID
-		for _, at := range append([]Place{p.place()}, p.Places...) {
-			openAt[at.clean()] = p.ID
+		for _, at := range p.allPlaces() {
+			openAt[at] = p.ID
 		}
 	}
 	gone := map[string]Settled{}
@@ -217,16 +219,21 @@ func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept [
 		gone[cleanID(w.ID)] = w
 	}
 	for _, x := range c {
+		var fresh []Place // of a Candidate with several
+		if len(x.Places) > 0 {
+			fresh = slices.DeleteFunc(append([]Place{{x.Path, x.Line}}, x.Places...), func(at Place) bool { return openAt[at.clean()] != "" })
+		}
 		reason := ""
-		if id, ok := openIDs[cleanID(x.ID)]; ok {
-			reason = "already open as " + id
-		} else if w, ok := gone[cleanID(x.ID)]; ok {
+		if w, ok := gone[cleanID(x.ID)]; ok {
 			reason = fmt.Sprintf("withdrawn in round %d: %s", w.Round, w.Reason)
+		} else if len(fresh) > 0 {
+			x.Path, x.Line, x.Places = fresh[0].Path, fresh[0].Line, fresh[1:]
+		} else if id, ok := openIDs[cleanID(x.ID)]; ok {
+			reason = "already open as " + id
 		} else if id, ok := openAt[Place{x.Path, x.Line}.clean()]; ok {
 			reason = "already open as " + id
 		}
 		if reason == "" {
-			x.Places = slices.DeleteFunc(slices.Clone(x.Places), func(at Place) bool { return openAt[at.clean()] != "" })
 			kept = append(kept, x)
 			continue
 		}

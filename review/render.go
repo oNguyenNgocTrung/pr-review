@@ -62,7 +62,7 @@ const leaveAsIsNote = "To leave a P1 or P2 as is, reply `" + acceptSign + " <rea
 	"quote its line in a new comment and write that below the quote. This takes write access and counts from the next review."
 
 // heldBackNote says why the Findings of RenderInput.HeldBack are only listed.
-const heldBackNote = "Small problems that no earlier review raised, in files that did not change since the last posted one: " +
+const heldBackNote = "New small problems, in files that did not change since the last posted review: " +
 	"they do not count, and have no inline comment."
 
 // observeNote is the line a Review has in Observe mode.
@@ -564,7 +564,11 @@ func Render(in RenderInput) Review {
 			location(a.Path, a.Line), loginText(a.Acceptance.Login), shortReason(a.Acceptance.Reason)))
 	}
 	for _, u := range in.Unverified[:min(len(in.Unverified), maxUnverifiedLines)] {
-		b.unverified = append(b.unverified, fmt.Sprintf("\n- **%s** %s (%s): %s", sev(u.Severity), shortTitle(u.Title), location(u.Path, u.Line), shortReason(u.Reason)))
+		line := fmt.Sprintf("\n- **%s** %s (%s): %s", sev(u.Severity), shortTitle(u.Title), location(u.Path, u.Line), shortReason(u.Reason))
+		if also := alsoAt(u.Places); also != "" {
+			line += "\n  Also at: " + also
+		}
+		b.unverified = append(b.unverified, line)
 	}
 	if more := len(in.Unverified) - maxUnverifiedLines; more > 0 {
 		b.unverifiedMore = fmt.Sprintf("\n- and %d more", more)
@@ -725,8 +729,8 @@ func (b *body) String() string {
 
 // fitBody renders b within limit bytes. While it is too long it leaves out,
 // in this order: the Diagram; the Pre-existing, last first; the Withdrawn, then
-// the Accepted, then the Fixed, then the Held back lines, last first; the details of the Findings outside the
-// diff, last first; the P2 Findings, last first; then the Summary (shortened,
+// the Accepted, then the Fixed, then the Held back lines, last first; the details
+// of the Findings outside the diff, last first; the P2 Findings, last first; then the Summary (shortened,
 // see cutInert, or left out); the Not reviewed lines and the Needs
 // a human check lines, last first; and last the P1 then the P0 Findings. The
 // verdict, which counts every Finding, the Escalated line, the footer and the
