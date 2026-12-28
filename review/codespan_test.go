@@ -374,7 +374,7 @@ func TestControlCharacters(t *testing.T) {
 			t.Errorf("%q is shown as %q, want %q", text, got, want)
 		}
 	}
-	if got := location("a\x00b\r.go", 1); got != "`a b .go:1`" {
+	if got := location("a\x00b\r.go", 1); got != "`a[U+0000]b[U+000D].go:1`" {
 		t.Errorf("the path is shown as %q", got)
 	}
 }

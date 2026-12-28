@@ -490,3 +490,28 @@ func TestAnswerMarkerIsTrustedFromTheReviewerOnly(t *testing.T) {
 		t.Error("a comment without a login is taken for an answer")
 	}
 }
+
+// A quote names a file as the Review shows it: with the characters that are not
+// seen written out, or as the Reviews before that did.
+func TestDecideQuotedNameWithHiddenCharacters(t *testing.T) {
+	first := Finding{ID: "first", Severity: "P1", Title: "Twice the\u202e same", Path: "app/\u202ea`\x1b\n.rb", Line: 2, FirstRound: 1}
+	second := first
+	second.ID, second.Line = "second", 12
+	body := Render(RenderInput{Target: talkTarget, Round: 1, Open: []Finding{first, second}}).Body
+	_, line, _ := strings.Cut(body, "\n2. ")
+	line, _, _ = strings.Cut(line, "\n")
+	for name, quote := range map[string]string{
+		"as it is shown": "2. " + line,
+		"as it was":      "2. **P1** Twice the\u202e same (`app/\u202ea' .rb:12`, outside the diff)",
+	} {
+		g := &talk{permission: "write", conversation: []ThreadComment{{ID: 50, Author: "octocat", AuthorType: "User", Body: "> " + quote + "\n\nLeft as is: a placeholder"}}}
+		_, got, err := g.publisher(t).decide(context.Background(), talkTarget, discussion{open: []Finding{first, second}, reviews: map[int64]int{100: 1}, login: "me"})
+		if err != nil || len(got.Accepted) != 1 || got.Accepted[0].ID != "second" {
+			t.Errorf("%s: %q: accepted %+v, %v; want the second", name, quote, got.Accepted, err)
+		}
+	}
+	other := Finding{ID: "other", Severity: "P1", Title: first.Title, Path: "app/z.rb", Line: 12, FirstRound: 1}
+	if q := quotes("> 2. " + line); q[0].shows(other) {
+		t.Error("the line shows a Finding of another file")
+	}
+}

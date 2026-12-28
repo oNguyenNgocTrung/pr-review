@@ -134,21 +134,47 @@ func clean(s string) string {
 	return escapeLineStarts(out.String())
 }
 
-// plainBreaks writes a carriage return, with its line feed if it has one, as a
-// line break, as GitHub reads it, and every other control character but a tab as
-// a space: some of GitHub's rules take a vertical tab or a form feed for white
+// lineFeeds writes a carriage return, with its line feed if it has one, as a line
+// break, as GitHub reads it.
+func lineFeeds(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+
+// plainBreaks is lineFeeds of s with every other control character but a tab as a
+// space: some of GitHub's rules take a vertical tab or a form feed for white
 // space.
 func plainBreaks(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\r':
-			return '\n'
-		case unicode.IsControl(r) && r != '\n' && r != '\t':
+		if isControl(r) {
 			return ' '
 		}
 		return r
-	}, s)
+	}, lineFeeds(s))
+}
+
+// isControl is whether r is a control character other than a line feed and a tab.
+func isControl(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }
+
+// isHidden is whether r is a format character of Unicode, which is not seen but
+// may hide or reorder the text around it. The zero-width ones that emoji and some
+// scripts need, and the tool writes itself, are not, nor are the Arabic number
+// signs, which are seen.
+func isHidden(r rune) bool {
+	return unicode.Is(unicode.Cf, r) && (r < '\u200b' || r > '\u200d') && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)
+}
+
+// writeOut writes each character of s for which is holds as its code, such as
+// "[U+202E]".
+func writeOut(s string, is func(rune) bool) string {
+	var out strings.Builder
+	for _, r := range s {
+		if is(r) {
+			fmt.Fprintf(&out, "[U+%04X]", r)
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
 }
 
 // textPart is a piece of a text: a code span with its backticks, or what is
@@ -164,7 +190,7 @@ type textPart struct {
 // it. A span is written on one line, with a space for a line break in it, which is
 // how GitHub shows it.
 func textParts(s string) []textPart {
-	s = plainBreaks(s)
+	s = writeOut(plainBreaks(s), isHidden)
 	var parts []textPart
 	var text strings.Builder
 	endText := func() {
@@ -322,10 +348,12 @@ func oneLine(s string) string {
 	return strings.TrimSpace(out.String())
 }
 
-// codeSpan shows s, such as a path or a login, as code on one line. A backtick
-// becomes "'", so nothing in s ends the span.
+// codeSpan shows s, such as a path or a login, as code on one line, with each
+// control character and each one that is not seen written out. A backtick becomes
+// "'", so nothing in s ends the span.
 func codeSpan(s string) string {
-	s = breakMarkers(strings.ReplaceAll(collapseSpace(plainBreaks(s)), "`", "'"))
+	s = writeOut(s, func(r rune) bool { return unicode.IsControl(r) || isHidden(r) })
+	s = breakMarkers(strings.ReplaceAll(collapseSpace(s), "`", "'"))
 	if s == "" {
 		s = " " // two backticks with nothing between them would be no span
 	}
@@ -378,9 +406,10 @@ func shortLine(s string, n int) string {
 }
 
 // fenceParts returns a code fence around text, longer than any backtick run
-// in text: its opening line, the text, and its closing line.
+// in text: its opening line, the text, and its closing line. A character of text
+// that is not seen is written out.
 func fenceParts(lang, text string) (open, body, close string) {
-	text = breakMarkers(text)
+	text = breakMarkers(writeOut(lineFeeds(text), func(r rune) bool { return isControl(r) || isHidden(r) }))
 	longest, run := 0, 0
 	for _, r := range text {
 		if r == '`' {
@@ -563,7 +592,14 @@ func Render(in RenderInput) Review {
 		b.notReviewed = append(b.notReviewed, line)
 	}
 	if strings.TrimSpace(in.Data.Diagram) != "" {
-		b.diagram = "<details><summary>Diagram</summary>\n\n" + fence("mermaid", in.Data.Diagram) + "\n\n</details>"
+		// Mermaid could not draw it with characters written out.
+		diagram := strings.Map(func(r rune) rune {
+			if isHidden(r) {
+				return ' '
+			}
+			return r
+		}, plainBreaks(in.Data.Diagram))
+		b.diagram = "<details><summary>Diagram</summary>\n\n" + fence("mermaid", diagram) + "\n\n</details>"
 	}
 	for _, p := range in.Data.PreExisting {
 		b.pre = append(b.pre, fmt.Sprintf("\n- %s (%s): %s", shortTitle(p.Title), location(p.Path, p.Line), cleanLine(p.Note)))
