@@ -2,7 +2,7 @@
 
 ## Build and test
 
-You need Go 1.25 or later and git 2.45 or later. The tests also use `curl`, `tar`, `gzip` and `sha256sum` or `shasum`. The scripts are checked with [ShellCheck](https://www.shellcheck.net).
+You need Go 1.25 or later and git 2.45 or later. The tests also use `curl`, `tar`, `gzip`, `pgrep` and `sha256sum` or `shasum`. The scripts are checked with [ShellCheck](https://www.shellcheck.net).
 
 ```bash
 make check                           # go vet and gofmt
@@ -20,7 +20,17 @@ go run ./cmd/pr-review
 
 To install your build in `~/.local/bin` instead, run `./install.sh --from-source`; `pr-review version` then prints `dev`.
 
-With no arguments it prints its usage. `pr-review run` on a real pull request uses your Claude plan.
+With no arguments it prints its usage. `pr-review run` on a real pull request uses your Claude plan; [`make fakes`](#try-a-change-by-hand) does not.
+
+## Try a change by hand
+
+```bash
+make fakes
+```
+
+This builds the command against a fake GitHub with one pull request and a fake Claude, so a run needs no login and costs nothing. Once it prints `ready`, use `bin/fakes/pr-review` in another terminal in place of `pr-review`. What it prints says how to change the files of the pull request and what Claude answers, where a posted Review goes, and how to stop. A request to any other host is refused and shown.
+
+Do this when you change what the command does, before you open the pull request, and also try to break it. The skill in [`.claude/skills/verify/SKILL.md`](.claude/skills/verify/SKILL.md), which Claude Code uses by itself, lists five ways and what must hold for each.
 
 ## Tests
 
