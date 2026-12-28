@@ -2141,7 +2141,7 @@ func TestReplayDropsWithdrawnCandidate(t *testing.T) {
 	e := newReplayEnv(t)
 	e.cfg.Round = 2
 	e.cfg.Prior = []PriorFinding{priorFinding("nil-user", "P1", 1)}
-	e.cfg.Withdrawn = []Settled{{ID: "old", Severity: "P2", Round: 1, Reason: "cached"}}
+	e.cfg.Withdrawn = []Settled{{ID: "old", Severity: "P2", Path: "app/a.rb", Line: 1, Round: 1, Reason: "cached"}}
 	dir := setStages(t, huntOutcome(candidate("nil-user", "P1"), candidate("old", "P2")))
 	setRechecks(t, dir, recheckOutcome(Recheck{Status: "withdrawn", Reason: "the caller checks it",
 		Evidence: []Evidence{{Path: "app/a.rb", Line: 1, Quote: "puts 'a head'"}}}))
