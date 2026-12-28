@@ -110,11 +110,12 @@ func TestHiddenCharactersInADiagram(t *testing.T) {
 func TestIssueKeyIsNoLink(t *testing.T) {
 	const z = zeroWidthSpace
 	for text, want := range map[string]string{
-		"see __GH-1__":     "see __GH-" + z + "1__",
-		`GH\-1 and gh-23`:  `GH\-` + z + "1 and gh-" + z + "23",
-		"(GH-1) GH-1 GH-2": "(GH-" + z + "1) GH-" + z + "1 GH-" + z + "2",
-		"`GH-1` `GH\\-1`":  "`GH-1` `GH\\-1`",
-		"HIGH-1 1GH-1":     "HIGH-1 1GH-1",
+		"see __GH-1__":      "see __GH-" + z + "1__",
+		`GH\-1 and gh-23`:   `GH\-` + z + "1 and gh-" + z + "23",
+		"éGH-1 中GH-1 ²GH-1": "éGH-" + z + "1 中GH-" + z + "1 ²GH-" + z + "1",
+		"(GH-1) GH-1 GH-2":  "(GH-" + z + "1) GH-" + z + "1 GH-" + z + "2",
+		"`GH-1` `GH\\-1`":   "`GH-1` `GH\\-1`",
+		"HIGH-1 1GH-1":      "HIGH-1 1GH-1",
 	} {
 		if got := problemIn(t, commentWith(text)); got != want {
 			t.Errorf("%q is shown as %q, want %q", text, got, want)

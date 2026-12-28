@@ -96,7 +96,11 @@ var (
 	idBadRe  = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 	wwwRe    = regexp.MustCompile(`(?i)(www)\.`)
 	issueRe  = regexp.MustCompile(`#([0-9])`)
-	ghRe     = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}])(gh\\?-)([0-9])`)
+	// ghRe: GitHub makes a link of "éGH-1" too, but not of "HIGH-1".
+	ghRe = regexp.MustCompile(`(^|[^A-Za-z0-9])((?i:gh)\\?-)([0-9])`)
+	// dollarRe takes a backslash that escapes the dollar sign with it, but not one
+	// that is itself escaped.
+	dollarRe = regexp.MustCompile(`((?:\\\\)*)(\\?\$)`)
 	// lineBreakRe also matches the indent of the next line, which is no part of
 	// the text.
 	lineBreakRe = regexp.MustCompile(`\n[ \t]*`)
@@ -275,9 +279,9 @@ func endsParagraph(s string) bool {
 // first backtick of a span after it ("://" and the dot of "www." are escaped, and
 // a zero-width space follows them), and no reference to an issue or pull request
 // ("#12", "owner/repo#12", "GH-12": a zero-width space follows "#" and "GH-"),
-// and no math (a zero-width space follows every "$", as two may come from two
-// texts). A commit SHA stays a link: it leads into the same repository and tells
-// nobody. The text reads the same.
+// and no math (a zero-width space stands before every "$", as two may come from
+// two texts; after it, GitHub would still show math). A commit SHA stays a link:
+// it leads into the same repository and tells nobody. The text reads the same.
 func cleanText(s string) string {
 	s = strings.ReplaceAll(s, "&", "&amp;")
 	s = strings.ReplaceAll(s, "<", "&lt;")
@@ -290,7 +294,7 @@ func cleanText(s string) string {
 	s = strings.ReplaceAll(s, "](", `]\(`)
 	s = strings.ReplaceAll(s, "://", `\://`+zeroWidthSpace)
 	s = wwwRe.ReplaceAllString(s, `$1\.`+zeroWidthSpace)
-	s = strings.ReplaceAll(s, "$", "$"+zeroWidthSpace)
+	s = dollarRe.ReplaceAllString(s, "${1}"+zeroWidthSpace+"$2")
 	s = issueRe.ReplaceAllString(s, "#"+zeroWidthSpace+"$1")
 	return ghRe.ReplaceAllString(s, "$1$2"+zeroWidthSpace+"$3")
 }
