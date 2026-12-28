@@ -27,7 +27,7 @@ A person with write access to the repository can take a P1 or a P2 out of the sc
 
 ## Consequences
 
-- Nobody looks at an Accepted Finding again. It is not rechecked, and its place is not kept up to date, also when the code around it changes and the problem gets worse. The hunt is told not to report it, and a Candidate with its id is dropped, unless it is more severe: then it is another problem, and is checked under an id of its own. When that check finds it no more severe than what is known under the id, it is dropped too. One with another id at the same place is still checked too.
+- Nobody looks at an Accepted Finding again. It is not rechecked, and its place is not kept up to date, also when the code around it changes and the problem gets worse. The hunt is told not to report it, and a Candidate with its id is dropped, unless it is more severe or in another file: then it is another problem, and is checked under an id of its own. When that check finds it no more severe than what is known under the id, it is dropped too. One with another id at the same place is still checked too.
 - An open Merge Gate no longer means that no P1 is known. The verdict line counts the Accepted Findings for that reason.
 - Everyone with write access can do this for everyone's pull requests, and so can a program that writes with such a person's account.
 - An acceptance takes effect in the next Round, not when it is written.
