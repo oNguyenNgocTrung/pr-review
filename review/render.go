@@ -770,10 +770,10 @@ func (b *body) String() string {
 // fitBody renders b within limit bytes. While it is too long it leaves out,
 // in this order: the Diagram; the Pre-existing, last first; the Withdrawn, then
 // the Accepted, then the Fixed, then the Held back lines, last first; the details
-// of the Findings outside the diff, last first; the P2 Findings, last first; then the Summary (shortened,
-// see cutInert, or left out); the Not reviewed lines and the Needs
-// a human check lines, last first; and last the P1 then the P0 Findings. The
-// verdict, which counts every Finding, the Escalated line, the footer and the
+// of the Findings outside the diff, last first; the P2 Findings, last first; then
+// the Summary (shortened, see cutInert, or left out); the Not reviewed lines and
+// the Needs a human check lines, last first; and last the P1 then the P0 Findings.
+// The verdict, which counts every Finding, the Escalated line, the footer and the
 // hidden marker are always kept, and nothing is ever cut inside a code fence
 // (the Diagram, the only one, goes whole).
 func fitBody(b *body, limit int) string {

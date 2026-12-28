@@ -21,9 +21,12 @@ type Candidate struct {
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
 	Claim    string `json:"claim"`
-	// Places are the other places of the same mistake, which the same fix
-	// settles; at most maxPlaces count.
+	// Places are the other places of the same mistake, which the hunt says the same
+	// fix settles; at most maxPlaces count. One that turns out to need another fix
+	// stays.
 	Places []Place `json:"places,omitempty"`
+
+	hunted hunted // set by knownFindings.candidates
 }
 
 // Hunt is the data the hunt call returns.

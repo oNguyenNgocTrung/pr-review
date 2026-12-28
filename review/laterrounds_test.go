@@ -315,7 +315,7 @@ func TestFindingWhoseFirstPlaceIsNotInTheRepository(t *testing.T) {
 				res.GateOpen || len(res.Review.Comments) != 1 {
 				t.Errorf("Open, GateOpen, Comments = %+v, %v, %d; want it at app/a.rb:1 and :2", res.Open, res.GateOpen, len(res.Review.Comments))
 			}
-			if n := len(res.Warnings); n == 0 || !strings.HasSuffix(res.Warnings[n-1], "using app/a.rb:1, another of its places") {
+			if n := len(res.Warnings); n == 0 || !strings.HasSuffix(res.Warnings[n-1], "using \"app/a.rb\" line 1, another of its places") {
 				t.Errorf("Warnings = %q, want one that says where the Finding is now", res.Warnings)
 			}
 		})
@@ -517,7 +517,7 @@ func TestCandidateWithANewPlaceOfAKnownMistake(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			e := secondRound(t)
 			e.target.SHA = pushed(t, e.f, e.target.SHA, map[string]string{"lib/many.rb": strings.Repeat("puts 'one of many'\n", 11)})
-			prior := priorFinding("twice", "P2", 1)
+			prior := priorFinding("twice", "P1", 1)
 			prior.Path, prior.Places = "lib/many.rb", many[1:]
 			e.cfg.Prior = []PriorFinding{prior}
 			cand, v := candidateAt(c.id, "P1", c.first.Path), rated(c.id, "P1", "lib/other.rb")
@@ -526,11 +526,11 @@ func TestCandidateWithANewPlaceOfAKnownMistake(t *testing.T) {
 			setRechecks(t, setStages(t, huntOutcome(cand), verdictOutcome(v)), recheckOutcome(Recheck{Status: "open", Reason: "still",
 				Path: "lib/many.rb", Line: 1, Places: many[1:], Evidence: []Evidence{{Path: "lib/many.rb", Line: 1, Quote: "puts 'one of many'"}}}))
 			res := replayed(t, e)
-			if idsOf(res.Open) != c.want+" twice" || res.GateOpen || len(res.Data.Rejected) != 0 {
+			if idsOf(res.Open) != "twice "+c.want || res.GateOpen || len(res.Data.Rejected) != 0 {
 				t.Fatalf("Open, GateOpen, Rejected = %+v, %v, %+v; want %s raised and the Merge Gate closed", res.Open, res.GateOpen, res.Data.Rejected, c.want)
 			}
-			if f := res.Open[0]; f.Severity != "P1" || f.place() != (Place{"lib/other.rb", 1}) || len(f.Places) != 0 {
-				t.Errorf("Open[0] = %+v, want a P1 at lib/other.rb:1 only", f)
+			if f := res.Open[1]; f.Severity != "P1" || f.place() != (Place{"lib/other.rb", 1}) || len(f.Places) != 0 {
+				t.Errorf("Open[1] = %+v, want a P1 at lib/other.rb:1 only", f)
 			}
 			if raw := readFile(t, filepath.Join(res.Context, "candidates", "1.json")); strings.Contains(raw, "many.rb") {
 				t.Errorf("the verify call is told of a place that is open already: %s", raw)
@@ -617,9 +617,10 @@ func TestPromptsTellAboutPlaces(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"SKILL.md": {"The same mistake with the same fix is one candidate that names every place you found, at most 10 beside the first",
 			"search for the same one elsewhere before you list it", "Different mistakes that only look alike, or that need different fixes, are separate candidates.",
-			"A place that no open entry names is new, even for the same mistake: report it as a candidate of its own, with a new id"},
+			"A place that no entry names is new, even for the same mistake: report it as a candidate of its own, with a new id"},
 		"verify.md": {"check the claim at its own `path` and `line` and at each of them", "`places` are the other places of the candidate where the claim is true",
-			"they are that place instead, with the right line", "Never leave out a place in silence where the claim is true", "the severity is that of the worst place"},
+			"they are that place instead, with the right line", "Never leave out a place in silence where the claim is true",
+			"When it is true at none and you cannot decide for one, the verdict is `unverifiable`", "makes the claim false, at every place when the candidate has `places`", "the severity is that of the worst place"},
 		"recheck.md": {"it is `fixed` only when none has the problem any more", "the others that still have it as `places`",
 			"it is `withdrawn` only when the finding was wrong at every place"},
 	} {

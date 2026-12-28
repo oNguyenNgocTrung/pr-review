@@ -74,7 +74,7 @@ func goodPlaceFirst(fs []Finding, counts func(Place) bool) (out []Finding, warni
 			continue
 		}
 		first := f.Places[good].clean()
-		warnings = append(warnings, fmt.Sprintf("finding %q: %q line %d is not in the repository's files: using %s:%d, another of its places",
+		warnings = append(warnings, fmt.Sprintf("finding %q: %q line %d is not in the repository's files: using %q line %d, another of its places",
 			f.ID, f.Path, f.Line, first.Path, first.Line))
 		out[i].Path, out[i].Line, out[i].Places = first.Path, first.Line, slices.Delete(slices.Clone(f.Places), good, good+1)
 	}

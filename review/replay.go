@@ -65,8 +65,9 @@ type ReplayConfig struct {
 	// not look for that; otherwise the Review tells how to leave a Finding as is.
 	Decisions *Decisions
 	// Last is what the last posted Round reviewed (see Publisher.Previous). From
-	// Round 2 a new P2 in a file unchanged since then is held back (see
-	// ReplayResult.HeldBack). The zero value holds nothing back.
+	// Round 2 a new P2 in a file unchanged since then is held back, unless a Finding
+	// in that file was just rechecked as fixed (see ReplayResult.HeldBack). The zero
+	// value holds nothing back.
 	Last LastRound
 	// QueueMS is how long the Round waited before Replay was called, for a
 	// caller that queues Rounds; copied into Timing.QueueMS.
@@ -180,7 +181,8 @@ type ReplayResult struct {
 	// settle, then the Findings the evidence gate dropped.
 	Unverified []Unverified
 	// Data is as assembled from the calls, before the evidence gate; its
-	// Rejected end with the Candidates DropKnown removed.
+	// Rejected end with those that are a Finding known already (see
+	// knownFindings).
 	Data       Data
 	Review     Review
 	CostUSD    float64  // sum over Stages
@@ -206,7 +208,8 @@ type ReplayResult struct {
 	ConfigProblem      string      // what is wrong with .github/pr-review.yml, if anything
 	Workspace          string      // the Workspace left on disk (kept, or not removable); empty once removed
 	// Warnings are one line each: an open Finding whose line its file does not
-	// have (see placeLines), a commit of the last Round that cannot be compared
+	// have (see placeLines), a Finding moved to another of its places (see
+	// goodPlaceFirst), a commit of the last Round that cannot be compared
 	// (see ReplayConfig.Last), a hunt answer without a usable Review language,
 	// and the steps after the Review files were first written that failed
 	// (context copy, Workspace removal). Empty, not nil, when there is none.
@@ -236,16 +239,14 @@ type ReplayResult struct {
 // earlier Round), .pr-review/prior.json is written, {"open": [...],
 // "withdrawn": [...]}, Findings without Replies, for the hunt call to leave
 // alone; a Finding just rechecked as fixed is not in it. Then the hunt call
-// returns Candidates; DropKnown removes those already tracked (same as a
-// previous Finding Carry kept open, or as one withdrawn in this or an earlier
-// Round) into Data.Rejected, and dropAccepted does the same with the id of one
-// in cfg.Decisions.Accepted, unless the Candidate is more severe than all that is
-// tracked under that id (see acceptedLimits); one that its verify call finds not
-// to be is moved to Data.Rejected then. A Candidate without an id of its own gets
-// one that no tracked Finding has (see uniqueIDs). An accepted Finding is not rechecked, is named to the hunt call in
-// prior.json ("accepted", without who accepted it and why) and has no part in
-// the Score, the Merge Gate and Escalated. Each Candidate
-// to verify (see Order) is written to .pr-review/candidates/<n>.json, n from
+// returns Candidates; those already tracked (same as a previous Finding Carry
+// kept open, as one withdrawn in this or an earlier Round, or as one in
+// cfg.Decisions.Accepted) go into Data.Rejected, unless they name a new place or
+// are more severe; one that its verify call finds to be neither follows then (see
+// knownFindings). A Candidate without an id of its own gets one that no tracked
+// Finding has (see uniqueIDs). An accepted Finding is not rechecked, is named to
+// the hunt call in prior.json ("accepted", without who accepted it and why) and
+// has no part in the Score, the Merge Gate and Escalated. Each Candidate to verify (see Order) is written to .pr-review/candidates/<n>.json, n from
 // 1, and gets its own verify call, whose prompt names only that file. In
 // each of the recheck and verify phases at most cfg.VerifyConcurrency
 // (default VerifyConcurrency) calls run at once, each bounded by
@@ -257,8 +258,9 @@ type ReplayResult struct {
 // (see placeLines), and Warnings say so. Of the other places a Finding names, up
 // to maxPlaces that are lines of files of the repository are kept, and one of
 // them takes the place of a first one that is not (see withPlaces). From Round 2,
-// a new P2 whose files are the same as at cfg.Last is not open but in HeldBack
-// (see unchangedSince and holdBack). The open set is the kept previous Findings
+// a new P2 whose files are the same as at cfg.Last, and in none of which a Finding
+// was just rechecked as fixed, is not open but in HeldBack (see unchangedSince and
+// holdBack). The open set is the kept previous Findings
 // then the new ones, ordered P0, P1, P2, path, line; the Score, the Merge Gate
 // and the Review use it, and the Review says the pull request is Escalated when
 // the Round is 3 or later and the Merge Gate is closed. Each call writes its
@@ -670,14 +672,10 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	language, languageWarning := usedLanguage(prepared.Language, prepared.FileLanguage, hunt.Language)
 	// A Finding rechecked as fixed is not known any more: found again, it is
 	// reported again.
-	known := make([]PriorFinding, len(carried))
-	for i, f := range carried {
-		known[i] = PriorFinding{Finding: f}
-	}
+	inWorkspace := inFilesOf(repositoryLines(ws, func(string) string { return "" }))
+	known := knownOf(carried, allWithdrawn, decided.Accepted, inWorkspace)
 	var dropped []Rejected
-	hunt.Candidates, dropped = DropKnown(hunt.Candidates, known, allWithdrawn)
-	limitOf := acceptedLimits(decided.Accepted, carried, allWithdrawn)
-	hunt.Candidates, dropped = dropAccepted(hunt.Candidates, dropped, limitOf)
+	hunt.Candidates, dropped = known.candidates(hunt.Candidates)
 	// Not before: the places cut could be the only new ones.
 	for i, c := range hunt.Candidates {
 		hunt.Candidates[i].Places = otherPlaces(Place{c.Path, c.Line}, c.Places, nil)
@@ -689,11 +687,7 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	// withdrawn or accepted.
 	candidates := append(slices.Clone(verify), over...)
 	tracked := slices.Concat(findingIDs(carried), settledIDs(allWithdrawn), acceptedIDs(decided.Accepted))
-	limits := map[int]Settled{} // of those that passed dropAccepted by the hunt's severity
 	for i, id := range uniqueIDs(candidates, tracked, settledIDs(fixed)) {
-		if limit, is := limitOf(candidates[i].ID); is {
-			limits[i] = limit
-		}
 		candidates[i].ID = id
 	}
 	verify, over = candidates[:len(verify)], candidates[len(verify):]
@@ -715,16 +709,17 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	verifyTime := r.verifyEnd.Sub(verifyStart)
 	r.endSave = startPhase(cfg.Progress, PhaseSave, 0)
 
-	// The check has the last word on the severity. What it finds no more severe
-	// than the limit is what a person has left as is.
+	// The check has the last word on the severity, and may have moved a place. What
+	// it finds no more severe than the known Finding is that Finding.
 	settledVerdicts := slices.Clone(verdicts)
-	for i, limit := range limits {
-		if i < len(verify) && errs[i] == nil && verdicts[i].Verdict == "confirmed" &&
-			(verdicts[i].Severity == "none" || !moreSevere(finalSeverity(verify[i], verdicts[i]), limit.Severity)) {
-			settledVerdicts[i] = Verdict{Verdict: "refuted", Reason: knownAs(limit)}
+	for i, c := range verify {
+		if c.hunted.guess != "" && errs[i] == nil && verdicts[i].Verdict == "confirmed" && verdicts[i].Severity == "none" {
+			settledVerdicts[i] = Verdict{Verdict: "refuted", Reason: c.hunted.guess}
 		}
 	}
 	data := Assemble(hunt, verify, settledVerdicts, errs, over)
+	data.Rejected = append(data.Rejected, dropped...)
+	data.Findings, dropped = known.findings(data.Findings, verify)
 	data.Rejected = append(data.Rejected, dropped...)
 	// Only the files yet: placeLines may still correct the line of a first place.
 	data.Findings, movedWarnings = goodPlaceFirst(data.Findings, inFilesOf(inRepository))
@@ -739,6 +734,8 @@ func (r *round) run(ctx context.Context, mirror string, fetchBlobs func(context.
 	warnings = append(warnings, foundWarnings...)
 	found, movedWarnings = withPlaces(found, inRepository)
 	warnings = append(warnings, movedWarnings...)
+	found, dropped = known.findings(found, verify) // the lines are the right ones only now
+	data.Rejected = append(data.Rejected, dropped...)
 	if r.notCompared != "" {
 		warnings = append(warnings, r.notCompared)
 	}

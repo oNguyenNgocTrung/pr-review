@@ -225,20 +225,22 @@ func TestCarryOrder(t *testing.T) {
 
 func TestDropKnown(t *testing.T) {
 	p := []PriorFinding{prior("open-1", "P1", "app/a.rb", 10)}
-	withdrawn := []Settled{{ID: "gone", Severity: "P1", Round: 2, Reason: "the caller checks it"}}
+	withdrawn := []Settled{{ID: "gone", Severity: "P1", Path: "app/b.rb", Line: 1, Round: 2, Reason: "the caller checks it"}}
 	c := []Candidate{
-		{ID: "open-1", Severity: "P1", Title: "same id", Path: "lib/x.rb", Line: 1},
-		{ID: "gone", Severity: "P0", Title: "withdrawn id", Path: "lib/y.rb", Line: 1},
+		{ID: "open-1", Severity: "P1", Title: "same id", Path: "app/a.rb", Line: 1},
+		{ID: "open-1", Severity: "P1", Title: "same id, other file", Path: "lib/x.rb", Line: 1},
+		{ID: "gone", Severity: "P1", Title: "withdrawn id", Path: "app/b.rb", Line: 9},
+		{ID: "gone", Severity: "P1", Title: "withdrawn id, other file", Path: "lib/y.rb", Line: 1},
 		{ID: "new-1", Severity: "P2", Title: "same place", Path: "app/a.rb", Line: 10},
 		{ID: "new-2", Severity: "P2", Title: "other line", Path: "app/a.rb", Line: 11},
 	}
 	kept, dropped := DropKnown(c, p, withdrawn)
-	if len(kept) != 1 || kept[0].ID != "new-2" {
+	if len(kept) != 3 || kept[0].Path != "lib/x.rb" || kept[1].Path != "lib/y.rb" || kept[2].ID != "new-2" {
 		t.Errorf("kept = %+v", kept)
 	}
 	want := []Rejected{
-		{ID: "open-1", Severity: "P1", Title: "same id", Path: "lib/x.rb", Line: 1, Reason: "already open as open-1"},
-		{ID: "gone", Severity: "P0", Title: "withdrawn id", Path: "lib/y.rb", Line: 1, Reason: "withdrawn in round 2: the caller checks it"},
+		{ID: "open-1", Severity: "P1", Title: "same id", Path: "app/a.rb", Line: 1, Reason: "already open as open-1"},
+		{ID: "gone", Severity: "P1", Title: "withdrawn id", Path: "app/b.rb", Line: 9, Reason: "withdrawn in round 2: the caller checks it"},
 		{ID: "new-1", Severity: "P2", Title: "same place", Path: "app/a.rb", Line: 10, Reason: "already open as open-1"},
 	}
 	if !reflect.DeepEqual(dropped, want) {

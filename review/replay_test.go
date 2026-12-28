@@ -2286,7 +2286,7 @@ func TestReplayGivesFreeIDs(t *testing.T) {
 	e.cfg.Round = 2
 	e.cfg.Prior = []PriorFinding{priorFinding("c5", "P1", 1)}
 	e.cfg.Withdrawn = []Settled{{ID: "c4", Severity: "P2", Round: 1, Reason: "cached"}}
-	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "c3", Severity: "P1"}}, {Finding: Finding{ID: "input", Severity: "P2"}}}}
+	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "c3", Severity: "P1", Path: "app/a.rb"}}, {Finding: Finding{ID: "input", Severity: "P2", Path: "app/a.rb"}}}}
 	hunted := func(id, severity string) Candidate {
 		return Candidate{ID: id, Severity: severity, Kind: "bug", Title: "T", Path: "app/a.rb", Line: 2}
 	}
@@ -2314,8 +2314,8 @@ func TestReplayGivesFreeIDs(t *testing.T) {
 func TestReplayReportsWhatIsMoreSevereBesideASimilarID(t *testing.T) {
 	e := newReplayEnv(t)
 	e.cfg.Round = 2
-	e.cfg.Withdrawn = []Settled{{ID: "http-404", Severity: "P0", Round: 1, Reason: "cached"}, {ID: "http-2", Severity: "P0", Round: 1, Reason: "cached"}}
-	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "http", Severity: "P2"}}}}
+	e.cfg.Withdrawn = []Settled{{ID: "http-404", Severity: "P0", Path: "app/a.rb", Round: 1, Reason: "cached"}, {ID: "http-2", Severity: "P0", Path: "app/a.rb", Round: 1, Reason: "cached"}}
+	e.cfg.Decisions = &Decisions{Accepted: []AcceptedFinding{{Finding: Finding{ID: "http", Severity: "P2", Path: "app/a.rb"}}}}
 	v := confirmed("x", "puts 'a head'")
 	v.Severity = "P0"
 	setStages(t, huntOutcome(Candidate{ID: "http", Severity: "P0", Kind: "bug", Title: "T", Path: "app/a.rb", Line: 2}), verdictOutcome(v))

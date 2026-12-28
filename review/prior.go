@@ -198,106 +198,23 @@ func compareFindings(a, b Finding) int {
 		cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line))
 }
 
-// DropKnown removes Candidates already tracked: same id as a previous open
-// Finding or as a withdrawn one, or a path and line that a previous open Finding
-// has, its other places included. Ids are compared as the hidden marker shows
-// them (after cleanID). A Candidate with several places is without those that an
-// open Finding has: the first of the rest is then its own, and it is dropped as
-// already open only when none is left. Each dropped Candidate becomes a Rejected
-// with the reason.
+// DropKnown removes the Candidates that are an open Finding of an earlier Round,
+// or a withdrawn one: each becomes a Rejected with the reason. A Candidate that
+// also names a place that neither has goes on without the others, and one more
+// severe than that Finding goes on whole (see knownFindings). Ids are compared as
+// the hidden marker shows them (after cleanID).
 func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept []Candidate, dropped []Rejected) {
-	openIDs := map[string]string{}
-	openAt := map[Place]string{}
-	for _, p := range prior {
-		openIDs[cleanID(p.ID)] = p.ID
-		for _, at := range p.allPlaces() {
-			openAt[at] = p.ID
-		}
+	open := make([]Finding, len(prior))
+	for i, p := range prior {
+		open[i] = p.Finding
 	}
-	gone := map[string]Settled{}
-	for _, w := range withdrawn {
-		gone[cleanID(w.ID)] = w
-	}
-	for _, x := range c {
-		var fresh []Place // of a Candidate with several
-		if len(x.Places) > 0 {
-			fresh = slices.DeleteFunc(append([]Place{{x.Path, x.Line}}, x.Places...), func(at Place) bool { return openAt[at.clean()] != "" })
-		}
-		reason := ""
-		if w, ok := gone[cleanID(x.ID)]; ok {
-			reason = fmt.Sprintf("withdrawn in round %d: %s", w.Round, w.Reason)
-		} else if len(fresh) > 0 {
-			x.Path, x.Line, x.Places = fresh[0].Path, fresh[0].Line, fresh[1:]
-		} else if id, ok := openIDs[cleanID(x.ID)]; ok {
-			reason = "already open as " + id
-		} else if id, ok := openAt[Place{x.Path, x.Line}.clean()]; ok {
-			reason = "already open as " + id
-		}
-		if reason == "" {
-			kept = append(kept, x)
-			continue
-		}
-		dropped = append(dropped, Rejected{ID: x.ID, Severity: x.Severity, Title: x.Title, Path: x.Path, Line: x.Line, Reason: reason})
-	}
-	return kept, dropped
-}
-
-// acceptedLimits returns, for the id of a Candidate that is that of an accepted
-// Finding, the most severe Finding that is tracked under it: the accepted one, or
-// one that was more severe and got an id made from it (see madeFrom). ok is false
-// for another id. Only what is more severe than that is a new problem.
-func acceptedLimits(accepted []AcceptedFinding, open []Finding, withdrawn []Settled) func(id string) (limit Settled, ok bool) {
-	var tracked []Settled // only ID and Severity
-	for _, a := range accepted {
-		tracked = append(tracked, Settled{ID: a.ID, Severity: a.Severity})
-	}
-	limits := map[string]Settled{}
-	for _, a := range tracked {
-		limits[cleanID(a.ID)] = a
-	}
-	for _, f := range open {
-		tracked = append(tracked, Settled{ID: f.ID, Severity: f.Severity})
-	}
-	tracked = append(tracked, withdrawn...)
-	for id, limit := range limits {
-		for _, x := range tracked {
-			if madeFrom(x.ID, id) && moreSevere(x.Severity, limit.Severity) {
-				limit = x
-			}
-		}
-		limits[id] = limit
-	}
-	return func(id string) (Settled, bool) {
-		limit, ok := limits[cleanID(id)]
-		return limit, ok
-	}
+	return knownOf(open, withdrawn, nil, nil).candidates(c)
 }
 
 // moreSevere is whether severity a is known and more severe than b.
 func moreSevere(a, b string) bool {
 	rank, known := severityRank[a]
 	return known && rank < severityRank[b]
-}
-
-// dropAccepted moves the Candidates with the id of an accepted Finding to
-// dropped, but for one more severe than its limit (see acceptedLimits), which is
-// another problem (uniqueIDs gives it an id of its own). One at the same place
-// with another id stays too: the place of an accepted Finding is not kept up to
-// date, and the problem may be new.
-func dropAccepted(c []Candidate, dropped []Rejected, limitOf func(id string) (Settled, bool)) (kept []Candidate, _ []Rejected) {
-	for _, x := range c {
-		limit, is := limitOf(x.ID)
-		if !is || moreSevere(x.Severity, limit.Severity) {
-			kept = append(kept, x)
-			continue
-		}
-		dropped = append(dropped, Rejected{ID: x.ID, Severity: x.Severity, Title: x.Title, Path: x.Path, Line: x.Line, Reason: knownAs(limit)})
-	}
-	return kept, dropped
-}
-
-func knownAs(limit Settled) string {
-	return "a person left it as is; not more severe than " + limit.ID + " (" + limit.Severity + ")"
 }
 
 // markedFinding is the id in the hidden marker of an inline comment, the last one
