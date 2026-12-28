@@ -465,7 +465,7 @@ func NewRoundRecord(n int, res ReplayResult) RoundRecord {
 // Finding's details are in the body. observe is ReplayConfig.Observe, and
 // notReviewed the changed files that the Review says were not reviewed.
 func FoldedReview(t Target, n int, res ReplayResult, observe bool, notReviewed []ChangedFile) Review {
-	return Render(RenderInput{Target: t, Round: n, Data: res.Data, Open: res.Open, Unverified: res.Unverified,
+	return Render(RenderInput{Target: t, Round: n, Data: res.Data, Open: res.Open, HeldBack: res.HeldBack, Unverified: res.Unverified,
 		Anchors: Anchors{}, Observe: observe, NotReviewed: notReviewed,
 		Elapsed: time.Duration(res.Timing.TotalMS) * time.Millisecond, Fixed: res.Fixed, Withdrawn: res.Withdrawn,
 		Decisions: res.Decisions, Escalated: n >= 3 && !res.GateOpen})

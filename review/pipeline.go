@@ -21,6 +21,9 @@ type Candidate struct {
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
 	Claim    string `json:"claim"`
+	// Places are the other places of the same mistake, which the same fix
+	// settles; at most maxPlaces count.
+	Places []Place `json:"places,omitempty"`
 }
 
 // Hunt is the data the hunt call returns.
@@ -48,6 +51,12 @@ type Verdict struct {
 	// worth reporting. It is "none" for the other verdicts.
 	Severity       string `json:"severity"`
 	SeverityReason string `json:"severity_reason"`
+	// Path and Line are the first place where the claim is true: the
+	// Candidate's own, or one of its Places when it is not true there. Places
+	// are the others. They count only for a Candidate with Places.
+	Path   string  `json:"path"`
+	Line   int     `json:"line"`
+	Places []Place `json:"places"`
 }
 
 // Unverified is a Candidate nobody could confirm or refute, with the reason.
@@ -92,7 +101,7 @@ func HuntSchema() map[string]any {
 			"language": str(),
 			"summary":  str(),
 			"diagram":  str(),
-			"candidates": list([]any{"id", "severity", "kind", "title", "path", "line", "claim"}, map[string]any{
+			"candidates": list([]any{"id", "severity", "kind", "title", "path", "line", "claim", "places"}, map[string]any{
 				"id":       map[string]any{"type": "string", "minLength": 1},
 				"severity": map[string]any{"type": "string", "enum": []any{"P0", "P1", "P2"}},
 				"kind":     map[string]any{"type": "string", "enum": []any{"bug", "checklist", "spec"}},
@@ -100,6 +109,7 @@ func HuntSchema() map[string]any {
 				"path":     str(),
 				"line":     map[string]any{"type": "integer"},
 				"claim":    str(),
+				"places":   placesSchema(),
 			}),
 			"pre_existing": list([]any{"title", "path", "line", "note"}, map[string]any{
 				"title": str(),
@@ -117,7 +127,7 @@ func VerifySchema() map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	return map[string]any{
 		"type":     "object",
-		"required": []any{"verdict", "reason", "problem", "breaks", "fix", "reach", "evidence", "severity", "severity_reason"},
+		"required": []any{"verdict", "reason", "problem", "breaks", "fix", "reach", "evidence", "severity", "severity_reason", "path", "line", "places"},
 		"properties": map[string]any{
 			"verdict":         map[string]any{"type": "string", "enum": []any{"confirmed", "refuted", "unverifiable"}},
 			"reason":          str(),
@@ -127,6 +137,9 @@ func VerifySchema() map[string]any {
 			"reach":           str(),
 			"severity":        map[string]any{"type": "string", "enum": []any{"P0", "P1", "P2", "none"}},
 			"severity_reason": str(),
+			"path":            str(),
+			"line":            map[string]any{"type": "integer"},
+			"places":          placesSchema(),
 			"evidence": map[string]any{
 				"type": "array",
 				"items": map[string]any{
@@ -246,6 +259,8 @@ func Order(c []Candidate, limit int) (verify, over []Candidate) {
 // the verifier's severity (see finalSeverity); one the verifier rates "none"
 // is accurate but not worth reporting and goes to Rejected, or to Unverified
 // when its own severity is P0 or P1, so a large downgrade gets a human check.
+// Of a Candidate with several places, the Finding has those the verify call
+// confirmed (see Verdict.Places): its first one may be another of them.
 // A Candidate with
 // an empty id, or an id an earlier Candidate has (as the hidden marker shows
 // it), gets the id "c<n>", n counting from 1 over verify then over.
@@ -280,8 +295,9 @@ func Assemble(h Hunt, verify []Candidate, verdicts []Verdict, errs []error, over
 				rejected(c, ids[i], withReason("confirmed but not worth reporting", why))
 				continue
 			}
+			first, places := confirmedPlaces(c, v)
 			d.Findings = append(d.Findings, Finding{ID: ids[i], Severity: finalSeverity(c, v), Kind: c.Kind, Title: c.Title,
-				Path: c.Path, Line: c.Line, Problem: v.Problem, Breaks: v.Breaks, Fix: v.Fix, Reach: v.Reach, Evidence: v.Evidence})
+				Path: first.Path, Line: first.Line, Places: places, Problem: v.Problem, Breaks: v.Breaks, Fix: v.Fix, Reach: v.Reach, Evidence: v.Evidence})
 		case "refuted":
 			if strings.TrimSpace(v.Reason) == "" {
 				unverified(c, ids[i], "refuted without a reason")

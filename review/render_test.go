@@ -667,7 +667,8 @@ func TestRenderCarriedHasNoInline(t *testing.T) {
 	}
 }
 
-const escalatedLine = "Escalated: P0 or P1 findings are still open after 3 rounds. A person needs to decide; the author should stop pushing fixes."
+const escalatedLine = "Escalated: P0 or P1 findings are still open after 3 rounds. A person needs to decide; the author should stop pushing fixes. " +
+	"Step back and reconsider the approach instead of making another small fix."
 
 func TestRenderEscalatedLine(t *testing.T) {
 	open := []Finding{rf("a", "P1", "app/a.rb", 1)}

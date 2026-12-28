@@ -57,6 +57,7 @@ type Recheck struct {
 	Reason   string     `json:"reason"`
 	Path     string     `json:"path"` // where the problem is now, when still open
 	Line     int        `json:"line"`
+	Places   []Place    `json:"places"` // the other places that still have it
 	Evidence []Evidence `json:"evidence"`
 }
 
@@ -66,12 +67,13 @@ func RecheckSchema() map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	return map[string]any{
 		"type":     "object",
-		"required": []any{"status", "reason", "path", "line", "evidence"},
+		"required": []any{"status", "reason", "path", "line", "places", "evidence"},
 		"properties": map[string]any{
 			"status": map[string]any{"type": "string", "enum": []any{"open", "fixed", "withdrawn"}},
 			"reason": str(),
 			"path":   str(),
 			"line":   map[string]any{"type": "integer"},
+			"places": placesSchema(),
 			"evidence": map[string]any{
 				"type": "array",
 				"items": map[string]any{
@@ -112,7 +114,7 @@ func DecodeRecheck(raw json.RawMessage) (Recheck, error) {
 //
 // "fixed" and "withdrawn" count only when at least one of the answer's
 // Evidence passes the evidence gate against root; a Reply alone settles
-// nothing. "open" keeps the Finding, moved to the answer's Path, Line and
+// nothing. "open" keeps the Finding, moved to the answer's Path, Line, Places and
 // passing Evidence when that Evidence would pass for a new Finding (see
 // passingEvidence). A failed call, an unknown status, an unproven "fixed" or
 // "withdrawn", or no answer keeps the Finding open as it was and adds a note. A
@@ -168,6 +170,9 @@ func Carry(prior []PriorFinding, answers []Recheck, errs []error, root string, r
 			if filepath.IsLocal(a.Path) && isRepoCode(a.Path) && a.Line > 0 {
 				if passing, reason := passingEvidence(a.Evidence, r, rootErr); reason == "" {
 					f.Path, f.Line, f.Evidence = a.Path, a.Line, passing
+					if a.Places != nil {
+						f.Places = a.Places
+					}
 				}
 			}
 			keep("")
@@ -194,19 +199,18 @@ func compareFindings(a, b Finding) int {
 }
 
 // DropKnown removes Candidates already tracked: same id as a previous open
-// Finding or as a withdrawn one, or same path and line as a previous open
-// Finding. Ids are compared as the hidden marker shows them (after cleanID).
+// Finding or as a withdrawn one, or a path and line that a previous open Finding
+// has, its other places included. The other places of a Candidate that is kept
+// are without those. Ids are compared as the hidden marker shows them (after cleanID).
 // Each dropped Candidate becomes a Rejected with the reason.
 func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept []Candidate, dropped []Rejected) {
-	type place struct {
-		path string
-		line int
-	}
 	openIDs := map[string]string{}
-	openAt := map[place]string{}
+	openAt := map[Place]string{}
 	for _, p := range prior {
 		openIDs[cleanID(p.ID)] = p.ID
-		openAt[place{filepath.ToSlash(filepath.Clean(p.Path)), p.Line}] = p.ID
+		for _, at := range append([]Place{p.place()}, p.Places...) {
+			openAt[at.clean()] = p.ID
+		}
 	}
 	gone := map[string]Settled{}
 	for _, w := range withdrawn {
@@ -218,10 +222,11 @@ func DropKnown(c []Candidate, prior []PriorFinding, withdrawn []Settled) (kept [
 			reason = "already open as " + id
 		} else if w, ok := gone[cleanID(x.ID)]; ok {
 			reason = fmt.Sprintf("withdrawn in round %d: %s", w.Round, w.Reason)
-		} else if id, ok := openAt[place{filepath.ToSlash(filepath.Clean(x.Path)), x.Line}]; ok {
+		} else if id, ok := openAt[Place{x.Path, x.Line}.clean()]; ok {
 			reason = "already open as " + id
 		}
 		if reason == "" {
+			x.Places = slices.DeleteFunc(slices.Clone(x.Places), func(at Place) bool { return openAt[at.clean()] != "" })
 			kept = append(kept, x)
 			continue
 		}

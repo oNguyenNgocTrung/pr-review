@@ -54,8 +54,8 @@ func filesAt(ctx context.Context, mirror, commit string) (map[string]treeEntry, 
 	return files, err
 }
 
-// holdBack takes out of found, the new Findings of a Round, each P2 in a file
-// that is unchanged since the last Round. One with an id of fixed stays: this
+// holdBack takes out of found, the new Findings of a Round, each P2 whose
+// files, those of all its places, are unchanged since the last Round. One with an id of fixed stays: this
 // Round rechecked it as fixed, so it is not a late one. A nil unchanged holds
 // nothing back.
 func holdBack(found []Finding, unchanged func(path string) bool, fixed []Settled) (raised, held []Finding) {
@@ -64,7 +64,7 @@ func holdBack(found []Finding, unchanged func(path string) bool, fixed []Settled
 	}
 	for _, f := range found {
 		again := slices.ContainsFunc(fixed, func(s Settled) bool { return cleanID(s.ID) == cleanID(f.ID) })
-		if f.Severity == "P2" && !again && unchanged(f.Path) {
+		if f.Severity == "P2" && !again && unchanged(f.Path) && !slices.ContainsFunc(f.Places, func(p Place) bool { return !unchanged(p.Path) }) {
 			held = append(held, f)
 		} else {
 			raised = append(raised, f)

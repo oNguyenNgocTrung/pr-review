@@ -376,7 +376,7 @@ func TestReplayTwoStage(t *testing.T) {
 	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(res.Context, "candidates", "1.json"))), &c); err != nil {
 		t.Fatalf("candidates/1.json: %v", err)
 	}
-	if c != candidate("one", "P1") {
+	if !reflect.DeepEqual(c, candidate("one", "P1")) {
 		t.Errorf("candidates/1.json = %+v", c)
 	}
 	for _, cl := range calls {

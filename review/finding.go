@@ -33,6 +33,9 @@ type Finding struct {
 	Fix      string     `json:"fix"`
 	Reach    string     `json:"reach"`
 	Evidence []Evidence `json:"evidence"`
+	// Places are the other places with the same problem, at most maxPlaces: lines
+	// of files of the repository. Path and Line are the first place.
+	Places []Place `json:"places,omitempty"`
 	// FirstRound is the Round that raised the Finding; 0 means the current
 	// one. A Finding carried from an earlier Round gets no new inline comment.
 	FirstRound int `json:"first_round,omitempty"`

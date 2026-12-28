@@ -242,7 +242,7 @@ func TestDecodeHunt(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Candidate{ID: "x", Severity: "P0", Kind: "bug", Title: "t", Path: "a.rb", Line: 4, Claim: "c"}
-	if h.Summary != "s" || len(h.Candidates) != 1 || h.Candidates[0] != want || len(h.PreExisting) != 1 {
+	if h.Summary != "s" || len(h.Candidates) != 1 || !reflect.DeepEqual(h.Candidates[0], want) || len(h.PreExisting) != 1 {
 		t.Errorf("decoded = %+v", h)
 	}
 	h, err = DecodeHunt(json.RawMessage(`{"summary":"x","diagram":"","candidates":[],"pre_existing":[]}`))

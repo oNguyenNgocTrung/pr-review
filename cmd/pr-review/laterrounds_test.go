@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/oNguyenNgocTrung/pr-review/internal/testutil"
+	"github.com/oNguyenNgocTrung/pr-review/review"
 )
 
 // pushElsewhere pushes a commit that leaves app/a.rb as it is.
@@ -102,4 +103,42 @@ func TestRecordFromBeforeHeldBack(t *testing.T) {
 	if rechecks != 1 || strings.Contains(out, "\nwarning") {
 		t.Errorf("%d rechecks, want 1 and no warning:\n%s", rechecks, out)
 	}
+}
+
+// The built command posts two Rounds; the second holds back a P2 in the file that
+// did not change.
+func TestHeldBackAgainstTheFakes(t *testing.T) {
+	dir := t.TempDir()
+	startFakes(t, dir, &strings.Builder{})
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "pull-request", "app", name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post := func() string {
+		t.Helper()
+		code, out := wrapped(t, dir, "run", pr7URL, "-post")
+		if code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		return out
+	}
+	write("quiet.rb", "puts 'quiet page'\nputs 'quiet foot'\n")
+	post()
+
+	write("b.rb", "puts 'page b'\n")
+	places := []review.Place{{Path: "app/quiet.rb", Line: 2}}
+	writeAnswer(t, filepath.Join(dir, "answers"), "hunt.json", review.Hunt{Language: "English", Summary: "Prints pages.",
+		Candidates: []review.Candidate{{ID: "no-title", Severity: "P2", Kind: "bug", Title: "No title", Path: "app/quiet.rb", Line: 1, Claim: "claim", Places: places}}})
+	writeAnswer(t, filepath.Join(dir, "answers"), "verify-1.json", review.Verdict{Verdict: "confirmed", Severity: "P2", Reason: "r", Problem: "It has no title.",
+		Breaks: "Readers miss it.", Fix: "Add one.", Reach: "GET /", Evidence: []review.Evidence{{Path: "app/quiet.rb", Line: 1, Quote: "puts 'quiet page'"}},
+		Path: "app/quiet.rb", Line: 1, Places: places})
+	out := post()
+	wants(t, "output 2", out, "\nfindings  1 open (P0 0, P1 1, P2 0)", "\nheld back 1 small findings in files unchanged since the last posted round\n",
+		"\nposted    round 2 as me: ")
+	posted := readFile(t, filepath.Join(dir, "posted", "review-2.md"))
+	wants(t, "Review 2", posted, "Merge Gate closed: 0 P0, 1 P1 open. Held back: 1.", "<details><summary>Held back</summary>",
+		"\n- **P2** No title (`app/quiet.rb:1`)\n  Also at: `app/quiet.rb:2`\n")
+	lacks(t, "Review 2", posted, "---- inline comment")
 }
