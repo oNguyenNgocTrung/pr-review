@@ -250,17 +250,16 @@ type ReplayResult struct {
 // (see Order) is written to .pr-review/candidates/<n>.json, n from 1, and gets its
 // own verify call, whose prompt names only that file. In each of the recheck and
 // verify phases at most cfg.VerifyConcurrency (default VerifyConcurrency) calls run
-// at once, each bounded by
-// VerifyMaxBudgetUSD, VerifyMaxTurns and verifyTimeout. Assemble, then Gate,
-// turn the verify answers into new Findings, Rejected and Unverified. A
-// previous Finding rechecked as fixed that a new Finding has the same id as
-// is open again: it leaves Fixed, and Notes say so. An open Finding whose line
-// its file does not have is moved to the line meant, or to one of its Evidence
-// (see placeLines), and Warnings say so. Of the other places a Finding names, up
-// to maxPlaces that are lines of files of the repository are kept, and one of
-// them takes the place of a first one that is not (see withPlaces). From Round 2,
-// a new P2 whose files are the same as at cfg.Last, and in none of which a Finding
-// was just rechecked as fixed, is not open but in HeldBack (see unchangedSince and
+// at once, each bounded by VerifyMaxBudgetUSD, VerifyMaxTurns and verifyTimeout.
+// Assemble, then Gate, turn the verify answers into new Findings, Rejected and
+// Unverified. A previous Finding rechecked as fixed that a new Finding has the same
+// id as is open again: it leaves Fixed, and Notes say so. An open Finding whose
+// line its file does not have is moved to the line meant, or to one of its Evidence
+// (see placeLines), and Warnings say so. Of the other places a Finding names, up to
+// maxPlaces that are lines of files of the repository are kept, and one of them
+// takes the place of a first one that is not (see withPlaces). From Round 2, a new
+// P2 whose files are the same as at cfg.Last, and in none of which a Finding was
+// just rechecked as fixed, is not open but in HeldBack (see unchangedSince and
 // holdBack). The open set is the kept previous Findings then the new ones, ordered
 // P0, P1, P2, path, line; the Score, the Merge Gate and the Review use it, and the
 // Review says the pull request is Escalated when the Round is 3 or later and the
