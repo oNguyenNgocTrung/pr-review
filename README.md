@@ -580,7 +580,9 @@ How access is limited:
 - Claude reads code but never runs it. A bug that shows only at run time can be missed.
 - At most 12 Candidates are verified in a Round, the most severe first. The rest are listed as Unverified.
 - A very long Review is shortened to fit GitHub's size limit. The JSON result keeps everything.
-- In the text of a Review and of its answers, code between backticks is shown as Claude wrote it, except that `<!--` gets an invisible character, so that no text can pass for one of the tool's hidden markers. A code block over several lines is shown as plain text, with its backticks.
+- In the text of a Review and of its answers, code between backticks is shown as Claude wrote it, except that `<!--` gets an invisible character, so that no text can pass for one of the tool's hidden markers, and that hidden characters are shown as the next point says. A code block over several lines is shown as plain text, with its backticks.
+- A character that is not seen but can reorder or hide text, such as U+202E, is shown as its code: `[U+202E]`. So is a control character in quoted code or in a file name; elsewhere in a text it is a space, and in a Diagram both are. Soft hyphens and the flags of England, Scotland and Wales show codes too. The JSON result keeps the characters.
+- In the text of a Review and of its answers, `GH-1` and `#1` do not become a link to an issue, and `$…$` does not become math: an invisible character in them prevents it. A full commit SHA stays a link.
 - `git fetch` runs with a minimal environment: proxy variables, custom CA variables such as `GIT_SSL_CAINFO`, and your git configuration are not used. Behind a proxy the fetch can fail even though the GitHub API calls work.
 - Two Rounds of the same commit can give different results.
 

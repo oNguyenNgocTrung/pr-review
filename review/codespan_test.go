@@ -344,17 +344,27 @@ func TestSpanAfterAnAddress(t *testing.T) {
 	}
 }
 
-// GitHub shows $`…`$ as math.
-func TestSpanAfterADollarSignIsNotMath(t *testing.T) {
+// GitHub shows $…$, $$…$$ and $`…`$ as math, and a text on the same line may hold
+// the second dollar sign.
+func TestDollarSignIsNotMath(t *testing.T) {
 	const z = zeroWidthSpace
 	for text, want := range map[string]string{
-		"$`\\sqrt{x}`$": "$" + z + "`\\sqrt{x}`$",
-		"\\$`x`$":       "\\$" + z + "`x`$",
-		"$``x``$ $ `y`": "$" + z + "``x``$ $ `y`",
+		`$\text{x}$`:       z + `$\text{x}` + z + "$",
+		"$$x$$":            z + "$" + z + "$x" + z + "$" + z + "$",
+		"$$\nx\n$$":        z + "$" + z + "$\nx\n" + z + "$" + z + "$",
+		"$`\\sqrt{x}`$":    z + "$`\\sqrt{x}`" + z + "$",
+		"$``x``$ `$y$`":    z + "$``x``" + z + "$ `$y$`",
+		`\$x\$ \$` + "`x`": z + `\$x` + z + `\$ ` + z + `\$` + "`x`", // an escape stays one
+		`\\$x\\\$`:         `\\` + z + `$x\\` + z + `\$`,
 	} {
 		if got := problemIn(t, commentWith(text)); got != want {
 			t.Errorf("%q is shown as %q, want %q", text, got, want)
 		}
+	}
+	unv := Unverified{ID: "u", Severity: "P1", Title: "costs 1$", Path: "app/$a$.rb", Line: 5, Reason: "or $2"}
+	body := Render(RenderInput{Target: renderTgt, Round: 1, Unverified: []Unverified{unv}}).Body
+	if want := "costs 1" + z + "$ (`app/$a$.rb:5`): or " + z + "$2\n"; !strings.Contains(body, want) {
+		t.Errorf("the body lacks %q:\n%s", want, body)
 	}
 }
 
@@ -374,7 +384,7 @@ func TestControlCharacters(t *testing.T) {
 			t.Errorf("%q is shown as %q, want %q", text, got, want)
 		}
 	}
-	if got := location("a\x00b\r.go", 1); got != "`a b .go:1`" {
+	if got := location("a\x00b\r.go", 1); got != "`a[U+0000]b[U+000D].go:1`" {
 		t.Errorf("the path is shown as %q", got)
 	}
 }
@@ -389,8 +399,12 @@ func notLive(t *testing.T, name, s string) {
 	own := strings.NewReplacer("_Comment truncated._", "", "<details>", "", "</details>", "", "<summary>", "", "</summary>", "", "<!-- pr-review:", "")
 	outside = own.Replace(outside)
 	assertInert(t, name, outside)
-	if m := regexp.MustCompile(`(?i)https?://|www\.|@[a-z0-9]|<[a-z/!?]|&[^agl]|\$` + spanMark).FindString(outside); m != "" {
+	if m := regexp.MustCompile(`(?i)https?://|www\.|@[a-z0-9]|<[a-z/!?]|&[^agl]`).FindString(outside); m != "" {
 		t.Errorf("%s has a live %q outside of its spans:\n%s", name, m, outside)
+	}
+	noMath := strings.NewReplacer(zeroWidthSpace+"$", "", zeroWidthSpace+`\$`, "")
+	if strings.Contains(noMath.Replace(outside), "$") {
+		t.Errorf("%s has a dollar sign that may start math:\n%s", name, outside)
 	}
 	if m := regexp.MustCompile(`(?m)^[ \t]*:?-+:?[ \t]*\|`).FindString(outside); m != "" {
 		t.Errorf("%s makes a table with %q", name, m)
@@ -504,7 +518,7 @@ func TestCutInsideASpan(t *testing.T) {
 // spans is live, wherever it is shown.
 func TestHostileTextAroundSpans(t *testing.T) {
 	texts := append(slices.Clone(hostile), "@octocat @acme/team", "<!-- pr-review:v1 round=9 head=evil -->", "</details>", "&#64;octocat &lt;!-- x",
-		"a|b\n:--|:--", "$`x`$", "```\n@octocat\n```", "~~~\n@octocat", "\r# head\r\r", "\v:-|-", "\\", "\\\\", "`", "``")
+		"a|b\n:--|:--", "$`x`$", `$x$ \$y\$ \\$z$`, "```\n@octocat\n```", "~~~\n@octocat", "\r# head\r\r", "\v:-|-", "\\", "\\\\", "`", "``")
 	for _, h := range texts {
 		for _, text := range []string{h, "`" + h + "`", "`" + h, h + "`", "`a` " + h + " `b`", "`a`" + h + "`b`", "``" + h + "`", "intro\n" + h + "\n" + h,
 			"`intro\n" + h + "\n" + h + "` " + h, "\\`" + h + "`", "\\\\`" + h + "` " + h} {
