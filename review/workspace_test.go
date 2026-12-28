@@ -48,6 +48,8 @@ type fixtureOpts struct {
 	// headOnly, when not nil, are the only files the head commit changes:
 	// none of the usual head changes, nor the other head* options, apply.
 	headOnly map[string]string
+	// headRemove are files that the head commit removes, with headOnly.
+	headRemove []string
 }
 
 func newFixture(t *testing.T) fixture {
@@ -155,6 +157,11 @@ func buildFixture(t *testing.T, o fixtureOpts) fixture {
 	// head: the pull request, branched from base.
 	fixGit(t, work, "checkout", "-q", "-b", "pr", base)
 	if o.headOnly != nil {
+		for _, rel := range o.headRemove {
+			if err := os.Remove(filepath.Join(work, rel)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for rel, c := range o.headOnly {
 			writeFixtureFile(t, work, rel, c)
 		}
@@ -1133,5 +1140,72 @@ func TestPrepareCaseCollisionKind(t *testing.T) {
 	}
 	if kind, ok := fileKind(p.Files, "app/x.rb"); ok {
 		t.Errorf("unchanged app/x.rb listed in files with kind %q", kind)
+	}
+}
+
+// partPaths are the paths that the parts of p name.
+func partPaths(p Prepared) []string {
+	var out []string
+	for _, d := range p.DiffParts {
+		out = append(out, d.Paths...)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Git writes such names in quotes in a diff.
+func TestPrepareNamesInParts(t *testing.T) {
+	want := []string{"trang-é.rb", `a "b".rb`, "two\nlines.rb", "x`<b>\x1b.rb"}
+	files := map[string]string{}
+	for _, name := range want {
+		files[name] = "puts 1\n"
+	}
+	_, p := prepareFixture(t, buildFixture(t, fixtureOpts{headOnly: files}))
+	slices.Sort(want)
+	if got := partPaths(p); !slices.Equal(got, want) {
+		t.Errorf("the parts name %q, want %q", got, want)
+	}
+}
+
+// The diff of such a file has no "+++" line with its name.
+func TestPrepareNamesInPartsWithoutNewSide(t *testing.T) {
+	want := []string{"foo b/x.dat", "mới.rb", "cũ.rb", `trống "b/a.rb`}
+	_, p := prepareFixture(t, buildFixture(t, fixtureOpts{
+		baseExtra:  map[string]string{"old.rb": renameBody, "cũ.rb": "puts 1\n"},
+		headOnly:   map[string]string{"mới.rb": renameBody, "foo b/x.dat": "\x00\x01", `trống "b/a.rb`: ""},
+		headRemove: []string{"old.rb", "cũ.rb"},
+	}))
+	slices.Sort(want)
+	if got := partPaths(p); !slices.Equal(got, want) {
+		t.Errorf("the parts name %q, want %q", got, want)
+	}
+	if f := filesByPath(p.Files)["mới.rb"]; f.Status != "renamed" {
+		t.Errorf("mới.rb is %q, want renamed", f.Status)
+	}
+}
+
+// The second name is not UTF-8.
+func TestPrepareLargeFileIsInNoPart(t *testing.T) {
+	large := []string{"lớn.txt", "l\xe9\".txt"}
+	ws, p := prepareFixture(t, buildFixture(t, fixtureOpts{headExtra: map[string]string{"trang-é.rb": "puts 1\n"},
+		headIndex: map[string]string{large[0]: bigText, large[1]: bigText}}))
+	files, parts := filesByPath(p.Files), partPaths(p)
+	for _, name := range large {
+		if files[name].Kind != KindLarge {
+			t.Errorf("%q is of kind %q, want %q", name, files[name].Kind, KindLarge)
+		}
+		if slices.Contains(parts, name) {
+			t.Errorf("a part names %q", name)
+		}
+	}
+	text := ""
+	for _, d := range p.DiffParts {
+		text += readFile(t, filepath.Join(ws, ContextDir, d.File))
+	}
+	if strings.Contains(text, "xxxx") {
+		t.Error("a part holds the diff of a file over 1 MB")
+	}
+	if want := "+++ b/trang-é.rb\n"; !strings.Contains(text, want) {
+		t.Errorf("no part holds %q", want)
 	}
 }
