@@ -618,6 +618,7 @@ func TestPromptsTellAboutPlaces(t *testing.T) {
 		"SKILL.md": {"The same mistake with the same fix is one candidate that names every place you found, at most 10 beside the first",
 			"search for the same one elsewhere before you list it", "Different mistakes that only look alike, or that need different fixes, are separate candidates.",
 			"A place in a file that no entry of the same mistake names is new: report it as a candidate of its own, with a new id.",
+			"But when none of the files an entry names is there any more, one may have been renamed: the same mistake in another file is then that finding, so do not report it again.",
 			"In a file an entry names, its line may only have moved: that is the same finding"},
 		"verify.md": {"check the claim at its own `path` and `line` and at each of them", "`places` are the other places of the candidate where the claim is true",
 			"they are that place instead, with the right line", "Never leave out a place in silence where the claim is true",
